@@ -2126,14 +2126,14 @@ pub fn save_game_display_lang_sync(settings: GameDisplayLangSettings) -> Result<
    ===========================
    Verified per-game bot environment requirements:
 
-   | GameId          | Bot                | Registry Subkey                          | Resolution & Mode        | Language & Extra In-Game Settings                                  |
+   | GameId          | Bot                | Registry Subkey                          | Resolution & Mode        | Locked Language & Extra In-Game Settings                           |
    |-----------------|--------------------|------------------------------------------|--------------------------|--------------------------------------------------------------------|
-   | GenshinImpact   | BetterGI           | HKCU\Software\miHoYo\Genshin Impact      | 1920x1080 Windowed       | Matches BetterGI otherConfig.gameCultureInfoName (default: cn);    |
-   |                 |                    |                                          |                          | GENERAL_DATA: inputData mouse sense 2 (slider 3), gammaValue       |
-   |                 |                    |                                          |                          | 2.200000047683716, miniMapConfig 1 (Lock Direction)                |
-   | StarRail        | March7thAssistant  | HKCU\Software\Cognosphere\Star Rail      | 1920x1080 Windowed       | Simplified Chinese (cn) — required by M7A OCR regardless of GUI    |
-   | ZenlessZoneZero | OneDragon          | HKCU\Software\miHoYo\ZenlessZoneZero     | 1920x1080 Windowed       | Matches OneDragon config/01/game_account.yml game_language (def cn)|
-   | Endfield        | MaaEnd             | HKCU\Software\Gryphline\Endfield         | 1920x1080 Windowed       | Matches MaaEnd config GameSettingLanguage/resource (default: cn)   |
+   | GenshinImpact   | BetterGI           | HKCU\Software\miHoYo\Genshin Impact      | 1920x1080 Windowed       | Simplified Chinese (cn) + Auto-HDR off; GENERAL_DATA: inputData    |
+   |                 |                    |                                          |                          | mouse sense 2 (slider 3), gammaValue 2.200000047683716,            |
+   |                 |                    |                                          |                          | miniMapConfig 1 (Lock Direction)                                   |
+   | StarRail        | March7thAssistant  | HKCU\Software\Cognosphere\Star Rail      | 1920x1080 Windowed       | Simplified Chinese (cn) + Auto-HDR off — required by M7A OCR       |
+   | ZenlessZoneZero | OneDragon          | HKCU\Software\miHoYo\ZenlessZoneZero     | 1920x1080 Windowed       | Simplified Chinese (cn) + Auto-HDR off — required by OneDragon OCR |
+   | Endfield        | MaaEnd             | HKCU\Software\Gryphline\Endfield         | 1920x1080 Windowed       | Simplified Chinese (cn) + Auto-HDR off — required by MaaEnd OCR    |
    | Arknights       | MAA                | HKCU\Software\Yostar\Arknights_EN        | 1920x1080 Windowed (PC)  | Unchanged (Yostar EN PC client is single-language; ADB skips)      |
    | Nikke           | NIKKEAutoScript    | HKCU\Software\com_proximabeta\NIKKE      | Windowed only (no res)   | Unchanged (NKAS manages 720x1280 portrait via VDD/rotation; lang   |
    |                 |                    |                                          |                          | is stored inside NIKKE's client profile, not Windows Registry)     |
@@ -2303,237 +2303,18 @@ fn language_display_label(code: &str) -> &'static str {
     }
 }
 
-/// Map BetterGI `otherConfig.gameCultureInfoName` (e.g. `"zh-Hans"`, `"en"`, `"en-US"`,
-/// `"zh-Hant"`, `"ja"`, `"fr"`) to Halcyon's canonical Genshin text language code.
-/// Defaults to `"cn"` (`zh-Hans`) when empty or missing, matching BetterGI's C# default.
-pub(crate) fn map_bettergi_culture_to_lang(raw: Option<&str>) -> &'static str {
-    let cleaned = raw.unwrap_or("").trim().to_ascii_lowercase().replace('_', "-");
-    if cleaned.is_empty() {
-        return "cn";
-    }
-    if cleaned == "zh-hant"
-        || cleaned == "zh-tw"
-        || cleaned == "zh-hk"
-        || cleaned == "zh-mo"
-        || cleaned == "cht"
-    {
-        return "cht";
-    }
-    if cleaned == "zh-hans"
-        || cleaned == "zh-cn"
-        || cleaned == "zh-sg"
-        || cleaned == "zh"
-        || cleaned == "cn"
-    {
-        return "cn";
-    }
-    if cleaned == "en" || cleaned.starts_with("en-") {
-        return "en";
-    }
-    if cleaned == "fr" || cleaned.starts_with("fr-") {
-        return "fr";
-    }
-    if cleaned == "de" || cleaned.starts_with("de-") {
-        return "de";
-    }
-    if cleaned == "es" || cleaned.starts_with("es-") {
-        return "es";
-    }
-    if cleaned == "pt" || cleaned.starts_with("pt-") {
-        return "pt";
-    }
-    if cleaned == "ru" || cleaned.starts_with("ru-") {
-        return "ru";
-    }
-    if cleaned == "ja" || cleaned == "jp" || cleaned.starts_with("ja-") {
-        return "jp";
-    }
-    if cleaned == "ko" || cleaned == "kr" || cleaned.starts_with("ko-") {
-        return "kr";
-    }
-    if cleaned == "th" || cleaned.starts_with("th-") {
-        return "th";
-    }
-    if cleaned == "vi" || cleaned.starts_with("vi-") {
-        return "vi";
-    }
-    if cleaned == "id" || cleaned.starts_with("id-") {
-        return "id";
-    }
-    if cleaned == "tr" || cleaned.starts_with("tr-") {
-        return "tr";
-    }
-    if cleaned == "it" || cleaned.starts_with("it-") {
-        return "it";
-    }
-    "cn"
-}
-
-/// Extract BetterGI's target game text language from its `User/config.json` contents.
-pub(crate) fn parse_bettergi_game_lang_from_json(raw: &str) -> &'static str {
-    let parsed = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok();
-    let culture = parsed.as_ref().and_then(|v| {
-        v.get("otherConfig")
-            .or_else(|| v.get("OtherConfig"))
-            .and_then(|oc| {
-                oc.get("gameCultureInfoName")
-                    .or_else(|| oc.get("GameCultureInfoName"))
-            })
-            .and_then(|s| s.as_str())
-    });
-    map_bettergi_culture_to_lang(culture)
-}
-
-/// Map OneDragon `config/01/game_account.yml` `game_language` to ZZZ's registry language string.
-pub(crate) fn map_onedragon_lang_to_zzz(raw: Option<&str>) -> &'static str {
-    let cleaned = raw
-        .unwrap_or("")
-        .trim()
-        .trim_matches(|c| c == '\'' || c == '"')
-        .to_ascii_lowercase()
-        .replace('_', "-");
-    if cleaned.is_empty() {
-        return "cn";
-    }
-    if cleaned == "en" || cleaned.starts_with("en-") || cleaned == "english" {
-        return "en";
-    }
-    if cleaned == "cht"
-        || cleaned == "zh-tw"
-        || cleaned == "zh-hk"
-        || cleaned == "zh-hant"
-    {
-        return "cht";
-    }
-    if cleaned == "ja" || cleaned == "jp" || cleaned.starts_with("ja-") {
-        return "jp";
-    }
-    if cleaned == "ko" || cleaned == "kr" || cleaned.starts_with("ko-") {
-        return "kr";
-    }
-    "cn"
-}
-
-/// Extract OneDragon's configured `game_language` from `config/01/game_account.yml` (or legacy `game.yml`).
-/// Returns `None` if `game_language` is not present in the YAML so callers can fall back to another file or default.
-pub(crate) fn parse_onedragon_game_lang_from_yaml(raw: &str) -> Option<&'static str> {
-    let map = crate::bot_config::parse_yaml_top_level(raw);
-    map.get("game_language")
-        .map(|lang| map_onedragon_lang_to_zzz(Some(lang.as_str())))
-}
-
-/// Map MaaEnd's configured language / resource hint (`GameSettingLanguage`, `language`,
-/// or `resource`) to Endfield's canonical language code. Defaults to `"cn"` (Simplified
-/// Chinese, MaaEnd's primary OCR pipeline).
-pub(crate) fn map_maaend_lang_to_endfield(raw: Option<&str>) -> &'static str {
-    let cleaned = raw.unwrap_or("").trim().to_ascii_lowercase().replace('_', "-");
-    if cleaned.is_empty() {
-        return "cn";
-    }
-    if cleaned == "en"
-        || cleaned.starts_with("en-")
-        || cleaned == "english"
-        || cleaned == "global"
-        || cleaned.contains("english")
-    {
-        return "en";
-    }
-    if cleaned == "cht"
-        || cleaned == "tw"
-        || cleaned == "zh-tw"
-        || cleaned == "zh-hant"
-        || cleaned.contains("traditional")
-    {
-        return "cht";
-    }
-    if cleaned == "jp" || cleaned == "ja" || cleaned.starts_with("ja-") || cleaned == "japanese" {
-        return "jp";
-    }
-    if cleaned == "kr" || cleaned == "ko" || cleaned.starts_with("ko-") || cleaned == "korean" {
-        return "kr";
-    }
-    "cn"
-}
-
-/// Extract MaaEnd's configured language from `config/mxu-MaaEnd.json` or `config/config.json`.
-pub(crate) fn parse_maaend_game_lang_from_json(raw: &str) -> &'static str {
-    let Ok(v) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
-        return "cn";
-    };
-    let candidate = v
-        .get("GameSettingLanguage")
-        .or_else(|| v.get("gameSettingLanguage"))
-        .or_else(|| v.get("game_language"))
-        .or_else(|| v.get("language"))
-        .or_else(|| v.get("resource"))
-        .and_then(|x| x.as_str());
-    map_maaend_lang_to_endfield(candidate)
-}
-
-fn read_bettergi_configured_lang() -> &'static str {
-    let cfg_path = crate::bot_config::bettergi_config_path();
-    fs::read_to_string(&cfg_path)
-        .ok()
-        .map(|raw| parse_bettergi_game_lang_from_json(&raw))
-        .unwrap_or("cn")
-}
-
-fn read_onedragon_configured_lang_from(cfg_dir: &Path) -> &'static str {
-    for name in ["game_account.yml", "game.yml"] {
-        if let Ok(raw) = fs::read_to_string(cfg_dir.join(name)) {
-            if let Some(lang) = parse_onedragon_game_lang_from_yaml(&raw) {
-                return lang;
-            }
-        }
-    }
-    "cn"
-}
-
-fn read_onedragon_configured_lang() -> &'static str {
-    let cfg_dir = crate::bot_config::resolve_onedragon_config_dir();
-    read_onedragon_configured_lang_from(&cfg_dir)
-}
-
-fn resolve_maaend_root_dir() -> PathBuf {
-    let paths = crate::setup_manager::load_paths_config_sync();
-    if let Some(entry) = paths.games.get("Endfield") {
-        let exe = entry.bot_exe.trim();
-        if !exe.is_empty() {
-            if let Some(parent) = Path::new(exe).parent() {
-                if parent.exists() {
-                    return parent.to_path_buf();
-                }
-            }
-        }
-    }
-    crate::setup_manager::bots_dir().join("MaaEnd")
-}
-
-fn read_maaend_configured_lang() -> &'static str {
-    let root = resolve_maaend_root_dir();
-    for rel in ["config/mxu-MaaEnd.json", "config/config.json"] {
-        let p = root.join(rel);
-        if let Ok(raw) = fs::read_to_string(&p) {
-            return parse_maaend_game_lang_from_json(&raw);
-        }
-    }
-    "cn"
-}
-
 /// Pure resolver used by both runtime and unit tests.
-pub(crate) fn build_bot_env_profile(
-    game: &str,
-    bettergi_lang: Option<&str>,
-    onedragon_lang: Option<&str>,
-    maaend_lang: Option<&str>,
-) -> BotEnvProfile {
+/// All bots whose OCR/template pipelines require Simplified Chinese (`GenshinImpact`,
+/// `StarRail`, `ZenlessZoneZero`, `Endfield`) are strictly locked to `"cn"` + `1920x1080`
+/// Windowed + Windows Auto-HDR off so user/config drift can never break automation.
+pub(crate) fn build_bot_env_profile(game: &str) -> BotEnvProfile {
     let bot_name = crate::game_meta::by_id(game)
         .and_then(|g| g.bot_name)
         .map(str::to_string);
 
     match game {
         "GenshinImpact" => {
-            let lang = map_bettergi_culture_to_lang(bettergi_lang);
+            let lang = "cn";
             let lang_label = language_display_label(lang);
             BotEnvProfile {
                 game: game.to_string(),
@@ -2545,10 +2326,10 @@ pub(crate) fn build_bot_env_profile(
                 text_language: Some(lang.to_string()),
                 text_language_label: Some(lang_label.to_string()),
                 summary: format!(
-                    "1920×1080 Windowed · {lang_label} · Sensitivity 3 · Default brightness · Locked minimap"
+                    "1920×1080 Windowed · {lang_label} · Auto-HDR off · Sensitivity 3 · Default brightness · Locked minimap"
                 ),
                 detail: format!(
-                    "During bot runs, Halcyon temporarily switches Genshin Impact to 1920×1080 Windowed · {lang_label} (matching BetterGI's OCR language) with camera sensitivity 3, default brightness, and locked minimap, and restores your settings afterward."
+                    "Locked for BetterGI OCR and computer vision. During bot runs, Halcyon temporarily switches Genshin Impact to 1920×1080 Windowed · {lang_label} with Windows Auto-HDR off, BitBlt capture, camera sensitivity 3, default brightness, and locked minimap, then restores your personal in-game settings afterward."
                 ),
             }
         }
@@ -2566,30 +2347,12 @@ pub(crate) fn build_bot_env_profile(
                 text_language_label: Some(lang_label.to_string()),
                 summary: format!("1920×1080 Windowed · {lang_label} · Auto-HDR off"),
                 detail: format!(
-                    "During bot runs, Halcyon temporarily switches Honkai: Star Rail to 1920×1080 Windowed · {lang_label} with Windows Auto-HDR off (required by March7thAssistant OCR) and restores your settings afterward."
+                    "Locked for March7thAssistant OCR. During bot runs, Halcyon temporarily switches Honkai: Star Rail to 1920×1080 Windowed · {lang_label} with Windows Auto-HDR off, then restores your personal in-game settings afterward."
                 ),
             }
         }
         "ZenlessZoneZero" => {
-            let lang = map_onedragon_lang_to_zzz(onedragon_lang);
-            let lang_label = language_display_label(lang);
-            BotEnvProfile {
-                game: game.to_string(),
-                bot_name,
-                applies: true,
-                width: Some(1920),
-                height: Some(1080),
-                display_mode: Some("windowed".to_string()),
-                text_language: Some(lang.to_string()),
-                text_language_label: Some(lang_label.to_string()),
-                summary: format!("1920×1080 Windowed · {lang_label}"),
-                detail: format!(
-                    "During bot runs, Halcyon temporarily switches Zenless Zone Zero to 1920×1080 Windowed · {lang_label} (matching OneDragon's game language) and restores your settings afterward."
-                ),
-            }
-        }
-        "Endfield" => {
-            let lang = map_maaend_lang_to_endfield(maaend_lang);
+            let lang = "cn";
             let lang_label = language_display_label(lang);
             BotEnvProfile {
                 game: game.to_string(),
@@ -2602,7 +2365,27 @@ pub(crate) fn build_bot_env_profile(
                 text_language_label: Some(lang_label.to_string()),
                 summary: format!("1920×1080 Windowed · {lang_label} · Auto-HDR off"),
                 detail: format!(
-                    "During bot runs, Halcyon temporarily switches Arknights: Endfield to 1920×1080 Windowed · {lang_label} with Windows Auto-HDR off (required by MaaEnd) and restores your settings afterward."
+                    "Locked for OneDragon OCR and template matching. During bot runs, Halcyon temporarily switches Zenless Zone Zero to 1920×1080 Windowed · {lang_label} with Windows Auto-HDR off, then restores your personal in-game settings afterward."
+                ),
+            }
+        }
+        "Endfield" => {
+            let lang = "cn";
+            let lang_label = language_display_label(lang);
+            BotEnvProfile {
+                game: game.to_string(),
+                bot_name,
+                applies: true,
+                width: Some(1920),
+                height: Some(1080),
+                display_mode: Some("windowed".to_string()),
+                text_language: Some(lang.to_string()),
+                text_language_label: Some(lang_label.to_string()),
+                summary: format!(
+                    "1920×1080 Windowed · {lang_label} · Auto-HDR off · Win32 Foreground"
+                ),
+                detail: format!(
+                    "Locked for MaaEnd OCR and foreground input. During bot runs, Halcyon temporarily switches Arknights: Endfield to 1920×1080 Windowed · {lang_label} with Windows Auto-HDR off and Win32 Foreground capture, then restores your personal in-game settings afterward."
                 ),
             }
         }
@@ -2616,7 +2399,7 @@ pub(crate) fn build_bot_env_profile(
             text_language: None,
             text_language_label: None,
             summary: "1920×1080 Windowed (PC client)".to_string(),
-            detail: "During bot runs, Halcyon temporarily switches the Arknights PC client to 1920×1080 Windowed and restores your settings afterward. Emulator/ADB setups are left untouched."
+            detail: "Locked for MAA on the Arknights PC client. During bot runs, Halcyon temporarily switches the PC client to 1920×1080 Windowed and restores your personal in-game settings afterward. Emulator/ADB setups are left untouched."
                 .to_string(),
         },
         "Nikke" => BotEnvProfile {
@@ -2660,17 +2443,9 @@ pub(crate) fn build_bot_env_profile(
     }
 }
 
-/// Resolve the live bot-run display & language profile for `game`, reading BetterGI,
-/// OneDragon, or MaaEnd's on-disk config when applicable.
+/// Resolve the locked bot-run display & language profile for `game`.
 pub fn resolve_bot_env_profile_sync(game: &str) -> BotEnvProfile {
-    match game {
-        "GenshinImpact" => build_bot_env_profile(game, Some(read_bettergi_configured_lang()), None, None),
-        "ZenlessZoneZero" => {
-            build_bot_env_profile(game, None, Some(read_onedragon_configured_lang()), None)
-        }
-        "Endfield" => build_bot_env_profile(game, None, None, Some(read_maaend_configured_lang())),
-        _ => build_bot_env_profile(game, None, None, None),
-    }
+    build_bot_env_profile(game)
 }
 
 /// Abstraction over HKCU registry access so the crash-safe snapshot/apply/restore state
@@ -3016,7 +2791,10 @@ pub(crate) fn patch_user_gpu_prefs_disable_auto_hdr(existing: Option<&str>) -> S
 }
 
 fn auto_hdr_target_exe(game: &str) -> Option<String> {
-    if matches!(game, "StarRail" | "Endfield") {
+    if matches!(
+        game,
+        "GenshinImpact" | "StarRail" | "ZenlessZoneZero" | "Endfield"
+    ) {
         crate::setup_manager::resolve_existing_game_exe_sync(game)
     } else {
         None
@@ -3307,7 +3085,10 @@ fn enter_bot_env_with_store<S: RegistryStore>(
     let Ok(subkey) = subkey_for_game(&profile.game) else {
         return Ok(false);
     };
-    let target_hdr_exe = if matches!(profile.game.as_str(), "StarRail" | "Endfield") {
+    let target_hdr_exe = if matches!(
+        profile.game.as_str(),
+        "GenshinImpact" | "StarRail" | "ZenlessZoneZero" | "Endfield"
+    ) {
         auto_hdr_exe.map(str::trim).filter(|s| !s.is_empty())
     } else {
         None
@@ -3761,93 +3542,68 @@ mod tests {
 
     #[test]
     fn bot_env_profile_matches_each_bots_exact_requirements() {
-        // BetterGI defaults to Simplified Chinese (zh-Hans -> cn) when unset, or matches configured culture
-        let gi_default = build_bot_env_profile("GenshinImpact", None, None, None);
-        assert!(gi_default.applies);
-        assert_eq!((gi_default.width, gi_default.height), (Some(1920), Some(1080)));
-        assert_eq!(gi_default.display_mode.as_deref(), Some("windowed"));
-        assert_eq!(gi_default.text_language.as_deref(), Some("cn"));
-        assert!(gi_default.summary.contains("Sensitivity 3"));
-        assert!(gi_default.summary.contains("Default brightness"));
-        assert!(gi_default.summary.contains("Locked minimap"));
-        assert!(gi_default.detail.contains("camera sensitivity 3"));
-        assert!(gi_default.detail.contains("default brightness"));
-        assert!(gi_default.detail.contains("locked minimap"));
-
-        let gi_en = build_bot_env_profile("GenshinImpact", Some("en-US"), None, None);
-        assert_eq!(gi_en.text_language.as_deref(), Some("en"));
-        assert_eq!(gi_en.text_language_label.as_deref(), Some("English"));
-
-        assert_eq!(
-            parse_bettergi_game_lang_from_json(r#"{"otherConfig":{"gameCultureInfoName":"zh-Hans"}}"#),
-            "cn"
-        );
-        assert_eq!(
-            parse_bettergi_game_lang_from_json(r#"{"otherConfig":{"gameCultureInfoName":"en"}}"#),
-            "en"
-        );
-        assert_eq!(
-            parse_bettergi_game_lang_from_json(r#"{"otherConfig":{"gameCultureInfoName":"zh-Hant"}}"#),
-            "cht"
-        );
-        assert_eq!(parse_bettergi_game_lang_from_json(r#"{}"#), "cn");
+        // BetterGI (Genshin Impact): strictly 1920x1080 windowed + Simplified Chinese + Auto-HDR off + CV/control locks
+        let gi = build_bot_env_profile("GenshinImpact");
+        assert!(gi.applies);
+        assert_eq!((gi.width, gi.height), (Some(1920), Some(1080)));
+        assert_eq!(gi.display_mode.as_deref(), Some("windowed"));
+        assert_eq!(gi.text_language.as_deref(), Some("cn"));
+        assert_eq!(gi.text_language_label.as_deref(), Some("Simplified Chinese"));
+        assert!(gi.summary.contains("Auto-HDR off"));
+        assert!(gi.summary.contains("Sensitivity 3"));
+        assert!(gi.summary.contains("Default brightness"));
+        assert!(gi.summary.contains("Locked minimap"));
+        assert!(gi.detail.contains("Auto-HDR off"));
+        assert!(gi.detail.contains("camera sensitivity 3"));
+        assert!(gi.detail.contains("default brightness"));
+        assert!(gi.detail.contains("locked minimap"));
 
         // StarRail (March7thAssistant): strictly 1920x1080 windowed + Simplified Chinese + Auto-HDR off
-        let hsr = build_bot_env_profile("StarRail", None, None, None);
+        let hsr = build_bot_env_profile("StarRail");
         assert!(hsr.applies);
         assert_eq!((hsr.width, hsr.height), (Some(1920), Some(1080)));
         assert_eq!(hsr.display_mode.as_deref(), Some("windowed"));
         assert_eq!(hsr.text_language.as_deref(), Some("cn"));
+        assert_eq!(hsr.text_language_label.as_deref(), Some("Simplified Chinese"));
         assert!(hsr.summary.contains("Auto-HDR off"));
         assert!(hsr.detail.contains("Auto-HDR off"));
 
-        // ZZZ (OneDragon): 1920x1080 windowed + matches game_account.yml game_language (with legacy game.yml fallback)
-        assert_eq!(parse_onedragon_game_lang_from_yaml("game_language: en\n"), Some("en"));
-        assert_eq!(parse_onedragon_game_lang_from_yaml("game_language: zh\n"), Some("cn"));
-        assert_eq!(parse_onedragon_game_lang_from_yaml("original_hdr_value: AppStatus=4;\n"), None);
-        let od_tmp = std::env::temp_dir().join(format!("halcyon_reg_od_lang_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&od_tmp);
-        fs::create_dir_all(&od_tmp).unwrap();
-        fs::write(od_tmp.join("game.yml"), "original_hdr_value: AppStatus=4;\n").unwrap();
-        fs::write(od_tmp.join("game_account.yml"), "platform: PC\ngame_language: en\n").unwrap();
-        assert_eq!(read_onedragon_configured_lang_from(&od_tmp), "en");
-        fs::remove_file(od_tmp.join("game_account.yml")).unwrap();
-        assert_eq!(read_onedragon_configured_lang_from(&od_tmp), "cn");
-        fs::write(od_tmp.join("game.yml"), "game_language: en\n").unwrap();
-        assert_eq!(read_onedragon_configured_lang_from(&od_tmp), "en");
-        let _ = fs::remove_dir_all(&od_tmp);
-        let zzz_en = build_bot_env_profile("ZenlessZoneZero", None, Some("en"), None);
-        assert_eq!(zzz_en.text_language.as_deref(), Some("en"));
-        let zzz_zh = build_bot_env_profile("ZenlessZoneZero", None, Some("zh"), None);
-        assert_eq!(zzz_zh.text_language.as_deref(), Some("cn"));
+        // ZZZ (OneDragon): strictly 1920x1080 windowed + Simplified Chinese + Auto-HDR off
+        let zzz = build_bot_env_profile("ZenlessZoneZero");
+        assert!(zzz.applies);
+        assert_eq!((zzz.width, zzz.height), (Some(1920), Some(1080)));
+        assert_eq!(zzz.display_mode.as_deref(), Some("windowed"));
+        assert_eq!(zzz.text_language.as_deref(), Some("cn"));
+        assert_eq!(zzz.text_language_label.as_deref(), Some("Simplified Chinese"));
+        assert!(zzz.summary.contains("Auto-HDR off"));
+        assert!(zzz.detail.contains("Auto-HDR off"));
 
-        // Endfield (MaaEnd): 1920x1080 windowed + matches MaaEnd config (defaults to cn) + Auto-HDR off
-        let ef_default = build_bot_env_profile("Endfield", None, None, None);
-        assert!(ef_default.applies);
-        assert_eq!((ef_default.width, ef_default.height), (Some(1920), Some(1080)));
-        assert_eq!(ef_default.text_language.as_deref(), Some("cn"));
-        assert!(ef_default.summary.contains("Auto-HDR off"));
-        assert!(ef_default.detail.contains("Auto-HDR off"));
-        assert_eq!(
-            parse_maaend_game_lang_from_json(r#"{"GameSettingLanguage":"EN"}"#),
-            "en"
-        );
+        // Endfield (MaaEnd): strictly 1920x1080 windowed + Simplified Chinese + Auto-HDR off + Win32 Foreground
+        let ef = build_bot_env_profile("Endfield");
+        assert!(ef.applies);
+        assert_eq!((ef.width, ef.height), (Some(1920), Some(1080)));
+        assert_eq!(ef.display_mode.as_deref(), Some("windowed"));
+        assert_eq!(ef.text_language.as_deref(), Some("cn"));
+        assert_eq!(ef.text_language_label.as_deref(), Some("Simplified Chinese"));
+        assert!(ef.summary.contains("Auto-HDR off"));
+        assert!(ef.summary.contains("Win32 Foreground"));
+        assert!(ef.detail.contains("Auto-HDR off"));
 
         // Arknights (MAA): 1920x1080 windowed PC client, text language unchanged
-        let ak = build_bot_env_profile("Arknights", None, None, None);
+        let ak = build_bot_env_profile("Arknights");
         assert!(ak.applies);
         assert_eq!((ak.width, ak.height), (Some(1920), Some(1080)));
         assert_eq!(ak.text_language, None);
 
         // NIKKE (NKAS): windowed mode only, no resolution override (portrait 720x1280 managed by NKAS)
-        let nikke = build_bot_env_profile("Nikke", None, None, None);
+        let nikke = build_bot_env_profile("Nikke");
         assert!(nikke.applies);
         assert_eq!((nikke.width, nikke.height), (None, None));
         assert_eq!(nikke.display_mode.as_deref(), Some("windowed"));
         assert_eq!(nikke.text_language, None);
 
         // FGO (MaaFgo): emulator-based, skips cleanly
-        let fgo = build_bot_env_profile("FateGrandOrder", None, None, None);
+        let fgo = build_bot_env_profile("FateGrandOrder");
         assert!(!fgo.applies);
     }
 
@@ -3883,7 +3639,7 @@ mod tests {
         store.set_bin_utf8(subkey, "GENERAL_DATA_h2389025596", &orig_gen);
 
         let backup_path = temp_backup_file("genshin_double_crash");
-        let profile = build_bot_env_profile("GenshinImpact", Some("zh-Hans"), None, None);
+        let profile = build_bot_env_profile("GenshinImpact");
 
         // Run #1: enter bot env
         assert!(enter_bot_env_with_store(&profile, None, &backup_path, &store).unwrap());
@@ -3988,7 +3744,7 @@ mod tests {
         );
 
         let backup_path = temp_backup_file("genshin_edge_types");
-        let profile = build_bot_env_profile("GenshinImpact", Some("zh-Hans"), None, None);
+        let profile = build_bot_env_profile("GenshinImpact");
 
         assert!(enter_bot_env_with_store(&profile, None, &backup_path, &store).unwrap());
         let mid: Value =
@@ -4060,7 +3816,7 @@ mod tests {
         store.set_bin_utf8(hsr_key, "LanguageSettings_LocalTextLanguage_h2764291023", "en");
         store.set_bin_utf8(hsr_key, "LanguageSettings_LocalAudioLanguage_h882585060", "jp");
 
-        let hsr_profile = build_bot_env_profile("StarRail", None, None, None);
+        let hsr_profile = build_bot_env_profile("StarRail");
         assert!(enter_bot_env_with_store(&hsr_profile, None, &backup_path, &store).unwrap());
         assert_eq!(
             store.get_bin_utf8(hsr_key, "LanguageSettings_LocalTextLanguage_h2764291023").as_deref(),
@@ -4071,17 +3827,17 @@ mod tests {
             Some("jp")
         );
 
-        // ZZZ with OneDragon set to English -> switches display to 1920x1080 windowed and text to "en"
+        // ZZZ (OneDragon): switches display to 1920x1080 windowed and text strictly to "cn"
         let zzz_key = subkey_for_game("ZenlessZoneZero").unwrap();
         store.set_dword(zzz_key, "Screenmanager Resolution Width_h182942802", 2560);
         store.set_dword(zzz_key, "Screenmanager Resolution Height_h2627697771", 1440);
         store.set_dword(zzz_key, "Screenmanager Fullscreen mode_h3630240806", 0);
-        store.set_bin_utf8(zzz_key, "LanguageSettings_LocalTextLanguage_h2764291023", "jp");
-        let zzz_profile = build_bot_env_profile("ZenlessZoneZero", None, Some("en"), None);
+        store.set_bin_utf8(zzz_key, "LanguageSettings_LocalTextLanguage_h2764291023", "en");
+        let zzz_profile = build_bot_env_profile("ZenlessZoneZero");
         assert!(enter_bot_env_with_store(&zzz_profile, None, &backup_path, &store).unwrap());
         assert_eq!(
             store.get_bin_utf8(zzz_key, "LanguageSettings_LocalTextLanguage_h2764291023").as_deref(),
-            Some("en")
+            Some("cn")
         );
 
         // Endfield -> 1920x1080 windowed + cn (0)
@@ -4090,7 +3846,7 @@ mod tests {
         store.set_dword(ef_key, "video_resolution_height_h2517654917", 1440);
         store.set_dword(ef_key, "video_full_screen_h1998742411", 1);
         store.set_dword(ef_key, "language_text_change_h1448997164", 1); // en
-        let ef_profile = build_bot_env_profile("Endfield", None, None, None);
+        let ef_profile = build_bot_env_profile("Endfield");
         assert!(enter_bot_env_with_store(&ef_profile, None, &backup_path, &store).unwrap());
         assert_eq!(store.get_dword(ef_key, "video_resolution_width_h583690364"), Some(1920));
         assert_eq!(store.get_dword(ef_key, "video_full_screen_h1998742411"), Some(0));
@@ -4101,18 +3857,18 @@ mod tests {
         store.set_dword(nikke_key, "Screenmanager Resolution Width_h182942802", 720);
         store.set_dword(nikke_key, "Screenmanager Resolution Height_h2627697771", 1280);
         store.set_dword(nikke_key, "Screenmanager Fullscreen mode_h3630240806", 1);
-        let nikke_profile = build_bot_env_profile("Nikke", None, None, None);
+        let nikke_profile = build_bot_env_profile("Nikke");
         assert!(enter_bot_env_with_store(&nikke_profile, None, &backup_path, &store).unwrap());
         assert_eq!(store.get_dword(nikke_key, "Screenmanager Resolution Width_h182942802"), Some(720));
         assert_eq!(store.get_dword(nikke_key, "Screenmanager Resolution Height_h2627697771"), Some(1280));
         assert_eq!(store.get_dword(nikke_key, "Screenmanager Fullscreen mode_h3630240806"), Some(3));
 
         // Arknights PC client subkey absent (emulator user) -> skips cleanly without error
-        let ak_profile = build_bot_env_profile("Arknights", None, None, None);
+        let ak_profile = build_bot_env_profile("Arknights");
         assert!(!enter_bot_env_with_store(&ak_profile, None, &backup_path, &store).unwrap());
 
         // FGO -> skips cleanly without error
-        let fgo_profile = build_bot_env_profile("FateGrandOrder", None, None, None);
+        let fgo_profile = build_bot_env_profile("FateGrandOrder");
         assert!(!enter_bot_env_with_store(&fgo_profile, None, &backup_path, &store).unwrap());
 
         // Startup recovery while StarRail is actively running: must skip StarRail and restore ZZZ, Endfield, Nikke!
@@ -4130,7 +3886,7 @@ mod tests {
         // ZZZ, Endfield, Nikke restored
         assert_eq!(
             store.get_bin_utf8(zzz_key, "LanguageSettings_LocalTextLanguage_h2764291023").as_deref(),
-            Some("jp")
+            Some("en")
         );
         assert_eq!(store.get_dword(ef_key, "video_resolution_width_h583690364"), Some(2560));
         assert_eq!(store.get_dword(ef_key, "language_text_change_h1448997164"), Some(1));
@@ -4225,7 +3981,7 @@ mod tests {
             "GpuPreference=2;AutoHDREnable=1;SwapEffectUpgradeEnable=1;",
         );
 
-        let hsr_profile = build_bot_env_profile("StarRail", None, None, None);
+        let hsr_profile = build_bot_env_profile("StarRail");
         assert!(enter_bot_env_with_store(&hsr_profile, Some(hsr_exe), &backup_path, &store).unwrap());
         assert_eq!(
             store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, hsr_exe).as_deref(),
@@ -4259,13 +4015,42 @@ mod tests {
             Some("GpuPreference=2;")
         );
 
-        // 3. Endfield: value completely ABSENT before run -> written as AutoHDREnable=0; and DELETED on restore
+        // 3. ZZZ & GenshinImpact: preserve existing AppStatus=4; while disabling Auto-HDR, restore losslessly
+        let zzz_key = subkey_for_game("ZenlessZoneZero").unwrap();
+        let zzz_exe = r"D:\Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe";
+        store.set_dword(zzz_key, "Screenmanager Resolution Width_h182942802", 2560);
+        store.set_sz(DIRECTX_GPU_PREFS_SUBKEY, zzz_exe, "AppStatus=4;");
+        let zzz_profile = build_bot_env_profile("ZenlessZoneZero");
+        assert!(enter_bot_env_with_store(&zzz_profile, Some(zzz_exe), &backup_path, &store).unwrap());
+        assert_eq!(
+            store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, zzz_exe).as_deref(),
+            Some("AppStatus=4;AutoHDREnable=0;")
+        );
+        assert!(restore_bot_env_for_game_with_store("ZenlessZoneZero", &backup_path, &store).unwrap());
+        assert_eq!(
+            store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, zzz_exe).as_deref(),
+            Some("AppStatus=4;")
+        );
+
+        let gi_key = subkey_for_game("GenshinImpact").unwrap();
+        let gi_exe = r"D:\Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe";
+        store.set_dword(gi_key, "Screenmanager Resolution Width_h182942802", 2560);
+        let gi_profile = build_bot_env_profile("GenshinImpact");
+        assert!(enter_bot_env_with_store(&gi_profile, Some(gi_exe), &backup_path, &store).unwrap());
+        assert_eq!(
+            store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, gi_exe).as_deref(),
+            Some("AutoHDREnable=0;")
+        );
+        assert!(restore_bot_env_for_game_with_store("GenshinImpact", &backup_path, &store).unwrap());
+        assert!(!store.has_value(DIRECTX_GPU_PREFS_SUBKEY, gi_exe));
+
+        // 4. Endfield: value completely ABSENT before run -> written as AutoHDREnable=0; and DELETED on restore
         let ef_key = subkey_for_game("Endfield").unwrap();
         let ef_exe = r"D:\GRYPHLINK\games\EndField Game\Endfield.exe";
         store.set_dword(ef_key, "video_resolution_width_h583690364", 2560);
         assert!(!store.has_value(DIRECTX_GPU_PREFS_SUBKEY, ef_exe));
 
-        let ef_profile = build_bot_env_profile("Endfield", None, None, None);
+        let ef_profile = build_bot_env_profile("Endfield");
         assert!(enter_bot_env_with_store(&ef_profile, Some(ef_exe), &backup_path, &store).unwrap());
         assert_eq!(
             store.get_sz(DIRECTX_GPU_PREFS_SUBKEY, ef_exe).as_deref(),

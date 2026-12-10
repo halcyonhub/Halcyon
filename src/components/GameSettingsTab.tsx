@@ -16,7 +16,6 @@ import {
   ARKNIGHTS_SERVERS,
   ARKNIGHTS_STAGES,
   ENDFIELD_AFTER_FINISH,
-  ENDFIELD_CONTROLLER_MODES,
   ENDFIELD_PRESETS,
   ENDFIELD_PROTOCOL_RUNS,
   FGO_AFTER_FINISH,
@@ -572,11 +571,6 @@ const BETTERGI_COMPLETION_OPTIONS: SelectOption[] = [
   { value: "睡眠", label: "Sleep PC" },
 ];
 
-const BETTERGI_CAPTURE_MODES: SelectOption[] = [
-  { value: "BitBlt", label: "BitBlt", sublabel: "Recommended · lowest overhead" },
-  { value: "WindowsGraphicsCapture", label: "Windows Graphics Capture", sublabel: "WGC · fallback for black frames" },
-];
-
 const BETTERGI_SECTIONS: SettingSectionSpec<BetterGiSettings>[] = [
   {
     title: "Domains & resin",
@@ -622,18 +616,15 @@ const BETTERGI_SECTIONS: SettingSectionSpec<BetterGiSettings>[] = [
   },
   {
     title: "Advanced",
-    subtitle: "Launch, overlay, capture mode & paths",
+    subtitle: "Launch, overlay & paths",
     collapsible: true,
     fields: [
       num("fight_timeout", "Combat timeout (seconds)", "Maximum duration a single fight can run before BetterGI aborts and recovers.", (v) => Number(v) || 120),
       toggle("auto_enter_game", "Auto-enter game at title screen", "Clicks through the Celestia login door automatically after Genshin launches."),
       toggle("linked_start", "Linked game launch", "Allows BetterGI to launch Genshin Impact automatically when starting a daily run."),
-      toggle("auto_disable_hdr", "Auto-disable Windows HDR", "Temporarily turns off Windows HDR during runs because HDR washes out computer-vision templates."),
       toggle("mask_enabled", "Enable overlay mask", "Displays BetterGI's transparent HUD overlay on top of the game window."),
       toggle("show_log_box", "Show overlay log box", "Shows real-time BetterGI action logs in the corner of the game screen."),
       toggle("uid_cover_enabled", "Hide UID on overlay", "Masks your bottom-right UID during runs and completion screenshots."),
-      select("capture_mode", "Screen capture mode", "BitBlt is lightest and most reliable on Windows; Windows Graphics Capture (WGC) can help if BitBlt captures black frames.", BETTERGI_CAPTURE_MODES),
-      toggle("auto_fix_win11_bitblt", "Auto-fix Windows 11 BitBlt", "Automatically applies the Windows 11 windowed-optimization fix so BitBlt capture works reliably."),
       text("install_path", "Game executable path", "Full path to GenshinImpact.exe used when launching the game.", { mono: true }),
     ],
   },
@@ -703,11 +694,6 @@ const MARCH7TH_SECTIONS: SettingSectionSpec<March7thSettings>[] = [
   },
 ];
 
-const ZZZ_LANGUAGES: SelectOption[] = [
-  { value: "en", label: "English (en)" },
-  { value: "cn", label: "Chinese (cn)" },
-];
-
 const ZZZ_REGIONS: SelectOption[] = [
   { value: "asia", label: "Asia" },
   { value: "eu", label: "Europe (EU)" },
@@ -748,10 +734,9 @@ const ONEDRAGON_SECTIONS: SettingSectionSpec<OneDragonSettings>[] = [
   },
   {
     title: "Advanced",
-    subtitle: "Language, server region & game path",
+    subtitle: "Server region & game path",
     collapsible: true,
     fields: [
-      select("game_language", "Game language", "Must match the UI text language configured inside Zenless Zone Zero so OCR recognition works.", ZZZ_LANGUAGES),
       select("game_region", "Server region", "Your Zenless Zone Zero account server region.", ZZZ_REGIONS),
       text("game_path", "Game executable path", "Full path to ZenlessZoneZero.exe used when launching the game.", { mono: true }),
     ],
@@ -784,10 +769,9 @@ const MAAEND_SECTIONS: SettingSectionSpec<MaaEndSettings>[] = [
   },
   {
     title: "Advanced",
-    subtitle: "MaaFramework controller, post-run action & game path",
+    subtitle: "Post-run action & game path",
     collapsible: true,
     fields: [
-      select("controller_mode", "Capture & input mode", "MaaFramework Win32 controller mode. Foreground is required for Protocol Space combat.", ENDFIELD_CONTROLLER_MODES),
       select("after_finish", "After finish", "Action MaaEnd takes once all daily modules complete.", ENDFIELD_AFTER_FINISH),
       text("game_path", "Game executable path", "Full path to Endfield.exe (Gryphlink installation).", { mono: true }),
     ],
@@ -1093,7 +1077,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
           </span>
           <div className="min-w-0 flex-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
             <span className="font-medium text-[var(--text-secondary)]">
-              Automatic bot-run environment:
+              {botEnvProfile.applies ? "Locked bot-run environment:" : "Bot-run environment:"}
             </span>{" "}
             <span className="text-[var(--text-primary)]">{botEnvProfile.summary}</span>
             <span className="mx-1.5 text-[var(--text-subtle)]">·</span>

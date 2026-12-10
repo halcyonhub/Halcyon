@@ -915,7 +915,7 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
           </span>
           <div className="min-w-0 flex-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
             <span className="font-medium text-[var(--text-secondary)]">
-              Bot-run environment:
+              Locked bot-run environment:
             </span>{" "}
             <span className="text-[var(--text-primary)]">{botEnvProfile.summary}</span>
             <span className="mx-1.5 text-[var(--text-subtle)]">·</span>

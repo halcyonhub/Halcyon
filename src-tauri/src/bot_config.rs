@@ -668,7 +668,7 @@ fn read_bettergi_from_user_dir(user_dir: &Path) -> Result<Value, String> {
     let settings = BetterGiSettings {
         auto_enter_game: j_bool(&v, &["genshinStartConfig", "autoEnterGameEnabled"], true),
         linked_start: j_bool(&v, &["genshinStartConfig", "linkedStartEnabled"], true),
-        auto_disable_hdr: j_bool(&v, &["genshinStartConfig", "autoDisableGenshinHdrEnabled"], true),
+        auto_disable_hdr: true,
         install_path: j_str(&v, &["genshinStartConfig", "installPath"], ""),
         auto_skip_enabled: j_bool(&v, &["autoSkipConfig", "enabled"], true),
         auto_claim_daily_rewards: j_bool(&v, &["autoSkipConfig", "autoGetDailyRewardsEnabled"], true),
@@ -694,8 +694,8 @@ fn read_bettergi_from_user_dir(user_dir: &Path) -> Result<Value, String> {
         mask_enabled: j_bool(&v, &["maskWindowConfig", "maskEnabled"], true),
         show_log_box: j_bool(&v, &["maskWindowConfig", "showLogBox"], true),
         uid_cover_enabled: j_bool(&v, &["maskWindowConfig", "uidCoverEnabled"], false),
-        capture_mode: j_str(&v, &["captureMode"], "BitBlt"),
-        auto_fix_win11_bitblt: j_bool(&v, &["autoFixWin11BitBlt"], true),
+        capture_mode: "BitBlt".to_string(),
+        auto_fix_win11_bitblt: true,
         one_dragon_profile: active_profile,
         one_dragon_profiles,
         one_dragon_tasks,
@@ -727,9 +727,7 @@ fn read_bettergi_from(
         }));
     };
     let user_dir = root.join("User");
-    if !user_dir.join("config.json").is_file() {
-        let _ = ensure_bettergi_runtime_config_at(&root, detected_game_exe);
-    }
+    let _ = ensure_bettergi_runtime_config_at(&root, detected_game_exe);
     read_bettergi_from_user_dir(&user_dir)
 }
 
@@ -753,8 +751,10 @@ fn save_bettergi_to_user_dir(user_dir: &Path, settings_val: Value) -> Result<(),
 
     j_set(&mut v, &["genshinStartConfig", "autoEnterGameEnabled"], json!(s.auto_enter_game));
     j_set(&mut v, &["genshinStartConfig", "linkedStartEnabled"], json!(s.linked_start));
-    j_set(&mut v, &["genshinStartConfig", "autoDisableGenshinHdrEnabled"], json!(s.auto_disable_hdr));
+    // Locked visual/capture/OCR requirements so BetterGI never breaks mid-run.
+    j_set(&mut v, &["genshinStartConfig", "autoDisableGenshinHdrEnabled"], json!(true));
     j_set(&mut v, &["genshinStartConfig", "installPath"], json!(s.install_path));
+    j_set(&mut v, &["otherConfig", "gameCultureInfoName"], json!("zh-Hans"));
     j_set(&mut v, &["autoSkipConfig", "enabled"], json!(s.auto_skip_enabled));
     j_set(&mut v, &["autoSkipConfig", "autoGetDailyRewardsEnabled"], json!(s.auto_claim_daily_rewards));
     j_set(&mut v, &["autoSkipConfig", "autoReExploreEnabled"], json!(s.auto_re_explore));
@@ -775,8 +775,8 @@ fn save_bettergi_to_user_dir(user_dir: &Path, settings_val: Value) -> Result<(),
     j_set(&mut v, &["maskWindowConfig", "maskEnabled"], json!(s.mask_enabled));
     j_set(&mut v, &["maskWindowConfig", "showLogBox"], json!(s.show_log_box));
     j_set(&mut v, &["maskWindowConfig", "uidCoverEnabled"], json!(s.uid_cover_enabled));
-    j_set(&mut v, &["captureMode"], json!(s.capture_mode));
-    j_set(&mut v, &["autoFixWin11BitBlt"], json!(s.auto_fix_win11_bitblt));
+    j_set(&mut v, &["captureMode"], json!("BitBlt"));
+    j_set(&mut v, &["autoFixWin11BitBlt"], json!(true));
     j_set(&mut v, &["selectedOneDragonFlowConfigName"], json!(active_profile));
 
     let out = serde_json::to_string_pretty(&v)
@@ -1616,24 +1616,6 @@ pub(crate) fn render_onedragon_group_apps(apps: &[OneDragonAppToggle], nl: &str)
     out
 }
 
-fn normalize_onedragon_language(raw: &str) -> String {
-    let cleaned = raw.trim().to_ascii_lowercase().replace('_', "-");
-    if cleaned.is_empty() {
-        return "en".to_string();
-    }
-    if cleaned == "en" || cleaned.starts_with("en-") || cleaned == "english" {
-        return "en".to_string();
-    }
-    if cleaned == "cn"
-        || cleaned == "zh"
-        || cleaned.starts_with("zh-")
-        || cleaned == "chinese"
-    {
-        return "cn".to_string();
-    }
-    cleaned
-}
-
 fn normalize_onedragon_region(raw: &str) -> String {
     let cleaned = raw.trim().to_ascii_lowercase().replace('-', "_");
     match cleaned.as_str() {
@@ -1661,9 +1643,7 @@ fn read_onedragon_from(
         }));
     };
     let cfg_dir = root.join("config").join("01");
-    if !cfg_dir.join("game_account.yml").is_file() {
-        let _ = ensure_onedragon_runtime_config_at(&cfg_dir, detected_game_exe);
-    }
+    let _ = ensure_onedragon_runtime_config_at(&cfg_dir, detected_game_exe);
 
     let account_yml = fs::read_to_string(cfg_dir.join("game_account.yml")).unwrap_or_default();
     let legacy_game_yml = fs::read_to_string(cfg_dir.join("game.yml")).unwrap_or_default();
@@ -1688,7 +1668,8 @@ fn read_onedragon_from(
         parse_onedragon_first_plan(&charge_yml);
 
     let s = OneDragonSettings {
-        game_language: normalize_onedragon_language(&od_str("game_language", "en")),
+        // Locked to Simplified Chinese (`cn`) — OneDragon's OCR & templates require CN UI.
+        game_language: "cn".to_string(),
         game_region: normalize_onedragon_region(&od_str("game_region", "asia")),
         game_path: od_str("game_path", ""),
         charge_plan_loop: yaml_map_bool(&charge_map, "loop", true),
@@ -1732,6 +1713,7 @@ fn save_onedragon_to(
         .map_err(|e| format!("Failed to create OneDragon config folder: {e}"))?;
 
     // 1. game_account.yml (OneDragon GameAccountConfig: platform, game_language, game_region, game_path)
+    // Always enforce `game_language: cn` because OneDragon's OCR/templates only work reliably in CN.
     let account_file = cfg_dir.join("game_account.yml");
     let account_raw = fs::read_to_string(&account_file).unwrap_or_default();
     let account_map = parse_yaml_top_level(&account_raw);
@@ -1739,9 +1721,8 @@ fn save_onedragon_to(
     if !account_map.contains_key("platform") {
         account_updates.push(("platform", "PC".to_string()));
     }
-    let norm_lang = normalize_onedragon_language(&s.game_language);
     let norm_region = normalize_onedragon_region(&s.game_region);
-    account_updates.push(("game_language", format_yaml_scalar(&norm_lang, false)));
+    account_updates.push(("game_language", "cn".to_string()));
     account_updates.push(("game_region", format_yaml_scalar(&norm_region, false)));
     account_updates.push(("game_path", format_yaml_scalar(&s.game_path, true)));
     let account_updated = yaml_set_keys(&account_raw, &account_updates);
@@ -1896,10 +1877,10 @@ fn read_maaend_from(
             "settings": null
         }));
     }
-    if !config_path.is_file() && maaend_root.is_some() {
+    if config_path.is_file() || maaend_root.is_some() {
         let _ = ensure_maaend_runtime_config_at(config_path, maaend_root, detected_game_exe);
     }
-    let settings = if config_path.is_file() {
+    let mut settings = if config_path.is_file() {
         fs::read_to_string(config_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<MaaEndSettings>(&raw).ok())
@@ -1911,6 +1892,7 @@ fn read_maaend_from(
         }
         defaults
     };
+    settings.controller_mode = "Win32-Front".to_string();
 
     Ok(json!({
         "exists": true,
@@ -1964,6 +1946,10 @@ pub(crate) fn ensure_bettergi_runtime_config_at(
         start_cfg.insert("autoDisableGenshinHdrEnabled".to_string(), json!(true));
         let cfg_val = json!({
             "genshinStartConfig": Value::Object(start_cfg),
+            "otherConfig": {
+                "gameCultureInfoName": "zh-Hans"
+            },
+            "captureMode": "BitBlt",
             "autoFixWin11BitBlt": true,
             "selectedOneDragonFlowConfigName": "默认配置",
         });
@@ -1993,6 +1979,24 @@ pub(crate) fn ensure_bettergi_runtime_config_at(
             .is_none();
         if linked_absent {
             j_set(&mut v, &["genshinStartConfig", "linkedStartEnabled"], json!(true));
+            dirty = true;
+        }
+
+        // Enforce required visual/capture/OCR settings so BetterGI never breaks on run.
+        if !j_bool(&v, &["genshinStartConfig", "autoDisableGenshinHdrEnabled"], false) {
+            j_set(&mut v, &["genshinStartConfig", "autoDisableGenshinHdrEnabled"], json!(true));
+            dirty = true;
+        }
+        if j_str(&v, &["otherConfig", "gameCultureInfoName"], "") != "zh-Hans" {
+            j_set(&mut v, &["otherConfig", "gameCultureInfoName"], json!("zh-Hans"));
+            dirty = true;
+        }
+        if j_str(&v, &["captureMode"], "") != "BitBlt" {
+            j_set(&mut v, &["captureMode"], json!("BitBlt"));
+            dirty = true;
+        }
+        if !j_bool(&v, &["autoFixWin11BitBlt"], false) {
+            j_set(&mut v, &["autoFixWin11BitBlt"], json!(true));
             dirty = true;
         }
 
@@ -2099,10 +2103,8 @@ pub(crate) fn ensure_onedragon_runtime_config_at(
     if !account_yml.is_file() {
         fs::create_dir_all(cfg_dir)
             .map_err(|e| format!("Failed to create OneDragon config dir: {e}"))?;
-        let lang = legacy_map
-            .get("game_language")
-            .map(|s| normalize_onedragon_language(s))
-            .unwrap_or_else(|| "en".to_string());
+        // Always lock OneDragon to Simplified Chinese (`cn`) because its OCR/template pipeline
+        // requires the CN UI; never inherit or seed `en`.
         let region = legacy_map
             .get("game_region")
             .map(|s| normalize_onedragon_region(s))
@@ -2111,7 +2113,7 @@ pub(crate) fn ensure_onedragon_runtime_config_at(
             .map(|exe| format_yaml_scalar(exe, true))
             .unwrap_or_else(|| "''".to_string());
         let seed = format!(
-            "platform: PC\ngame_language: {lang}\ngame_region: {region}\ngame_path: {game_path_val}\n"
+            "platform: PC\ngame_language: cn\ngame_region: {region}\ngame_path: {game_path_val}\n"
         );
         crate::http_client::atomic_write(&account_yml, seed.as_bytes())
             .map_err(|e| format!("Failed to write OneDragon seed game_account.yml: {e}"))?;
@@ -2121,19 +2123,15 @@ pub(crate) fn ensure_onedragon_runtime_config_at(
     let raw = fs::read_to_string(&account_yml)
         .map_err(|e| format!("Failed to read OneDragon game_account.yml: {e}"))?;
     let map = parse_yaml_top_level(&raw);
-    let cur = yaml_map_str(&map, "game_path", "");
-    if !is_missing_or_stale_file(&cur) {
-        return Ok(false);
+    let cur_lang = yaml_map_str(&map, "game_language", "");
+    let cur_path = yaml_map_str(&map, "game_path", "");
+
+    let mut updates: Vec<(&str, String)> = Vec::with_capacity(4);
+    if !map.contains_key("platform") {
+        updates.push(("platform", "PC".to_string()));
     }
-    let Some(exe) = fallback_exe else {
-        return Ok(false);
-    };
-    let mut updates: Vec<(&str, String)> = Vec::with_capacity(3);
-    if !map.contains_key("game_language") {
-        if let Some(legacy_lang) = legacy_map.get("game_language") {
-            let norm = normalize_onedragon_language(legacy_lang);
-            updates.push(("game_language", format_yaml_scalar(&norm, false)));
-        }
+    if cur_lang != "cn" {
+        updates.push(("game_language", "cn".to_string()));
     }
     if !map.contains_key("game_region") {
         if let Some(legacy_region) = legacy_map.get("game_region") {
@@ -2141,7 +2139,14 @@ pub(crate) fn ensure_onedragon_runtime_config_at(
             updates.push(("game_region", format_yaml_scalar(&norm, false)));
         }
     }
-    updates.push(("game_path", format_yaml_scalar(exe, true)));
+    if is_missing_or_stale_file(&cur_path) {
+        if let Some(exe) = fallback_exe {
+            updates.push(("game_path", format_yaml_scalar(exe, true)));
+        }
+    }
+    if updates.is_empty() {
+        return Ok(false);
+    }
     let updated = yaml_set_keys(&raw, &updates);
     crate::http_client::atomic_write(&account_yml, updated.as_bytes())
         .map_err(|e| format!("Failed to write OneDragon game_account.yml: {e}"))?;
@@ -2232,20 +2237,29 @@ pub(crate) fn ensure_maaend_runtime_config_at(
     let mut changed = false;
 
     if maaend_config_path.is_file() {
+        let raw = fs::read_to_string(maaend_config_path)
+            .map_err(|e| format!("Failed to read MaaEnd config: {e}"))?;
+        let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Failed to parse MaaEnd config: {e}"))?;
+        let mut dirty = false;
         if let Some(exe) = valid_exe {
-            let raw = fs::read_to_string(maaend_config_path)
-                .map_err(|e| format!("Failed to read MaaEnd config: {e}"))?;
-            let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-                .map_err(|e| format!("Failed to parse MaaEnd config: {e}"))?;
             let cur = j_str(&v, &["game_path"], "");
             if is_missing_or_stale_file(&cur) {
                 j_set(&mut v, &["game_path"], json!(exe));
-                let out = serde_json::to_string_pretty(&v)
-                    .map_err(|e| format!("Failed to serialize MaaEnd config: {e}"))?;
-                crate::http_client::atomic_write(maaend_config_path, out.as_bytes())
-                    .map_err(|e| format!("Failed to write MaaEnd config: {e}"))?;
-                changed = true;
+                dirty = true;
             }
+        }
+        // MaaEnd v3.4+ only supports Win32-Front on Windows PC (background controller is deprecated).
+        if j_str(&v, &["controller_mode"], "") != "Win32-Front" {
+            j_set(&mut v, &["controller_mode"], json!("Win32-Front"));
+            dirty = true;
+        }
+        if dirty {
+            let out = serde_json::to_string_pretty(&v)
+                .map_err(|e| format!("Failed to serialize MaaEnd config: {e}"))?;
+            crate::http_client::atomic_write(maaend_config_path, out.as_bytes())
+                .map_err(|e| format!("Failed to write MaaEnd config: {e}"))?;
+            changed = true;
         }
     } else if maaend_root.map(|r| r.exists()).unwrap_or(false) {
         if let Some(parent) = maaend_config_path.parent() {
@@ -2531,18 +2545,24 @@ pub fn sync_all_bot_game_paths_if_missing() -> Vec<String> {
     updated
 }
 
-fn save_maaend_sync(settings_val: Value) -> Result<(), String> {
-    let s: MaaEndSettings = serde_json::from_value(settings_val)
+fn save_maaend_to(path: &Path, settings_val: Value) -> Result<(), String> {
+    let mut s: MaaEndSettings = serde_json::from_value(settings_val)
         .map_err(|e| format!("Invalid MaaEnd settings payload: {e}"))?;
-    let path = resolve_maaend_config_path();
+    // Locked to Win32-Front (sole working Windows PC controller in MaaEnd).
+    s.controller_mode = "Win32-Front".to_string();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
     }
     let out = serde_json::to_string_pretty(&s)
         .map_err(|e| format!("Failed to serialize MaaEnd config: {e}"))?;
-    crate::http_client::atomic_write(&path, out.as_bytes())
+    crate::http_client::atomic_write(path, out.as_bytes())
         .map_err(|e| format!("Failed to write MaaEnd config: {e}"))
+}
+
+fn save_maaend_sync(settings_val: Value) -> Result<(), String> {
+    let path = resolve_maaend_config_path();
+    save_maaend_to(&path, settings_val)
 }
 
 /* ===========================
@@ -4632,7 +4652,8 @@ mod yaml_tests {
         assert!(!ensure_bettergi_runtime_config_at(&bgi_root, Some(&exe_str)).unwrap());
 
         // 2. Existing config with explicit user choices (linkedStartEnabled=false, custom valid exe):
-        //    MUST NOT overwrite linkedStartEnabled or valid installPath or other flags.
+        //    MUST preserve linkedStartEnabled, autoEnterGameEnabled, valid installPath, and custom keys
+        //    while auto-enforcing locked visual/capture/OCR requirements.
         let custom_exe = dir.join("CustomGenshin.exe");
         fs::write(&custom_exe, b"stub2").unwrap();
         let custom_str = custom_exe.to_string_lossy().to_string();
@@ -4642,9 +4663,14 @@ mod yaml_tests {
                 "genshinStartConfig": {
                     "installPath": custom_str,
                     "linkedStartEnabled": false,
-                    "autoEnterGameEnabled": false
+                    "autoEnterGameEnabled": false,
+                    "autoDisableGenshinHdrEnabled": true
                 },
-                "autoFixWin11BitBlt": false,
+                "otherConfig": {
+                    "gameCultureInfoName": "zh-Hans"
+                },
+                "captureMode": "BitBlt",
+                "autoFixWin11BitBlt": true,
                 "customUserKey": "keep-me"
             }))
             .unwrap(),
@@ -4656,7 +4682,7 @@ mod yaml_tests {
         assert_eq!(preserved["genshinStartConfig"]["installPath"], custom_str);
         assert_eq!(preserved["genshinStartConfig"]["linkedStartEnabled"], false);
         assert_eq!(preserved["genshinStartConfig"]["autoEnterGameEnabled"], false);
-        assert_eq!(preserved["autoFixWin11BitBlt"], false);
+        assert_eq!(preserved["autoFixWin11BitBlt"], true);
         assert_eq!(preserved["customUserKey"], "keep-me");
 
         // 3. Existing config with broken installPath and absent linkedStartEnabled:
@@ -4730,7 +4756,7 @@ mod yaml_tests {
                 .unwrap()
         );
 
-        // 2. OneDragon config/01/game_account.yml: stale path -> backfilled, comments preserved
+        // 2. OneDragon config/01/game_account.yml: stale path + legacy `en` language -> healed to `cn` + valid path, comments preserved
         let od_dir = dir.join("od_01");
         fs::create_dir_all(&od_dir).unwrap();
         let od_account_yml = od_dir.join("game_account.yml");
@@ -4741,19 +4767,32 @@ mod yaml_tests {
         .unwrap();
         assert!(ensure_onedragon_runtime_config_at(&od_dir, Some(&zzz_str)).unwrap());
         let od_after = fs::read_to_string(&od_account_yml).unwrap();
-        assert_eq!(
-            parse_yaml_top_level(&od_after).get("game_path").map(String::as_str),
-            Some(zzz_str.as_str())
-        );
+        let od_map = parse_yaml_top_level(&od_after);
+        assert_eq!(od_map.get("game_language").map(String::as_str), Some("cn"));
+        assert_eq!(od_map.get("game_path").map(String::as_str), Some(zzz_str.as_str()));
         assert!(od_after.contains("# zzz"));
         assert!(!ensure_onedragon_runtime_config_at(&od_dir, Some(&zzz_str)).unwrap());
 
-        // 2b. Legacy Halcyon config/01/game.yml (when game_account.yml is missing) migrates into game_account.yml
+        // 2a. Existing game_account.yml with VALID game_path but `game_language: en` MUST still auto-heal to `cn`
+        fs::write(
+            &od_account_yml,
+            format!("platform: PC\ngame_language: en\ngame_region: asia\ngame_path: '{zzz_str}'\n"),
+        )
+        .unwrap();
+        assert!(ensure_onedragon_runtime_config_at(&od_dir, Some(&zzz_str)).unwrap());
+        let od_healed = fs::read_to_string(&od_account_yml).unwrap();
+        let od_healed_map = parse_yaml_top_level(&od_healed);
+        assert_eq!(od_healed_map.get("game_language").map(String::as_str), Some("cn"));
+        assert_eq!(od_healed_map.get("game_region").map(String::as_str), Some("asia"));
+        assert_eq!(od_healed_map.get("game_path").map(String::as_str), Some(zzz_str.as_str()));
+        assert!(!ensure_onedragon_runtime_config_at(&od_dir, Some(&zzz_str)).unwrap());
+
+        // 2b. Legacy Halcyon config/01/game.yml (when game_account.yml is missing) migrates into game_account.yml with locked `cn`
         let od_legacy_dir = dir.join("od_legacy_01");
         fs::create_dir_all(&od_legacy_dir).unwrap();
         fs::write(
             od_legacy_dir.join("game.yml"),
-            format!("game_language: zh\ngame_region: america\ngame_path: '{zzz_str}'\n"),
+            format!("game_language: en\ngame_region: america\ngame_path: '{zzz_str}'\n"),
         )
         .unwrap();
         assert!(ensure_onedragon_runtime_config_at(&od_legacy_dir, None).unwrap());
@@ -4844,7 +4883,7 @@ mod yaml_tests {
         let fresh_read =
             read_onedragon_from(Some(&wrapper_str), &bots_dir, Some(&zzz_str)).unwrap();
         assert_eq!(fresh_read["exists"], true);
-        assert_eq!(fresh_read["settings"]["game_language"], "en");
+        assert_eq!(fresh_read["settings"]["game_language"], "cn");
         assert_eq!(fresh_read["settings"]["game_region"], "asia");
         assert_eq!(fresh_read["settings"]["game_path"], zzz_str);
         assert!(od_root.join("config").join("01").join("game_account.yml").is_file());
@@ -4861,6 +4900,7 @@ mod yaml_tests {
             resolve_onedragon_root_from(Some(&nested_str), &bots_dir),
             Some(custom_root.clone())
         );
+        // Attempting to save `"game_language": "en"` MUST still write `"cn"` on disk and on read-back
         let save_payload = json!({
             "game_language": "en",
             "game_region": "america",
@@ -4873,8 +4913,18 @@ mod yaml_tests {
             "apps": [{ "app_id": "email", "enabled": true }]
         });
         save_onedragon_to(Some(&nested_str), &bots_dir, save_payload).unwrap();
+        let custom_account_raw =
+            fs::read_to_string(custom_root.join("config").join("01").join("game_account.yml"))
+                .unwrap();
+        assert_eq!(
+            parse_yaml_top_level(&custom_account_raw)
+                .get("game_language")
+                .map(String::as_str),
+            Some("cn")
+        );
         let custom_read = read_onedragon_from(Some(&nested_str), &bots_dir, None).unwrap();
         assert_eq!(custom_read["exists"], true);
+        assert_eq!(custom_read["settings"]["game_language"], "cn");
         assert_eq!(custom_read["settings"]["game_region"], "us");
         assert_eq!(custom_read["settings"]["game_path"], zzz_str);
         assert!(custom_root
@@ -5060,6 +5110,92 @@ mod yaml_tests {
         fs::write(&wrapper, custom).unwrap();
         assert!(!ensure_march7th_wrapper_at(&bots_dir, &m7a_root).unwrap());
         assert_eq!(fs::read_to_string(&wrapper).unwrap(), custom);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bettergi_and_maaend_auto_enforce_locked_visual_and_control_settings() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_locked_bot_cfg_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. BetterGI: auto-heals drifted language/HDR/capture settings on ensure AND enforces on save
+        let bgi_root = dir.join("BetterGI");
+        let bgi_user = bgi_root.join("User");
+        fs::create_dir_all(&bgi_user).unwrap();
+        let gi_exe = dir.join("GenshinImpact.exe");
+        fs::write(&gi_exe, b"stub").unwrap();
+        let gi_str = gi_exe.to_string_lossy().to_string();
+
+        let drifted_bgi = json!({
+            "genshinStartConfig": {
+                "installPath": gi_str,
+                "linkedStartEnabled": true,
+                "autoEnterGameEnabled": true,
+                "autoDisableGenshinHdrEnabled": false
+            },
+            "otherConfig": {
+                "gameCultureInfoName": "en"
+            },
+            "captureMode": "WindowsGraphicsCapture",
+            "autoFixWin11BitBlt": false,
+            "selectedOneDragonFlowConfigName": "默认配置"
+        });
+        fs::write(
+            bgi_user.join("config.json"),
+            serde_json::to_string_pretty(&drifted_bgi).unwrap(),
+        )
+        .unwrap();
+
+        assert!(ensure_bettergi_runtime_config_at(&bgi_root, Some(&gi_str)).unwrap());
+        let healed_bgi: Value =
+            serde_json::from_str(&fs::read_to_string(bgi_user.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(healed_bgi["genshinStartConfig"]["autoDisableGenshinHdrEnabled"], true);
+        assert_eq!(healed_bgi["otherConfig"]["gameCultureInfoName"], "zh-Hans");
+        assert_eq!(healed_bgi["captureMode"], "BitBlt");
+        assert_eq!(healed_bgi["autoFixWin11BitBlt"], true);
+        assert!(!ensure_bettergi_runtime_config_at(&bgi_root, Some(&gi_str)).unwrap());
+
+        let mut bgi_payload = read_bettergi_from_user_dir(&bgi_user).unwrap()["settings"].clone();
+        bgi_payload["auto_disable_hdr"] = json!(false);
+        bgi_payload["capture_mode"] = json!("WindowsGraphicsCapture");
+        bgi_payload["auto_fix_win11_bitblt"] = json!(false);
+        save_bettergi_to_user_dir(&bgi_user, bgi_payload).unwrap();
+        let saved_bgi: Value =
+            serde_json::from_str(&fs::read_to_string(bgi_user.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved_bgi["genshinStartConfig"]["autoDisableGenshinHdrEnabled"], true);
+        assert_eq!(saved_bgi["otherConfig"]["gameCultureInfoName"], "zh-Hans");
+        assert_eq!(saved_bgi["captureMode"], "BitBlt");
+        assert_eq!(saved_bgi["autoFixWin11BitBlt"], true);
+
+        // 2. MaaEnd: auto-heals deprecated Win32-Window-Background on ensure AND enforces Win32-Front on save
+        let ef_exe = dir.join("Endfield.exe");
+        fs::write(&ef_exe, b"stub").unwrap();
+        let ef_str = ef_exe.to_string_lossy().to_string();
+        let maaend_cfg = dir.join("maaend_config.json");
+        let mut drifted_ef = MaaEndSettings::default();
+        drifted_ef.game_path = ef_str.clone();
+        drifted_ef.controller_mode = "Win32-Window-Background".to_string();
+        fs::write(&maaend_cfg, serde_json::to_string_pretty(&drifted_ef).unwrap()).unwrap();
+
+        assert!(ensure_maaend_runtime_config_at(&maaend_cfg, None, Some(&ef_str)).unwrap());
+        let healed_ef: MaaEndSettings =
+            serde_json::from_str(&fs::read_to_string(&maaend_cfg).unwrap()).unwrap();
+        assert_eq!(healed_ef.controller_mode, "Win32-Front");
+        assert!(!ensure_maaend_runtime_config_at(&maaend_cfg, None, Some(&ef_str)).unwrap());
+
+        let mut bad_save = drifted_ef;
+        bad_save.controller_mode = "Win32-Window".to_string();
+        save_maaend_to(&maaend_cfg, serde_json::to_value(&bad_save).unwrap()).unwrap();
+        let saved_ef: MaaEndSettings =
+            serde_json::from_str(&fs::read_to_string(&maaend_cfg).unwrap()).unwrap();
+        assert_eq!(saved_ef.controller_mode, "Win32-Front");
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1840,11 +1840,11 @@ export function UpdatesView({
 
         {/* Halcyon App status card (expandable patch notes just like bot cards) */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.12";
+          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.13";
           const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
           const halcyonNotes =
             halcyonUpdate?.release_notes ||
-            "### Highlights\n- **ZZZ (OneDragon) `game_account.yml` Config Sync & Auto-Migration** — Fixed Halcyon reading/writing ZZZ's `game_path`, `game_language`, and `game_region` in `config/01/game_account.yml` (OneDragon's `GameAccountConfig`) instead of `config/01/game.yml`, fixing the `未配置游戏路径` launch failure on fresh setups and automatically migrating legacy Halcyon values while preserving existing user configs.\n- **Accurate ZZZ Language Preflight & Bot Settings Enums** — Updated Game Registry preflight and `run_gacha_dailies.ps1` (v9) to read `game_language` from `game_account.yml` first, and aligned ZZZ Bot Settings language (`en`, `cn`) and server region (`asia`, `eu`, `us`, `twhkmo`, `cn`, `cn_b`) options with OneDragon's native enums.";
+            "### Highlights\n- **Locked Simplified Chinese Bot-Run Environment & Auto-Heal** — Hardcoded bot-run text language to Simplified Chinese (`cn`) for Zenless Zone Zero (`OneDragon`), Genshin Impact (`BetterGI`), and Arknights: Endfield (`MaaEnd`) alongside Honkai: Star Rail, automatically healing existing `game_language: en` → `cn` in `config/01/game_account.yml` and upgrading `run_gacha_dailies.ps1` (v10) with crash-safe Windows Auto-HDR off across all four games. Your personal display, graphics, and language settings are still automatically snapshotted before and restored after every run.\n- **Protected Bot-Run Visual & Control Settings** — Removed breakable bot-run language, capture, and HDR overrides (`game_language`, `auto_disable_hdr`, `capture_mode`, `auto_fix_win11_bitblt`, `controller_mode`) from the Config tab and enforced working capture/control defaults in the backend while keeping your personal normal-play settings in the Game tab fully editable.";
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]

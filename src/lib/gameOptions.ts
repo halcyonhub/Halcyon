@@ -417,24 +417,6 @@ export const ENDFIELD_PRESETS: SelectOption[] = [
   },
 ];
 
-export const ENDFIELD_CONTROLLER_MODES: SelectOption[] = [
-  {
-    value: "Win32-Front",
-    label: "Win32 Foreground (Recommended)",
-    sublabel: "Required for Protocol Space & combat tasks using real input",
-  },
-  {
-    value: "Win32-Window",
-    label: "Win32 Windowed",
-    sublabel: "Captures the Endfield game window directly",
-  },
-  {
-    value: "Win32-Window-Background",
-    label: "Win32 Background",
-    sublabel: "Runs in background for UI/base menus (non-combat tasks)",
-  },
-];
-
 export const ENDFIELD_PROTOCOL_RUNS: SelectOption[] = [
   { value: "Unlimited", label: "Until Sanity depleted" },
   { value: "1", label: "1 run" },

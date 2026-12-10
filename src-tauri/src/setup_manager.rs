@@ -466,7 +466,7 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 9;
+pub const STARTER_RUNNER_VERSION: u32 = 10;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
@@ -475,7 +475,7 @@ pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 9
+# HALCYON-RUNNER-VERSION: 10
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -1316,123 +1316,6 @@ $HalcyonRegSubkeys = @{
     Nikke           = "Software\com_proximabeta\NIKKE"
 }
 
-function Convert-HalcyonLangToGenshinInt([string]$Code) {
-    switch ($Code) {
-        "cn"  { return 2 }
-        "cht" { return 3 }
-        "fr"  { return 4 }
-        "de"  { return 5 }
-        "es"  { return 6 }
-        "pt"  { return 7 }
-        "ru"  { return 8 }
-        "jp"  { return 9 }
-        "kr"  { return 10 }
-        "th"  { return 11 }
-        "vi"  { return 12 }
-        "id"  { return 13 }
-        "tr"  { return 14 }
-        "it"  { return 15 }
-        default { return 1 }
-    }
-}
-
-function Convert-HalcyonLangToEndfieldInt([string]$Code) {
-    switch ($Code) {
-        "cn"  { return 0 }
-        "jp"  { return 2 }
-        "kr"  { return 3 }
-        "cht" { return 4 }
-        default { return 1 }
-    }
-}
-
-function Resolve-HalcyonBetterGiLang([string]$BotExePath) {
-    try {
-        if (-not $BotExePath) { return "cn" }
-        $cfgPath = Join-Path (Join-Path (Split-Path -Parent $BotExePath) "User") "config.json"
-        if (-not (Test-Path -LiteralPath $cfgPath)) { return "cn" }
-        $obj = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        $oc = if ($obj.otherConfig) { $obj.otherConfig } elseif ($obj.OtherConfig) { $obj.OtherConfig } else { $null }
-        $raw = if ($oc -and $oc.gameCultureInfoName) { [string]$oc.gameCultureInfoName } elseif ($oc -and $oc.GameCultureInfoName) { [string]$oc.GameCultureInfoName } else { "" }
-        $c = $raw.Trim().ToLowerInvariant().Replace("_", "-")
-        if (-not $c) { return "cn" }
-        if ($c -in @("zh-hant", "zh-tw", "zh-hk", "zh-mo", "cht")) { return "cht" }
-        if ($c -in @("zh-hans", "zh-cn", "zh-sg", "zh", "cn")) { return "cn" }
-        if ($c -eq "en" -or $c.StartsWith("en-")) { return "en" }
-        if ($c -eq "fr" -or $c.StartsWith("fr-")) { return "fr" }
-        if ($c -eq "de" -or $c.StartsWith("de-")) { return "de" }
-        if ($c -eq "es" -or $c.StartsWith("es-")) { return "es" }
-        if ($c -eq "pt" -or $c.StartsWith("pt-")) { return "pt" }
-        if ($c -eq "ru" -or $c.StartsWith("ru-")) { return "ru" }
-        if ($c -eq "ja" -or $c -eq "jp" -or $c.StartsWith("ja-")) { return "jp" }
-        if ($c -eq "ko" -or $c -eq "kr" -or $c.StartsWith("ko-")) { return "kr" }
-        if ($c -eq "th" -or $c.StartsWith("th-")) { return "th" }
-        if ($c -eq "vi" -or $c.StartsWith("vi-")) { return "vi" }
-        if ($c -eq "id" -or $c.StartsWith("id-")) { return "id" }
-        if ($c -eq "tr" -or $c.StartsWith("tr-")) { return "tr" }
-        if ($c -eq "it" -or $c.StartsWith("it-")) { return "it" }
-    } catch {}
-    return "cn"
-}
-
-function Resolve-HalcyonOneDragonLang {
-    try {
-        $candidates = New-Object System.Collections.Generic.List[string]
-        $envRoot = Join-Path $BotsRoot "OneDragon-Env"
-        if (Test-Path -LiteralPath $envRoot) {
-            $dirs = Get-ChildItem -LiteralPath $envRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "ZenlessZoneZero-OneDragon*" }
-            foreach ($d in $dirs) { [void]$candidates.Add($d.FullName) }
-        }
-        foreach ($direct in @((Join-Path $BotsRoot "OneDragon"), $envRoot)) {
-            if (Test-Path -LiteralPath $direct) { [void]$candidates.Add($direct) }
-        }
-        foreach ($root in $candidates) {
-            $cfg01 = Join-Path (Join-Path $root "config") "01"
-            foreach ($fileName in @("game_account.yml", "game.yml")) {
-                $yml = Join-Path $cfg01 $fileName
-                if (Test-Path -LiteralPath $yml) {
-                    $raw = Get-Content -LiteralPath $yml -Raw -Encoding UTF8
-                    $m = [regex]::Match($raw, '(?m)^\s*game_language\s*:\s*([^\r\n#]+)')
-                    if ($m.Success) {
-                        $c = $m.Groups[1].Value.Trim().Trim("'", '"').ToLowerInvariant().Replace("_", "-")
-                        if ($c -eq "en" -or $c.StartsWith("en-") -or $c -eq "english") { return "en" }
-                        if ($c -in @("cht", "zh-tw", "zh-hk", "zh-hant")) { return "cht" }
-                        if ($c -eq "ja" -or $c -eq "jp" -or $c.StartsWith("ja-")) { return "jp" }
-                        if ($c -eq "ko" -or $c -eq "kr" -or $c.StartsWith("ko-")) { return "kr" }
-                        return "cn"
-                    }
-                }
-            }
-        }
-    } catch {}
-    return "cn"
-}
-
-function Resolve-HalcyonMaaEndLang([string]$BotExePath) {
-    try {
-        $root = if ($BotExePath) { Split-Path -Parent $BotExePath } else { Join-Path $BotsRoot "MaaEnd" }
-        foreach ($rel in @("config\mxu-MaaEnd.json", "config\config.json")) {
-            $p = Join-Path $root $rel
-            if (Test-Path -LiteralPath $p) {
-                $obj = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
-                $raw = $null
-                foreach ($k in @("GameSettingLanguage", "gameSettingLanguage", "game_language", "language", "resource")) {
-                    if ($obj.PSObject.Properties.Name -contains $k -and $obj.$k) { $raw = [string]$obj.$k; break }
-                }
-                if ($raw) {
-                    $c = $raw.Trim().ToLowerInvariant().Replace("_", "-")
-                    if ($c -eq "en" -or $c.StartsWith("en-") -or $c -eq "english" -or $c -eq "global" -or $c.Contains("english")) { return "en" }
-                    if ($c -in @("cht", "tw", "zh-tw", "zh-hant") -or $c.Contains("traditional")) { return "cht" }
-                    if ($c -eq "jp" -or $c -eq "ja" -or $c.StartsWith("ja-") -or $c -eq "japanese") { return "jp" }
-                    if ($c -eq "kr" -or $c -eq "ko" -or $c.StartsWith("ko-") -or $c -eq "korean") { return "kr" }
-                    return "cn"
-                }
-            }
-        }
-    } catch {}
-    return "cn"
-}
-
 function Read-HalcyonRegBinUtf8($RegKey, [string]$Name) {
     $raw = $RegKey.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
     if ($null -eq $raw) { return $null }
@@ -1679,7 +1562,42 @@ function Resolve-HalcyonGameExe([string]$GameKey) {
             $cfgExe = ([string]$HalcyonPaths.games.$GameKey.game_exe).Trim()
             if ($cfgExe -and (Test-Path -LiteralPath $cfgExe -PathType Leaf)) { return $cfgExe }
         }
-        if ($GameKey -eq "StarRail") {
+        if ($GameKey -eq "GenshinImpact") {
+            foreach ($bgiCfg in @(
+                (Join-Path (Join-Path (Join-Path (Join-Path $BotsRoot "BetterGI") "BetterGI") "User") "config.json"),
+                (Join-Path (Join-Path (Join-Path $BotsRoot "BetterGI") "User") "config.json")
+            )) {
+                if (Test-Path -LiteralPath $bgiCfg -PathType Leaf) {
+                    $obj = Get-Content -LiteralPath $bgiCfg -Raw -Encoding UTF8 -ErrorAction SilentlyContinue | ConvertFrom-Json
+                    if ($obj -and $obj.genshinStartConfig -and $obj.genshinStartConfig.installPath) {
+                        $cand = ([string]$obj.genshinStartConfig.installPath).Trim()
+                        if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { return $cand }
+                    }
+                }
+            }
+            try {
+                $hypGi = (Get-ItemProperty -Path "HKCU:\Software\Cognosphere\HYP\1_0\hk4e_global" -ErrorAction SilentlyContinue).GameInstallPath
+                if ($hypGi) {
+                    $cand = Join-Path $hypGi "GenshinImpact.exe"
+                    if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+                }
+            } catch {}
+            $rels = @(
+                "Program Files\HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
+                "HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
+                "Games\HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
+                "Collapse\GIGlb\Genshin Impact game\GenshinImpact.exe",
+                "Program Files\Genshin Impact\Genshin Impact game\GenshinImpact.exe",
+                "Games\Genshin Impact\Genshin Impact game\GenshinImpact.exe"
+            )
+            $drives = [System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { $_.Name.TrimEnd('\') }
+            foreach ($drive in $drives) {
+                foreach ($rel in $rels) {
+                    $full = "${drive}\${rel}"
+                    if (Test-Path -LiteralPath $full -PathType Leaf) { return $full }
+                }
+            }
+        } elseif ($GameKey -eq "StarRail") {
             $m7aCfg = Join-Path (Join-Path (Join-Path $BotsRoot "March7thAssistant") "March7thAssistant_full") "config.yaml"
             if (Test-Path -LiteralPath $m7aCfg -PathType Leaf) {
                 $raw = Get-Content -LiteralPath $m7aCfg -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
@@ -1704,6 +1622,50 @@ function Resolve-HalcyonGameExe([string]$GameKey) {
                 "Program Files\Star Rail\Games\StarRail.exe",
                 "Games\Star Rail Games\StarRail.exe",
                 "Games\Star Rail\StarRail.exe"
+            )
+            $drives = [System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { $_.Name.TrimEnd('\') }
+            foreach ($drive in $drives) {
+                foreach ($rel in $rels) {
+                    $full = "${drive}\${rel}"
+                    if (Test-Path -LiteralPath $full -PathType Leaf) { return $full }
+                }
+            }
+        } elseif ($GameKey -eq "ZenlessZoneZero") {
+            $odCandidates = New-Object System.Collections.Generic.List[string]
+            $envRoot = Join-Path $BotsRoot "OneDragon-Env"
+            if (Test-Path -LiteralPath $envRoot) {
+                $dirs = Get-ChildItem -LiteralPath $envRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "ZenlessZoneZero-OneDragon*" }
+                foreach ($d in $dirs) { [void]$odCandidates.Add($d.FullName) }
+            }
+            foreach ($direct in @((Join-Path $BotsRoot "OneDragon"), $envRoot)) {
+                if (Test-Path -LiteralPath $direct) { [void]$odCandidates.Add($direct) }
+            }
+            foreach ($odRoot in $odCandidates) {
+                $odYml = Join-Path (Join-Path (Join-Path $odRoot "config") "01") "game_account.yml"
+                if (Test-Path -LiteralPath $odYml -PathType Leaf) {
+                    $raw = Get-Content -LiteralPath $odYml -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+                    $m = [regex]::Match($raw, '(?m)^\s*game_path\s*:\s*([^\r\n#]+)')
+                    if ($m.Success) {
+                        $cand = $m.Groups[1].Value.Trim().Trim("'", '"')
+                        if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { return $cand }
+                    }
+                }
+            }
+            try {
+                $hypZzz = (Get-ItemProperty -Path "HKCU:\Software\Cognosphere\HYP\1_0\nap_global" -ErrorAction SilentlyContinue).GameInstallPath
+                if ($hypZzz) {
+                    $cand = Join-Path $hypZzz "ZenlessZoneZero.exe"
+                    if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+                }
+            } catch {}
+            $rels = @(
+                "Program Files\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+                "HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+                "Games\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+                "Collapse\ZZZGlb\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+                "ZenlessZoneZero\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+                "Games\ZenlessZoneZero\ZenlessZoneZero Game\ZenlessZoneZero.exe",
+                "Games\ZenlessZoneZero Game\ZenlessZoneZero.exe"
             )
             $drives = [System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { $_.Name.TrimEnd('\') }
             foreach ($drive in $drives) {
@@ -1811,7 +1773,7 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
     try {
         if (-not $HalcyonRegSubkeys.ContainsKey($GameKey)) { return }
         $subkey = $HalcyonRegSubkeys[$GameKey]
-        $autoHdrExe = if ($GameKey -in @("StarRail", "Endfield")) { Resolve-HalcyonGameExe $GameKey } else { $null }
+        $autoHdrExe = if ($GameKey -in @("GenshinImpact", "StarRail", "ZenlessZoneZero", "Endfield")) { Resolve-HalcyonGameExe $GameKey } else { $null }
         $reg = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subkey, $true)
         if ($null -eq $reg -and -not $autoHdrExe) { return }
         try {
@@ -1892,14 +1854,14 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
             if ($null -ne $reg) {
                 switch ($GameKey) {
                     "GenshinImpact" {
-                        $langCode = Resolve-HalcyonBetterGiLang $BotExePath
                         $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Resolution Height_h2627697771", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Is Fullscreen mode_h3981298716", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $genStr = Read-HalcyonRegBinUtf8 $reg "GENERAL_DATA_h2389025596"
                         if ($genStr) {
-                            $updatedGen = Apply-HalcyonGenshinGeneralData $genStr (Convert-HalcyonLangToGenshinInt $langCode)
+                            # Locked to Simplified Chinese (2) + BetterGI camera/gamma/minimap profile.
+                            $updatedGen = Apply-HalcyonGenshinGeneralData $genStr 2
                             Write-HalcyonRegBinUtf8 $reg "GENERAL_DATA_h2389025596" $updatedGen
                         }
                     }
@@ -1912,16 +1874,15 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                         Write-HalcyonRegBinUtf8 $reg "LanguageSettings_LocalTextLanguage_h2764291023" "cn"
                     }
                     "ZenlessZoneZero" {
-                        $langCode = Resolve-HalcyonOneDragonLang
                         $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Resolution Height_h2627697771", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Resolution Use Native_h1405027254", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
                         Write-HalcyonRegBinUtf8 $reg "GraphicsSettings_PCResolution_h431323223" '{"width":1920,"height":1080,"isFullScreen":false}'
-                        Write-HalcyonRegBinUtf8 $reg "LanguageSettings_LocalTextLanguage_h2764291023" $langCode
+                        # Locked to Simplified Chinese ("cn") - required by OneDragon OCR & templates.
+                        Write-HalcyonRegBinUtf8 $reg "LanguageSettings_LocalTextLanguage_h2764291023" "cn"
                     }
                     "Endfield" {
-                        $langCode = Resolve-HalcyonMaaEndLang $BotExePath
                         $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Resolution Height_h2627697771", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
@@ -1929,7 +1890,8 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                         $reg.SetValue("video_resolution_width_h583690364", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("video_resolution_height_h2517654917", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("video_full_screen_h1998742411", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
-                        $reg.SetValue("language_text_change_h1448997164", (Convert-HalcyonLangToEndfieldInt $langCode), [Microsoft.Win32.RegistryValueKind]::DWord)
+                        # Locked to Simplified Chinese (0) - required by MaaEnd OCR resources.
+                        $reg.SetValue("language_text_change_h1448997164", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
                     }
                     "Arknights" {
                         $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
@@ -4546,19 +4508,15 @@ mod tests {
 
     #[test]
     fn runner_script_upgrade_respects_version_and_custom_opt_out() {
-        assert_eq!(STARTER_RUNNER_VERSION, 9);
+        assert_eq!(STARTER_RUNNER_VERSION, 10);
         let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
         assert!(should_upgrade_runner_script(legacy_starter));
-        let v3_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 3\nWrite-Host 'v3'";
-        assert!(should_upgrade_runner_script(v3_starter));
-        let v4_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 4\nWrite-Host 'v4'";
-        assert!(should_upgrade_runner_script(v4_starter));
-        let v5_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 5\nWrite-Host 'v5'";
-        assert!(should_upgrade_runner_script(v5_starter));
-        let v6_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 6\nWrite-Host 'v6'";
-        assert!(should_upgrade_runner_script(v6_starter));
-        let v7_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: 7\nWrite-Host 'v7'";
-        assert!(should_upgrade_runner_script(v7_starter));
+        for v in 3..=9 {
+            let old_starter = format!(
+                "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: {v}\nWrite-Host 'v{v}'"
+            );
+            assert!(should_upgrade_runner_script(&old_starter), "v{v} must upgrade");
+        }
         assert!(!should_upgrade_runner_script(STARTER_RUNNER_SCRIPT));
 
         let custom_opt_out = format!("# HALCYON-CUSTOM\n{legacy_starter}");
@@ -4566,6 +4524,14 @@ mod tests {
 
         let foreign_script = "Write-Host 'custom user script'";
         assert!(!should_upgrade_runner_script(foreign_script));
+
+        // Verify CN-OCR bots hardcode Simplified Chinese + Auto-HDR off in the runner script
+        assert!(!STARTER_RUNNER_SCRIPT.contains("Resolve-HalcyonOneDragonLang"));
+        assert!(!STARTER_RUNNER_SCRIPT.contains("Resolve-HalcyonBetterGiLang"));
+        assert!(!STARTER_RUNNER_SCRIPT.contains("Resolve-HalcyonMaaEndLang"));
+        assert!(STARTER_RUNNER_SCRIPT.contains(
+            r#"@("GenshinImpact", "StarRail", "ZenlessZoneZero", "Endfield")"#
+        ));
     }
 
     #[test]
