@@ -466,7 +466,7 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 11;
+pub const STARTER_RUNNER_VERSION: u32 = 12;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
@@ -475,7 +475,7 @@ pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 11
+# HALCYON-RUNNER-VERSION: 12
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -1869,6 +1869,52 @@ function Restore-HalcyonAutoHdrValue($HdrBackup, [string]$Subkey = $HalcyonDirec
     }
 }
 
+function Get-HalcyonUnityPrefsHash([string]$Name) {
+    [uint64]$h = 5381
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($Name)
+    foreach ($b in $bytes) {
+        $h = (([uint64]($h * [uint64]33) -band 0xFFFFFFFFL) -bxor [uint64]$b) -band 0xFFFFFFFFL
+    }
+    return [uint32]$h
+}
+
+function Sync-HalcyonHoyoTosZhCn($RegKey) {
+    if ($null -eq $RegKey) { return }
+    $names = $RegKey.GetValueNames()
+    if ($null -eq $names -or $names.Count -eq 0) { return }
+    $pat = '^((?:MIHOYOSDK_PROTOCOL_SHOW_FLAG_|MIHOYOSDK_PROTOCOL_|MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_)(?:.*_)?)([a-z]{2}(?:-[a-z]{2})?)_h\d+$'
+    foreach ($name in $names) {
+        if ($name -cmatch $pat) {
+            $prefix = $Matches[1]
+            $lang = $Matches[2]
+            if ($lang -ceq "zh-cn") { continue }
+            $srcJson = Read-HalcyonRegBinUtf8 $RegKey $name
+            if ([string]::IsNullOrWhiteSpace($srcJson)) { continue }
+            $targetBase = "${prefix}zh-cn"
+            $targetHash = Get-HalcyonUnityPrefsHash $targetBase
+            $targetKey = "${targetBase}_h${targetHash}"
+            $dstJson = Read-HalcyonRegBinUtf8 $RegKey $targetKey
+            $shouldWrite = $false
+            if ($null -eq $dstJson) {
+                $shouldWrite = $true
+            } else {
+                $srcMajorM = [regex]::Match($srcJson, '(?<!\\)"major"\s*:\s*"?(-?\d+)"?')
+                $dstMajorM = [regex]::Match($dstJson, '(?<!\\)"major"\s*:\s*"?(-?\d+)"?')
+                if ($srcMajorM.Success -and $dstMajorM.Success) {
+                    if ([long]$srcMajorM.Groups[1].Value -gt [long]$dstMajorM.Groups[1].Value) {
+                        $shouldWrite = $true
+                    }
+                }
+            }
+            if ($shouldWrite) {
+                $langPat = '(?<!\\)"language"\s*:\s*"' + [regex]::Escape($lang) + '"'
+                $patched = [regex]::Replace($srcJson, $langPat, '"language":"zh-cn"', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+                Write-HalcyonRegBinUtf8 $RegKey $targetKey $patched
+            }
+        }
+    }
+}
+
 function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
     try {
         if (-not $HalcyonRegSubkeys.ContainsKey($GameKey)) { return }
@@ -2060,6 +2106,9 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                     "Nikke" {
                         $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
                     }
+                }
+                if ($GameKey -in @("GenshinImpact", "StarRail", "ZenlessZoneZero")) {
+                    Sync-HalcyonHoyoTosZhCn $reg
                 }
             }
             if ($GameKey -eq "ZenlessZoneZero" -and $hasZzzGd) {
@@ -4672,10 +4721,10 @@ mod tests {
 
     #[test]
     fn runner_script_upgrade_respects_version_and_custom_opt_out() {
-        assert_eq!(STARTER_RUNNER_VERSION, 11);
+        assert_eq!(STARTER_RUNNER_VERSION, 12);
         let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
         assert!(should_upgrade_runner_script(legacy_starter));
-        for v in 3..=10 {
+        for v in 3..=11 {
             let old_starter = format!(
                 "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: {v}\nWrite-Host 'v{v}'"
             );
@@ -4724,6 +4773,8 @@ mod tests {
         assert!(upgraded.contains("Snapshot-HalcyonAutoHdrValue"));
         assert!(upgraded.contains("Apply-HalcyonAutoHdrOff"));
         assert!(upgraded.contains("Restore-HalcyonAutoHdrValue"));
+        assert!(upgraded.contains("Get-HalcyonUnityPrefsHash"));
+        assert!(upgraded.contains("Sync-HalcyonHoyoTosZhCn"));
         assert!(upgraded.contains("Enter-HalcyonGameEnv"));
         assert!(upgraded.contains("Exit-HalcyonGameEnv"));
         assert!(upgraded.contains("Snapshot-HalcyonGenshinGeneralDataExtra"));
@@ -5415,6 +5466,163 @@ mod tests {
             Some(1)
         );
         assert!(rust_decoded_final.contains("\"InRunFlag\" : 42"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn starter_runner_script_hoyo_tos_helpers_hash_and_mirror_zh_cn() {
+        let reg_start = STARTER_RUNNER_SCRIPT
+            .find("function Read-HalcyonRegBinUtf8")
+            .expect("Read-HalcyonRegBinUtf8 marker");
+        let reg_end = STARTER_RUNNER_SCRIPT
+            .find("function Snapshot-HalcyonRegValue")
+            .expect("Snapshot-HalcyonRegValue marker");
+        let reg_helpers = &STARTER_RUNNER_SCRIPT[reg_start..reg_end];
+
+        let tos_start = STARTER_RUNNER_SCRIPT
+            .find("function Get-HalcyonUnityPrefsHash")
+            .expect("Get-HalcyonUnityPrefsHash marker");
+        let tos_end = STARTER_RUNNER_SCRIPT
+            .find("function Enter-HalcyonGameEnv")
+            .expect("Enter-HalcyonGameEnv marker");
+        let tos_helpers = &STARTER_RUNNER_SCRIPT[tos_start..tos_end];
+
+        let test_subkey = format!(r"Software\HalcyonTest\HoyoTos_{}", std::process::id());
+        let harness = format!(
+            "{reg_helpers}\n\
+            {tos_helpers}\n\
+            $out = [ordered]@{{}}\n\
+            $out.hashes = [ordered]@{{}}\n\
+            foreach ($n in @(\n\
+                'MIHOYOSDK_PROTOCOL__en',\n\
+                'MIHOYOSDK_PROTOCOL__zh-cn',\n\
+                'MIHOYOSDK_PROTOCOL_1_67106707_en',\n\
+                'MIHOYOSDK_PROTOCOL_1_67106707_zh-cn',\n\
+                'MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_en',\n\
+                'MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_zh-cn',\n\
+                'MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_en',\n\
+                'MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_zh-cn'\n\
+            )) {{\n\
+                $out.hashes[$n] = [long](Get-HalcyonUnityPrefsHash $n)\n\
+            }}\n\
+            try {{\n\
+                # 1. Empty key must never forge consent\n\
+                $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('{test_subkey}')\n\
+                try {{\n\
+                    $k.SetValue('Screenmanager Resolution Width_h182942802', 2560, [Microsoft.Win32.RegistryValueKind]::DWord)\n\
+                    Sync-HalcyonHoyoTosZhCn $k\n\
+                    $out.emptyCount = $k.GetValueNames().Count\n\
+                    \n\
+                    # 2. Seed _en keys and mirror to _zh-cn\n\
+                    Write-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL__en_h3838456622' '{{\"id\":1,\"language\":\"en\",\"major\":20,\"minimum\":0}}'\n\
+                    Write-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL_1_67106707_en_h819739846' '{{\"id\":2,\"language\" : \"en\",\"major\":20,\"minimum\":1}}'\n\
+                    Write-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_en_h3798078697' '{{\"language\":\"en\",\"major\":20,\"isShow\":true}}'\n\
+                    Write-HalcyonRegBinUtf8 $k 'MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_en_h991260224' '{{\"isShow\":true,\"isUpdate\":true}}'\n\
+                    Sync-HalcyonHoyoTosZhCn $k\n\
+                    $out.protoZh = Read-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL__zh-cn_h1189219383'\n\
+                    $out.protoUidZh = Read-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL_1_67106707_zh-cn_h4125599519'\n\
+                    $out.showZh = Read-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_zh-cn_h1805988048'\n\
+                    $out.uaZh = Read-HalcyonRegBinUtf8 $k 'MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_zh-cn_h466595801'\n\
+                    $rawProto = [byte[]]$k.GetValue('MIHOYOSDK_PROTOCOL__zh-cn_h1189219383')\n\
+                    $out.protoNullTerm = ($rawProto.Length -gt 0 -and $rawProto[$rawProto.Length - 1] -eq 0)\n\
+                    \n\
+                    # 3. Stale zh-cn major (19) updates to 20; equal (20) and newer (21) stay untouched\n\
+                    Write-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL__zh-cn_h1189219383' '{{\"id\":1,\"language\":\"zh-cn\",\"major\":19,\"stale\":true}}'\n\
+                    Write-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL_1_67106707_zh-cn_h4125599519' '{{\"id\":2,\"language\":\"zh-cn\",\"major\":20,\"keep\":\"equal\"}}'\n\
+                    Write-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_zh-cn_h1805988048' '{{\"language\":\"zh-cn\",\"major\":21,\"keep\":\"newer\"}}'\n\
+                    Sync-HalcyonHoyoTosZhCn $k\n\
+                    $out.updatedStale = Read-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL__zh-cn_h1189219383'\n\
+                    $out.keptEqual = Read-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL_1_67106707_zh-cn_h4125599519'\n\
+                    $out.keptNewer = Read-HalcyonRegBinUtf8 $k 'MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_zh-cn_h1805988048'\n\
+                }} finally {{ $k.Dispose() }}\n\
+            }} finally {{\n\
+                try {{ [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('{test_subkey}', $false) }} catch {{}}\n\
+            }}\n\
+            $out | ConvertTo-Json -Depth 6 -Compress\n"
+        );
+
+        let tmp = std::env::temp_dir().join(format!(
+            "halcyon_ps51_hoyo_tos_{}.ps1",
+            std::process::id()
+        ));
+        fs::write(&tmp, &harness).unwrap();
+        let out = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                tmp.to_str().unwrap(),
+            ])
+            .output()
+            .expect("powershell.exe available");
+        let _ = fs::remove_file(&tmp);
+
+        assert!(
+            out.status.success(),
+            "PowerShell HoYo ToS harness failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let res: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "Invalid JSON from PS HoYo ToS harness ({e}):\nstdout={}\nstderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+
+        let expected_hashes = [
+            ("MIHOYOSDK_PROTOCOL__en", 3838456622i64),
+            ("MIHOYOSDK_PROTOCOL__zh-cn", 1189219383i64),
+            ("MIHOYOSDK_PROTOCOL_1_67106707_en", 819739846i64),
+            ("MIHOYOSDK_PROTOCOL_1_67106707_zh-cn", 4125599519i64),
+            ("MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_en", 3798078697i64),
+            (
+                "MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_zh-cn",
+                1805988048i64,
+            ),
+            ("MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_en", 991260224i64),
+            ("MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_zh-cn", 466595801i64),
+        ];
+        for (name, expected) in expected_hashes {
+            assert_eq!(
+                res["hashes"][name].as_i64(),
+                Some(expected),
+                "PS5.1 Unity hash mismatch for {name}"
+            );
+        }
+
+        assert_eq!(res["emptyCount"], 1);
+        assert_eq!(
+            res["protoZh"].as_str(),
+            Some(r#"{"id":1,"language":"zh-cn","major":20,"minimum":0}"#)
+        );
+        assert_eq!(
+            res["protoUidZh"].as_str(),
+            Some(r#"{"id":2,"language":"zh-cn","major":20,"minimum":1}"#)
+        );
+        assert_eq!(
+            res["showZh"].as_str(),
+            Some(r#"{"language":"zh-cn","major":20,"isShow":true}"#)
+        );
+        assert_eq!(
+            res["uaZh"].as_str(),
+            Some(r#"{"isShow":true,"isUpdate":true}"#)
+        );
+        assert_eq!(res["protoNullTerm"], true);
+        assert_eq!(
+            res["updatedStale"].as_str(),
+            Some(r#"{"id":1,"language":"zh-cn","major":20,"minimum":0}"#)
+        );
+        assert_eq!(
+            res["keptEqual"].as_str(),
+            Some(r#"{"id":2,"language":"zh-cn","major":20,"keep":"equal"}"#)
+        );
+        assert_eq!(
+            res["keptNewer"].as_str(),
+            Some(r#"{"language":"zh-cn","major":21,"keep":"newer"}"#)
+        );
     }
 
     fn bytes_to_hex(bytes: &[u8]) -> String {

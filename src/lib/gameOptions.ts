@@ -347,29 +347,33 @@ export const ZZZ_RESTORE_OPTIONS: SelectOption[] = [
 ];
 
 export const ZZZ_APP_LABELS: Record<string, { title: string; info: string }> = {
-  daily_signin: {
-    title: "Daily sign-in",
-    info: "Claims the daily login check-in event rewards automatically when the game opens.",
-  },
-  coffee: {
-    title: "Coffee shop",
-    info: "Visits Coff Cafe to order daily coffee for +60 bonus Battery Charge.",
-  },
-  scratch_card: {
-    title: "Newsstand scratch card",
-    info: "Teleports to Howl's Newsstand and scratches your daily ticket for Polychromes or Dennies.",
+  redemption_code: {
+    title: "Auto-redeem promo codes",
+    info: "Checks OneDragon's active redemption code list and redeems any unclaimed codes.",
   },
   email: {
     title: "Claim mail",
     info: "Opens the in-game mailbox and collects all unclaimed attachments.",
   },
+  daily_signin: {
+    title: "Daily sign-in",
+    info: "Claims your daily check-in shop reward (Howl's Newsstand scratch card, Hou Hou Bakery, or divination).",
+  },
+  random_play: {
+    title: "Video store (Random Play)",
+    info: "Opens Random Play, sets up daily promoters and videotapes, and collects yesterday's Dennies.",
+  },
+  coffee: {
+    title: "Coffee shop",
+    info: "Visits Coff Cafe to order daily coffee for +60 bonus Battery Charge.",
+  },
   charge_plan: {
     title: "Battery charge farming",
     info: "Spends your available Battery Charge running the stages configured in OneDragon's charge plan.",
   },
-  commission_assistant: {
-    title: "Commission assistant",
-    info: "Runs OneDragon's automated commission helper routines when active.",
+  engagement_reward: {
+    title: "Daily engagement rewards",
+    info: "Collects all four daily Polychrome chests once 400 Engagement is reached.",
   },
   city_fund: {
     title: "New Eridu City Fund",
@@ -379,9 +383,54 @@ export const ZZZ_APP_LABELS: Record<string, { title: string; info: string }> = {
     title: "Ridu Weekly",
     info: "Claims weekly Ridu errands & milestone rewards automatically.",
   },
-  engagement_reward: {
-    title: "Daily engagement rewards",
-    info: "Collects all four daily Polychrome chests once 400 Engagement is reached.",
+  notorious_hunt: {
+    title: "Notorious Hunt (weekly)",
+    info: "Runs your 3 free weekly Notorious Hunt boss challenges automatically.",
+  },
+  lost_void: {
+    title: "Hollow Zero: Lost Void",
+    info: "Runs weekly Lost Void investigation points and bounty rewards.",
+  },
+  withered_domain: {
+    title: "Hollow Zero: Withered Domain",
+    info: "Runs classic Hollow Zero Withered Domain weekly clears.",
+  },
+  hollow_eval_speed: {
+    title: "Hollow Zero fast farm",
+    info: "Quickly farms Hollow Zero investigation progress for weekly rewards.",
+  },
+  shiyu_defense: {
+    title: "Shiyu Defense",
+    info: "Attempts configured Shiyu Defense endgame stages automatically.",
+  },
+  intel_board: {
+    title: "Intel Board",
+    info: "Completes available Intel Board commissions and claims rewards.",
+  },
+  suibian_temple: {
+    title: "Suibian Temple",
+    info: "Manages daily Suibian Temple crafting, sales, and temple rewards.",
+  },
+  world_patrol: {
+    title: "World Patrol",
+    info: "Runs configured Hollow world patrol routes for materials.",
+  },
+  drive_disc_dismantle: {
+    title: "Drive Disc dismantle",
+    info: "Automatically dismantles unlocked low-rarity Drive Discs into Plating Agents.",
+  },
+  notify: {
+    title: "OneDragon notifications",
+    info: "Sends OneDragon's built-in completion notification after the run finishes.",
+  },
+  // Legacy OneDragon v2.5 app IDs (preserved for older _group.yml files)
+  scratch_card: {
+    title: "Newsstand scratch card",
+    info: "Teleports to Howl's Newsstand and scratches your daily ticket for Polychromes or Dennies.",
+  },
+  commission_assistant: {
+    title: "Commission assistant",
+    info: "Runs OneDragon's automated commission helper routines when active.",
   },
 };
 

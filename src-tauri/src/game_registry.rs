@@ -25,6 +25,7 @@ mod win_reg {
     pub const REG_DWORD: u32 = 4;
     const ERROR_SUCCESS: i32 = 0;
     const ERROR_FILE_NOT_FOUND: i32 = 2;
+    const ERROR_MORE_DATA: i32 = 234;
 
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -67,6 +68,17 @@ mod win_reg {
         ) -> i32;
 
         fn RegDeleteValueW(hkey: HKEY, lp_value_name: *const u16) -> i32;
+
+        fn RegEnumValueW(
+            hkey: HKEY,
+            dw_index: u32,
+            lp_value_name: *mut u16,
+            lpcch_value_name: *mut u32,
+            lp_reserved: *const u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
+        ) -> i32;
 
         fn RegCloseKey(hkey: HKEY) -> i32;
     }
@@ -274,6 +286,41 @@ mod win_reg {
             } else {
                 Err(format!("Failed to delete registry value {name} (code {rc})"))
             }
+        }
+
+        pub fn list_value_names(&self) -> Vec<String> {
+            let mut names = Vec::new();
+            let mut index: u32 = 0;
+            let mut buf = vec![0u16; 512];
+            loop {
+                let mut name_len = buf.len() as u32;
+                let rc = unsafe {
+                    RegEnumValueW(
+                        self.0,
+                        index,
+                        buf.as_mut_ptr(),
+                        &mut name_len,
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    )
+                };
+                if rc == ERROR_SUCCESS {
+                    names.push(String::from_utf16_lossy(&buf[..name_len as usize]));
+                    index += 1;
+                } else if rc == ERROR_MORE_DATA {
+                    if buf.len() >= 16384 {
+                        index += 1;
+                    } else {
+                        let new_len = (buf.len() * 2).min(16384);
+                        buf.resize(new_len, 0);
+                    }
+                } else {
+                    break;
+                }
+            }
+            names
         }
     }
 
@@ -2915,6 +2962,7 @@ trait RegistryStore {
     type Key: RegistryKeyOps;
     fn open_existing_rw(&self, subkey: &str) -> Result<Option<Self::Key>, String>;
     fn open_or_create_rw(&self, subkey: &str) -> Result<Self::Key, String>;
+    fn list_value_names(&self, subkey: &str) -> Vec<String>;
 }
 
 #[cfg(windows)]
@@ -2956,6 +3004,11 @@ impl RegistryStore for WinRegistryStore {
     }
     fn open_or_create_rw(&self, subkey: &str) -> Result<Self::Key, String> {
         win_reg::RegKey::open_write(subkey)
+    }
+    fn list_value_names(&self, subkey: &str) -> Vec<String> {
+        win_reg::RegKey::open_read(subkey)
+            .map(|k| k.list_value_names())
+            .unwrap_or_default()
     }
 }
 
@@ -3001,6 +3054,9 @@ impl RegistryStore for WinRegistryStore {
     }
     fn open_or_create_rw(&self, _subkey: &str) -> Result<Self::Key, String> {
         Ok(NoopRegistryKey)
+    }
+    fn list_value_names(&self, _subkey: &str) -> Vec<String> {
+        Vec::new()
     }
 }
 
@@ -3602,6 +3658,157 @@ fn restore_entry_to_registry<K: RegistryKeyOps>(
     Ok(())
 }
 
+const HOYO_TOS_PREFIXES: &[&str] = &[
+    "MIHOYOSDK_PROTOCOL_SHOW_FLAG_",
+    "MIHOYOSDK_PROTOCOL_",
+    "MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_",
+];
+
+/// Unity's exact 32-bit djb2-XOR PlayerPrefs key hash (`<name>_h<hash>`).
+pub(crate) fn unity_playerprefs_hash(name: &str) -> u32 {
+    let mut h: u32 = 5381;
+    for b in name.as_bytes() {
+        h = h.wrapping_mul(33) ^ (*b as u32);
+    }
+    h
+}
+
+pub(crate) fn unity_playerprefs_key(name: &str) -> String {
+    format!("{name}_h{}", unity_playerprefs_hash(name))
+}
+
+fn is_hoyo_tos_lang_code(s: &str) -> bool {
+    let b = s.as_bytes();
+    match b.len() {
+        2 => b[0].is_ascii_lowercase() && b[1].is_ascii_lowercase(),
+        5 => {
+            b[0].is_ascii_lowercase()
+                && b[1].is_ascii_lowercase()
+                && b[2] == b'-'
+                && b[3].is_ascii_lowercase()
+                && b[4].is_ascii_lowercase()
+        }
+        _ => false,
+    }
+}
+
+/// Parses a miHoYo SDK ToS/agreement PlayerPrefs registry value name into
+/// `(prefix_including_trailing_underscore, lang)`.
+fn parse_hoyo_tos_value_name(name: &str) -> Option<(&str, &str)> {
+    let (base, hash_digits) = name.rsplit_once("_h")?;
+    if hash_digits.is_empty() || !hash_digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let sep_idx = base.rfind('_')?;
+    let prefix = &base[..=sep_idx];
+    let lang = &base[sep_idx + 1..];
+    if !HOYO_TOS_PREFIXES.iter().any(|p| prefix.starts_with(p)) {
+        return None;
+    }
+    if !is_hoyo_tos_lang_code(lang) {
+        return None;
+    }
+    Some((prefix, lang))
+}
+
+fn extract_hoyo_tos_major(json: &str) -> Option<i64> {
+    let val: Value = serde_json::from_str(json).ok()?;
+    val.get("major").and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+    })
+}
+
+fn replace_hoyo_tos_language(json: &str, source_lang: &str, target_lang: &str) -> String {
+    let key = "\"language\"";
+    let bytes = json.as_bytes();
+    let mut out = String::with_capacity(json.len() + target_lang.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if json[i..].starts_with(key) && (i == 0 || bytes[i - 1] != b'\\') {
+            let mut j = i + key.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b':' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'"' {
+                    let val_start = j + 1;
+                    let val_end = val_start + source_lang.len();
+                    if val_end < bytes.len()
+                        && bytes[val_end] == b'"'
+                        && json.is_char_boundary(val_start)
+                        && json.is_char_boundary(val_end)
+                        && json[val_start..val_end].eq_ignore_ascii_case(source_lang)
+                    {
+                        out.push_str("\"language\":\"");
+                        out.push_str(target_lang);
+                        out.push('"');
+                        i = val_end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = json[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Mirrors already-accepted non-`zh-cn` HoYoverse SDK ToS/agreement PlayerPrefs keys
+/// to their `zh-cn` counterparts so switching Genshin/HSR/ZZZ to Simplified Chinese
+/// for a bot run does not stall on a redundant Chinese ToS modal.
+/// Never invents ToS acceptance if no existing acceptance key is present.
+fn mirror_hoyo_tos_acceptance_to_zh_cn<S: RegistryStore>(store: &S, subkey: &str) {
+    let value_names = store.list_value_names(subkey);
+    let candidates: Vec<(String, String, String)> = value_names
+        .into_iter()
+        .filter_map(|name| {
+            let (prefix, lang) = parse_hoyo_tos_value_name(&name)?;
+            if lang == "zh-cn" {
+                return None;
+            }
+            let target_base = format!("{prefix}zh-cn");
+            let target_key = unity_playerprefs_key(&target_base);
+            let src_lang = lang.to_string();
+            Some((name, src_lang, target_key))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    let Ok(Some(reg)) = store.open_existing_rw(subkey) else {
+        return;
+    };
+    for (src_name, src_lang, target_key) in candidates {
+        let Some(src_json) = reg.read_bin_utf8(&src_name) else {
+            continue;
+        };
+        if src_json.trim().is_empty() {
+            continue;
+        }
+        let should_write = match reg.read_bin_utf8(&target_key) {
+            None => true,
+            Some(existing_json) => match (
+                extract_hoyo_tos_major(&src_json),
+                extract_hoyo_tos_major(&existing_json),
+            ) {
+                (Some(src_major), Some(dst_major)) => src_major > dst_major,
+                _ => false,
+            },
+        };
+        if should_write {
+            let patched = replace_hoyo_tos_language(&src_json, &src_lang, "zh-cn");
+            let _ = reg.write_bin_utf8(&target_key, &patched);
+        }
+    }
+}
+
 fn enter_bot_env_with_store<S: RegistryStore>(
     profile: &BotEnvProfile,
     auto_hdr_exe: Option<&str>,
@@ -3689,6 +3896,12 @@ fn enter_bot_env_with_store<S: RegistryStore>(
     let apply_res = (|| -> Result<(), String> {
         if let Some(ref reg) = reg_opt {
             apply_bot_env_values(profile, reg)?;
+            if matches!(
+                profile.game.as_str(),
+                "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
+            ) {
+                mirror_hoyo_tos_acceptance_to_zh_cn(store, subkey);
+            }
         }
         if let Some(gd_path) = target_zzz_gd {
             if let Some(lang) = profile.text_language.as_deref() {
@@ -4098,6 +4311,17 @@ mod tests {
                 subkey: subkey.to_string(),
                 keys: Rc::clone(&self.keys),
             })
+        }
+
+        fn list_value_names(&self, subkey: &str) -> Vec<String> {
+            let mut names: Vec<String> = self
+                .keys
+                .borrow()
+                .get(subkey)
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default();
+            names.sort();
+            names
         }
     }
 
@@ -4895,5 +5119,185 @@ mod tests {
             reencoded, orig_bytes,
             "Rust Sleepy codec must roundtrip live GENERAL_DATA.bin byte-for-byte"
         );
+    }
+
+    #[test]
+    fn unity_playerprefs_hash_matches_verified_live_hoyo_keys() {
+        let cases = [
+            ("MIHOYOSDK_PROTOCOL__en", 3838456622u32),
+            ("MIHOYOSDK_PROTOCOL__zh-cn", 1189219383u32),
+            ("MIHOYOSDK_PROTOCOL_1_67106707_en", 819739846u32),
+            ("MIHOYOSDK_PROTOCOL_1_67106707_zh-cn", 4125599519u32),
+            ("MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_en", 3798078697u32),
+            (
+                "MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_zh-cn",
+                1805988048u32,
+            ),
+            ("MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_en", 991260224u32),
+            ("MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_zh-cn", 466595801u32),
+        ];
+        for (name, expected_hash) in cases {
+            assert_eq!(
+                unity_playerprefs_hash(name),
+                expected_hash,
+                "hash mismatch for {name}"
+            );
+            assert_eq!(
+                unity_playerprefs_key(name),
+                format!("{name}_h{expected_hash}")
+            );
+        }
+    }
+
+    #[test]
+    fn mirror_hoyo_tos_acceptance_to_zh_cn_mirrors_updates_stale_and_never_forges() {
+        let subkey = r"Software\miHoYo\ZenlessZoneZero";
+
+        // 1. Empty registry: never invents/forges consent
+        let empty_store = MemRegStore::new();
+        empty_store.insert_subkey(subkey);
+        empty_store.set_dword(subkey, "Screenmanager Resolution Width_h182942802", 2560);
+        mirror_hoyo_tos_acceptance_to_zh_cn(&empty_store, subkey);
+        assert_eq!(
+            empty_store.list_value_names(subkey),
+            vec!["Screenmanager Resolution Width_h182942802".to_string()],
+            "must never forge ToS acceptance when no non-zh-cn keys exist"
+        );
+
+        // 2. Mirrors _en PROTOCOL, PROTOCOL_<uid>, PROTOCOL_SHOW_FLAG, and USER_AGREEMENT_SHOW_FLAG
+        let store = MemRegStore::new();
+        store.insert_subkey(subkey);
+        let k_proto_en = unity_playerprefs_key("MIHOYOSDK_PROTOCOL__en");
+        let k_proto_uid_en = unity_playerprefs_key("MIHOYOSDK_PROTOCOL_1_67106707_en");
+        let k_show_en = unity_playerprefs_key("MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_en");
+        let k_ua_en = unity_playerprefs_key("MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_en");
+
+        let k_proto_zh = unity_playerprefs_key("MIHOYOSDK_PROTOCOL__zh-cn");
+        let k_proto_uid_zh = unity_playerprefs_key("MIHOYOSDK_PROTOCOL_1_67106707_zh-cn");
+        let k_show_zh = unity_playerprefs_key("MIHOYOSDK_PROTOCOL_SHOW_FLAG_1_67106707_zh-cn");
+        let k_ua_zh = unity_playerprefs_key("MIHOYOSDK_USER_AGREEMENT_SHOW_FLAG_zh-cn");
+
+        store.set_bin_utf8(
+            subkey,
+            &k_proto_en,
+            r#"{"id":1,"language":"en","major":20,"minimum":0}"#,
+        );
+        store.set_bin_utf8(
+            subkey,
+            &k_proto_uid_en,
+            r#"{"id":2,"language" : "en","major":20,"minimum":1}"#,
+        );
+        store.set_bin_utf8(
+            subkey,
+            &k_show_en,
+            r#"{"language":"en","major":20,"isShow":true}"#,
+        );
+        store.set_bin_utf8(subkey, &k_ua_en, r#"{"isShow":true,"isUpdate":true}"#);
+
+        mirror_hoyo_tos_acceptance_to_zh_cn(&store, subkey);
+
+        assert_eq!(
+            store.get_bin_utf8(subkey, &k_proto_zh).as_deref(),
+            Some(r#"{"id":1,"language":"zh-cn","major":20,"minimum":0}"#)
+        );
+        assert_eq!(
+            store.get_bin_utf8(subkey, &k_proto_uid_zh).as_deref(),
+            Some(r#"{"id":2,"language":"zh-cn","major":20,"minimum":1}"#)
+        );
+        assert_eq!(
+            store.get_bin_utf8(subkey, &k_show_zh).as_deref(),
+            Some(r#"{"language":"zh-cn","major":20,"isShow":true}"#)
+        );
+        assert_eq!(
+            store.get_bin_utf8(subkey, &k_ua_zh).as_deref(),
+            Some(r#"{"isShow":true,"isUpdate":true}"#)
+        );
+
+        // Verify written value is null-terminated REG_BINARY
+        {
+            let map = store.keys.borrow();
+            let (typ, raw) = map.get(subkey).unwrap().get(&k_proto_zh).unwrap();
+            assert_eq!(*typ, REG_BINARY_TYPE);
+            assert_eq!(raw.last(), Some(&0u8));
+        }
+
+        // 3. Stale zh-cn major (19 < 20) gets updated; equal/newer zh-cn major is left untouched
+        store.set_bin_utf8(
+            subkey,
+            &k_proto_zh,
+            r#"{"id":1,"language":"zh-cn","major":19,"minimum":0,"stale":true}"#,
+        );
+        store.set_bin_utf8(
+            subkey,
+            &k_proto_uid_zh,
+            r#"{"id":2,"language":"zh-cn","major":20,"keep":"equal"}"#,
+        );
+        store.set_bin_utf8(
+            subkey,
+            &k_show_zh,
+            r#"{"language":"zh-cn","major":21,"keep":"newer"}"#,
+        );
+
+        mirror_hoyo_tos_acceptance_to_zh_cn(&store, subkey);
+
+        assert_eq!(
+            store.get_bin_utf8(subkey, &k_proto_zh).as_deref(),
+            Some(r#"{"id":1,"language":"zh-cn","major":20,"minimum":0}"#),
+            "stale zh-cn major (19) must be updated to en major (20)"
+        );
+        assert_eq!(
+            store.get_bin_utf8(subkey, &k_proto_uid_zh).as_deref(),
+            Some(r#"{"id":2,"language":"zh-cn","major":20,"keep":"equal"}"#),
+            "equal zh-cn major (20) must be left untouched"
+        );
+        assert_eq!(
+            store.get_bin_utf8(subkey, &k_show_zh).as_deref(),
+            Some(r#"{"language":"zh-cn","major":21,"keep":"newer"}"#),
+            "newer zh-cn major (21) must be left untouched"
+        );
+
+        // 4. End-to-end enter_bot_env_with_store + restore preserves mirrored zh-cn keys for GI/HSR/ZZZ
+        for game in ["GenshinImpact", "StarRail", "ZenlessZoneZero"] {
+            let g_subkey = subkey_for_game(game).unwrap();
+            let g_store = MemRegStore::new();
+            g_store.insert_subkey(g_subkey);
+            g_store.set_dword(g_subkey, "Screenmanager Resolution Width_h182942802", 2560);
+            g_store.set_bin_utf8(
+                g_subkey,
+                &k_proto_en,
+                r#"{"id":7,"language":"en","major":22}"#,
+            );
+            g_store.set_bin_utf8(g_subkey, &k_ua_en, r#"{"isShow":true,"isUpdate":true}"#);
+
+            let backup_path = temp_backup_file(&format!("hoyo_tos_{game}"));
+            let profile = build_bot_env_profile(game);
+            assert!(
+                enter_bot_env_with_store(&profile, None, None, &backup_path, &g_store).unwrap()
+            );
+            assert_eq!(
+                g_store.get_bin_utf8(g_subkey, &k_proto_zh).as_deref(),
+                Some(r#"{"id":7,"language":"zh-cn","major":22}"#)
+            );
+            assert_eq!(
+                g_store.get_bin_utf8(g_subkey, &k_ua_zh).as_deref(),
+                Some(r#"{"isShow":true,"isUpdate":true}"#)
+            );
+
+            assert!(restore_bot_env_for_game_with_store(game, &backup_path, &g_store).unwrap());
+            assert_eq!(
+                g_store.get_dword(g_subkey, "Screenmanager Resolution Width_h182942802"),
+                Some(2560)
+            );
+            assert_eq!(
+                g_store.get_bin_utf8(g_subkey, &k_proto_zh).as_deref(),
+                Some(r#"{"id":7,"language":"zh-cn","major":22}"#),
+                "mirrored zh-cn ToS keys must remain after exit_bot_env for {game}"
+            );
+            assert_eq!(
+                g_store.get_bin_utf8(g_subkey, &k_ua_zh).as_deref(),
+                Some(r#"{"isShow":true,"isUpdate":true}"#)
+            );
+            let _ = fs::remove_file(&backup_path);
+        }
     }
 }

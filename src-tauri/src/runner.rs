@@ -5544,11 +5544,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.14";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.6.15";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Real ZZZ (`GENERAL_DATA.bin`) Language Switching & Lossless Restore** — Implemented ZZZ's `GENERAL_DATA.bin` (`Sleepy` codec) in both Rust and `run_gacha_dailies.ps1` (v11) so bot runs actually switch ZZZ's in-game text language (`DeviceLanguageType`) to Simplified Chinese (`2`) before launch and losslessly restore your exact original language afterward (with double-crash protection and startup recovery), replacing the ignored Star Rail registry key.
-- **ZZZ Game Tab & Display Keys Sync** — Wired ZZZ's personal Game tab text & voice language settings to `GENERAL_DATA.bin` (supporting all 13 text languages) and synced ZZZ's `Screenmanager ... Default` resolution/windowed registry keys (`Fullscreen mode = 3` for Windowed)."#;
+- **ZZZ Daily Routine Modules & Config Tab Save Persistence (All Bots)** — Fixed ZZZ (`OneDragon`) fresh installs rendering empty Daily Routine Modules and silently skipping `charge_plan.yml` on Save; Halcyon now seeds default `_group.yml` / `charge_plan.yml` modules, parses `.cmd` wrapper targets (`run_zzz_onedragon.cmd` / `run_hsr_dailies.cmd`), fixes Star Rail (`March7thAssistant`) Target stage saves when `instance_names:` is missing, and re-syncs Config tab state from disk after every Save.
+- **Zero Re-Prompt Chinese ToS Across ZZZ, Star Rail & Genshin** — Automatically mirrors already-accepted non-`zh-cn` miHoYo SDK Terms of Service registry keys into their Unity-hashed `_zh-cn` counterparts before launching in Simplified Chinese (in both Rust and `run_gacha_dailies.ps1` v12) so first-time Chinese bot runs never stall on the ToS dialog."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

@@ -703,6 +703,22 @@ const ZZZ_REGIONS: SelectOption[] = [
   { value: "cn_b", label: "China Bilibili (CN-B)" },
 ];
 
+const BUILTIN_ZZZ_APPS: Array<{ appId: string; recommended?: boolean }> = [
+  { appId: "email", recommended: true },
+  { appId: "daily_signin", recommended: true },
+  { appId: "random_play", recommended: true },
+  { appId: "coffee", recommended: true },
+  { appId: "charge_plan", recommended: true },
+  { appId: "engagement_reward", recommended: true },
+  { appId: "city_fund", recommended: true },
+  { appId: "ridu_weekly", recommended: true },
+  { appId: "redemption_code" },
+  { appId: "notorious_hunt" },
+  { appId: "lost_void" },
+  { appId: "suibian_temple" },
+  { appId: "drive_disc_dismantle" },
+];
+
 const ONEDRAGON_SECTIONS: SettingSectionSpec<OneDragonSettings>[] = [
   {
     title: "Battery & charge plan",
@@ -970,7 +986,18 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
     setSaving(true);
     try {
       await saveBotConfig(gameId, draft);
-      setOriginal(draft);
+      try {
+        const refreshed = await getBotConfig(gameId);
+        if (refreshed.exists && refreshed.settings !== null) {
+          setConfigPath(refreshed.path);
+          setOriginal(refreshed.settings);
+          setDraft(refreshed.settings);
+        } else {
+          setOriginal(draft);
+        }
+      } catch {
+        setOriginal(draft);
+      }
       void getBotEnvProfile(gameId)
         .then((profile) => setBotEnvProfile(profile))
         .catch(() => {});
@@ -979,12 +1006,16 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
         description: `Updated automation settings for ${meta.name}.`,
       });
     } catch (err) {
+      const errMsg =
+        typeof err === "string"
+          ? err.trim()
+          : err instanceof Error
+          ? err.message.trim()
+          : "";
       halcyonToast.error(`Could not save ${meta.botName} config`, {
         category: "Config",
         description:
-          typeof err === "string" && err.trim()
-            ? err
-            : `Failed to write ${meta.botName} configuration to disk.`,
+          errMsg || `Failed to write ${meta.botName} configuration to disk.`,
       });
     } finally {
       setSaving(false);
@@ -1221,27 +1252,88 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
         (() => {
           const s = draft as OneDragonSettings;
           const patch = (p: Partial<OneDragonSettings>) => setDraft({ ...s, ...p });
+          const currentApps = s.apps ?? [];
+          const enabledAppCount = currentApps.filter((a) => a.enabled).length;
+          const presentAppIds = new Set(currentApps.map((a) => a.app_id));
+          const missingBuiltinApps = BUILTIN_ZZZ_APPS.filter(
+            (b) => !presentAppIds.has(b.appId)
+          );
+
+          const toggleExistingApp = (appId: string) =>
+            patch({
+              apps: currentApps.map((a) =>
+                a.app_id === appId ? { ...a, enabled: !a.enabled } : a
+              ),
+            });
+
+          const addAndEnableApp = (appId: string) =>
+            patch({
+              apps: [...currentApps, { app_id: appId, enabled: true }],
+            });
+
+          const enableRecommendedZzzDailies = () => {
+            const next = [...currentApps];
+            for (const b of BUILTIN_ZZZ_APPS) {
+              if (!b.recommended) continue;
+              const idx = next.findIndex((a) => a.app_id === b.appId);
+              if (idx >= 0) {
+                next[idx] = { ...next[idx], enabled: true };
+              } else {
+                next.push({ app_id: b.appId, enabled: true });
+              }
+            }
+            patch({ apps: next });
+          };
+
+          const labelFor = (appId: string) =>
+            ZZZ_APP_LABELS[appId] ?? {
+              title: appId.replace(/_/g, " "),
+              info: "OneDragon automated daily module.",
+            };
+
           return (
             <div className="space-y-4">
               <SectionCard title="Daily routine modules">
-                {s.apps.map((app) => {
-                  const info = ZZZ_APP_LABELS[app.app_id] ?? {
-                    title: app.app_id.replace(/_/g, " "),
-                    info: "OneDragon automated daily module.",
-                  };
+                {enabledAppCount === 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#e3b978]/35 bg-[#e3b978]/10 px-3.5 py-2.5 text-[12px] text-[var(--text-primary)]">
+                    <div className="min-w-0 flex-1 leading-relaxed">
+                      <span className="font-medium text-[#e3b978]">
+                        No OneDragon modules are enabled.
+                      </span>{" "}
+                      OneDragon will finish immediately without running dailies until at least one module is enabled below.
+                    </div>
+                    <button
+                      type="button"
+                      onClick={enableRecommendedZzzDailies}
+                      className="shrink-0 rounded-md border border-[#e3b978]/45 bg-[#e3b978]/15 px-2.5 py-1 text-[11.5px] font-medium text-[#e3b978] transition-colors hover:bg-[#e3b978]/25"
+                    >
+                      Enable recommended dailies
+                    </button>
+                  </div>
+                )}
+
+                {currentApps.map((app) => {
+                  const info = labelFor(app.app_id);
                   return (
                     <ToggleRow
                       key={app.app_id}
                       title={info.title}
                       info={info.info}
                       checked={app.enabled}
-                      onToggle={() =>
-                        patch({
-                          apps: s.apps.map((a) =>
-                            a.app_id === app.app_id ? { ...a, enabled: !a.enabled } : a
-                          ),
-                        })
-                      }
+                      onToggle={() => toggleExistingApp(app.app_id)}
+                    />
+                  );
+                })}
+
+                {missingBuiltinApps.map((b) => {
+                  const info = labelFor(b.appId);
+                  return (
+                    <ToggleRow
+                      key={b.appId}
+                      title={info.title}
+                      info={info.info}
+                      checked={false}
+                      onToggle={() => addAndEnableApp(b.appId)}
                     />
                   );
                 })}
