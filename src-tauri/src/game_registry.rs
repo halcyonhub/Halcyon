@@ -2085,7 +2085,7 @@ pub fn get_full_game_settings_sync(game: &str) -> Result<FullGameSettings, Strin
 }
 
 #[cfg(not(windows))]
-fn save_full_game_settings_sync(_s: FullGameSettings) -> Result<(), String> {
+pub fn save_full_game_settings_sync(_s: FullGameSettings) -> Result<(), String> {
     Err("Windows Registry is not available on this OS".to_string())
 }
 
