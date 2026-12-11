@@ -80,7 +80,11 @@ export type FgoBattlePlanSummary = { file_name: string, name: string, turns: num
 
 export type FgoPlanSlot = { svt_id: number | null, name: string, face_url: string | null, support: boolean, };
 
-export type FgoPlanStep = { "kind": "servant_skill", slot: number, skill: number, target: number | null, enemy_target?: number | null,
+export type FgoPlanStep = { "kind": "servant_skill", slot: number, skill: number, target: number | null,
+/**
+ * On-screen enemy target (1..=6: 1..=3 single/back row left-to-right, 4..=6 front row left-to-right)
+ */
+enemy_target?: number | null,
 /**
  * NP card color change choice (1=Arts, 2=Buster, 3=Quick) -> delegate.tdTypeChanges
  */
@@ -88,7 +92,11 @@ np_type_choice?: number | null,
 /**
  * Sub-choice menu option (1=Option 1, 2=Option 2, 3=Option 3) -> delegate.skillActSelectSelections (0-based)
  */
-skill_choice?: number | null, } | { "kind": "master_skill", skill: number, target: number | null, enemy_target?: number | null, } | { "kind": "order_change", front_slot: number, back_slot: number, };
+skill_choice?: number | null, } | { "kind": "master_skill", skill: number, target: number | null,
+/**
+ * On-screen enemy target (1..=6: 1..=3 single/back row left-to-right, 4..=6 front row left-to-right)
+ */
+enemy_target?: number | null, } | { "kind": "order_change", front_slot: number, back_slot: number, };
 
 export type FgoPlanTurn = { steps: Array<FgoPlanStep>,
 /**
@@ -96,7 +104,7 @@ export type FgoPlanTurn = { steps: Array<FgoPlanStep>,
  */
 np_slots: Array<number>,
 /**
- * On-screen enemy target (1=Left, 2=Center, 3=Right) for this turn's attack phase
+ * On-screen enemy target (1..=6: 1..=3 single/back row left-to-right, 4..=6 front row left-to-right) for this turn's attack phase
  */
 enemy_target?: number | null, };
 

@@ -184,6 +184,58 @@ const ENEMY_PALETTE = {
   text: "#f7f4ee",
 };
 
+const BACK_ROW_ENEMIES = [1, 2, 3] as const;
+const FRONT_ROW_ENEMIES = [4, 5, 6] as const;
+
+const ENEMY_SLOT_META: Record<
+  number,
+  { pos: string; shortPos: string; row: "back" | "front" }
+> = {
+  1: { pos: "Back Left", shortPos: "Back L", row: "back" },
+  2: { pos: "Back Center", shortPos: "Back C", row: "back" },
+  3: { pos: "Back Right", shortPos: "Back R", row: "back" },
+  4: { pos: "Front Left", shortPos: "Front L", row: "front" },
+  5: { pos: "Front Center", shortPos: "Front C", row: "front" },
+  6: { pos: "Front Right", shortPos: "Front R", row: "front" },
+};
+
+function planUsesSixEnemyTargets(plan: FgoBattlePlan): boolean {
+  return plan.turns.some(
+    (t) =>
+      (t.enemy_target != null && t.enemy_target >= 4) ||
+      t.steps.some(
+        (s) =>
+          (s.kind === "servant_skill" || s.kind === "master_skill") &&
+          s.enemy_target != null &&
+          s.enemy_target >= 4
+      )
+  );
+}
+
+function formatEnemyTargetLabel(
+  enemyNum: number,
+  showRowContext: boolean
+): string {
+  const meta = ENEMY_SLOT_META[enemyNum];
+  if (!meta) return `Enemy ${enemyNum}`;
+  if (meta.row === "front" || showRowContext) {
+    return `Enemy ${enemyNum} (${meta.pos})`;
+  }
+  return `Enemy ${enemyNum}`;
+}
+
+function formatEnemyTargetStatus(
+  enemyNum: number,
+  showRowContext: boolean
+): string {
+  const meta = ENEMY_SLOT_META[enemyNum];
+  if (!meta) return `Lock Enemy ${enemyNum}`;
+  if (meta.row === "front" || showRowContext) {
+    return `Lock Enemy ${enemyNum} · ${meta.shortPos}`;
+  }
+  return `Lock Enemy ${enemyNum}`;
+}
+
 const SWAP_PALETTE = {
   fill: "#7261a8",
   text: "#f7f4ee",
@@ -607,6 +659,7 @@ export function FgoBattlePlanEditor({
     stepIdx: number;
   } | null>(null);
   const [showCardRules, setShowCardRules] = useState(false);
+  const [sixEnemyMode, setSixEnemyMode] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -643,6 +696,7 @@ export function FgoBattlePlanEditor({
           const loaded = await loadFgoBattlePlan(target.file_name);
           if (!alive) return;
           setDraft(loaded);
+          setSixEnemyMode(planUsesSixEnemyTargets(loaded));
           setActiveTurnIdx(0);
           setStage({ screen: "main" });
           setSelectedChip(null);
@@ -732,6 +786,7 @@ export function FgoBattlePlanEditor({
     try {
       const loaded = await loadFgoBattlePlan(fileName);
       setDraft(loaded);
+      setSixEnemyMode(planUsesSixEnemyTargets(loaded));
       setActiveTurnIdx(0);
       setStage({ screen: "main" });
       setSelectedChip(null);
@@ -745,6 +800,7 @@ export function FgoBattlePlanEditor({
     kind: "arts_3t" | "buster_plugsuit" | "multicore_3t" | "blank_3t"
   ) => {
     setDraft(makeStarterPlan(kind));
+    setSixEnemyMode(false);
     setActiveTurnIdx(0);
     setStage({ screen: "main" });
     setSelectedChip(null);
@@ -914,8 +970,10 @@ export function FgoBattlePlanEditor({
       if (list.length > 0) {
         const loaded = await loadFgoBattlePlan(list[0].file_name);
         setDraft(loaded);
+        setSixEnemyMode(planUsesSixEnemyTargets(loaded));
       } else {
         setDraft(makeStarterPlan("arts_3t"));
+        setSixEnemyMode(false);
       }
       setActiveTurnIdx(0);
       setStage({ screen: "main" });
@@ -952,7 +1010,9 @@ export function FgoBattlePlanEditor({
         title: `${labelAtPosition(step.slot - 1)} Skill ${step.skill}${
           step.target ? ` → ${labelAtPosition(step.target - 1)}` : ""
         }${choiceStr ? ` ${choiceStr}` : ""}${
-          step.enemy_target ? ` on Enemy ${step.enemy_target}` : ""
+          step.enemy_target
+            ? ` on ${formatEnemyTargetLabel(step.enemy_target, sixEnemyMode)}`
+            : ""
         }`,
       };
     }
@@ -966,7 +1026,11 @@ export function FgoBattlePlanEditor({
         fg: MASTER_PALETTE.text,
         title: `Master Skill ${step.skill} (${mysticMeta.skills[step.skill - 1]})${
           step.target ? ` → ${labelAtPosition(step.target - 1)}` : ""
-        }${step.enemy_target ? ` on Enemy ${step.enemy_target}` : ""}`,
+        }${
+          step.enemy_target
+            ? ` on ${formatEnemyTargetLabel(step.enemy_target, sixEnemyMode)}`
+            : ""
+        }`,
       };
     }
     return {
@@ -975,6 +1039,42 @@ export function FgoBattlePlanEditor({
       fg: SWAP_PALETTE.text,
       title: `Order Change: Front ${step.front_slot} ↔ Back ${step.back_slot}`,
     };
+  };
+
+  const hasFrontRowTargetInPlan = useMemo(
+    () => planUsesSixEnemyTargets(draft),
+    [draft]
+  );
+
+  const renderEnemyTargetButton = (enemyNum: number) => {
+    const selected = currentTurn.enemy_target === enemyNum;
+    return (
+      <button
+        key={enemyNum}
+        type="button"
+        title={`${formatEnemyTargetLabel(enemyNum, sixEnemyMode)} — click to lock or clear`}
+        onClick={() => setTurnEnemyTarget(enemyNum)}
+        className={cn(
+          "btn-press inline-flex items-center gap-2 rounded-full py-1 text-[12px] transition-colors",
+          selected
+            ? "px-2.5 -mx-1 font-medium text-[#f5f3ee]"
+            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+        )}
+        style={selected ? { backgroundColor: ENEMY_PALETTE.fill } : undefined}
+      >
+        <span
+          className={cn(
+            "flex h-3.5 w-3.5 items-center justify-center rounded-full border transition-colors",
+            selected ? "border-[#f5f3ee]" : "border-[var(--text-subtle)]"
+          )}
+        >
+          {selected && (
+            <span className="h-1.5 w-1.5 rounded-full bg-[#f5f3ee]" />
+          )}
+        </span>
+        <span>Enemy {enemyNum}</span>
+      </button>
+    );
   };
 
   const usedServantSkillSet = useMemo(() => {
@@ -1130,45 +1230,55 @@ export function FgoBattlePlanEditor({
       <div className="relative overflow-hidden bg-[var(--bg-canvas)]">
         <ChaldeaStageBackdrop />
 
-        {/* TOP HUD: Enemy 1 / 2 / 3 (left) · Master Skills + Turn HUD (right) */}
+        {/* TOP HUD: Enemy 1–3 (+ optional Front Row 4–6) (left) · Master Skills + Turn HUD (right) */}
         <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 pt-3.5 pb-2.5">
-          <div className="flex items-center gap-4">
-            {[1, 2, 3].map((enemyNum) => {
-              const selected = currentTurn.enemy_target === enemyNum;
-              return (
+          {sixEnemyMode ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center gap-4">
+                <span className="w-9 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-subtle)]">
+                  Back
+                </span>
+                {BACK_ROW_ENEMIES.map(renderEnemyTargetButton)}
                 <button
-                  key={enemyNum}
                   type="button"
-                  onClick={() => setTurnEnemyTarget(enemyNum)}
-                  className={cn(
-                    "btn-press inline-flex items-center gap-2 rounded-full py-1 text-[12px] transition-colors",
-                    selected
-                      ? "px-2.5 -mx-1 font-medium text-[#f5f3ee]"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  )}
-                  style={
-                    selected
-                      ? { backgroundColor: ENEMY_PALETTE.fill }
-                      : undefined
-                  }
+                  onClick={() => setSixEnemyMode(false)}
+                  title="Hide Front Row enemies (Enemy 4–6)"
+                  className="btn-press inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+                  style={{
+                    borderColor: ENEMY_PALETTE.dot,
+                    backgroundColor: "rgba(76, 138, 96, 0.16)",
+                    color: ENEMY_PALETTE.dot,
+                  }}
                 >
-                  <span
-                    className={cn(
-                      "flex h-3.5 w-3.5 items-center justify-center rounded-full border transition-colors",
-                      selected
-                        ? "border-[#f5f3ee]"
-                        : "border-[var(--text-subtle)]"
-                    )}
-                  >
-                    {selected && (
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#f5f3ee]" />
-                    )}
-                  </span>
-                  <span>Enemy {enemyNum}</span>
+                  <span>6-Enemy</span>
                 </button>
-              );
-            })}
-          </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-4">
+                <span className="w-9 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-subtle)]">
+                  Front
+                </span>
+                {FRONT_ROW_ENEMIES.map(renderEnemyTargetButton)}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-4">
+              {BACK_ROW_ENEMIES.map(renderEnemyTargetButton)}
+              <button
+                type="button"
+                onClick={() => setSixEnemyMode(true)}
+                title="Show Front Row enemies (Enemy 4–6) for 6-enemy quests"
+                className="btn-press inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/60 px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:border-[var(--border-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <span>6-Enemy</span>
+                {hasFrontRowTargetInPlan && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: ENEMY_PALETTE.dot }}
+                  />
+                )}
+              </button>
+            </div>
+          )}
 
           <div className="flex items-center gap-3.5">
             <button
@@ -1199,7 +1309,10 @@ export function FgoBattlePlanEditor({
               </div>
               <div className="text-[10.5px] text-[var(--text-subtle)]">
                 {currentTurn.enemy_target
-                  ? `Lock Enemy ${currentTurn.enemy_target}`
+                  ? formatEnemyTargetStatus(
+                      currentTurn.enemy_target,
+                      sixEnemyMode
+                    )
                   : "Auto target"}
               </div>
             </div>
@@ -1239,7 +1352,10 @@ export function FgoBattlePlanEditor({
                   {turn.enemy_target && (
                     <button
                       type="button"
-                      title={`Lock Enemy ${turn.enemy_target} (click to clear)`}
+                      title={`Lock ${formatEnemyTargetLabel(
+                        turn.enemy_target,
+                        sixEnemyMode
+                      )} (click to clear)`}
                       onClick={() => {
                         setActiveTurnIdx(tIdx);
                         updateDraft((prev) => ({
