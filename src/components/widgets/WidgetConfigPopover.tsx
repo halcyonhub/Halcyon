@@ -558,7 +558,7 @@ export function WidgetConfigPopover({
                     : { top: `${pos.top}px` }),
                   transformOrigin: pos.openUp ? "bottom right" : "top right",
                 }}
-                className="z-[85] overflow-hidden rounded-xl border border-white/[0.09] bg-[var(--bg-elevated)] shadow-[inset_0_1px_0_rgba(255,248,235,0.06),var(--shadow-popover)]"
+                className="z-[85] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[inset_0_1px_0_var(--surface-highlight),var(--shadow-popover)]"
               >
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-3.5 py-2.5">
                   <span className="text-[12px] font-medium tracking-[-0.01em] text-[var(--text-primary)]">

@@ -150,7 +150,7 @@ function matchesEnlightFilter(unit: MorimensAwakener, bucket: string): boolean {
 interface RealmPalette {
   /** Adaptive CSS variable for light & dark surfaces */
   cssVar: string;
-  /** Bright hex explicitly for dark `#131215` photo scrim overlays */
+  /** Bright hex explicitly for dark `var(--bg-canvas)` photo scrim overlays */
   bright: string;
 }
 
@@ -194,8 +194,8 @@ interface RarityTone {
 }
 
 const DEFAULT_RARITY_TONE: RarityTone = {
-  text: "#c5beb4",
-  bg: "rgba(158, 152, 144, 0.16)",
+  text: "var(--text-secondary)",
+  bg: "rgba(154, 167, 188, 0.16)",
   adaptiveColor: "var(--text-secondary)",
 };
 
@@ -1195,7 +1195,7 @@ function EnlightenmentPips({
                     }
                   : {
                       border: onPhoto
-                        ? "1px solid rgba(236, 231, 223, 0.34)"
+                        ? "1px solid rgba(238, 244, 251, 0.34)"
                         : "1px solid var(--border-strong)",
                     }
               }
@@ -1614,7 +1614,7 @@ function KeeperHeaderCard({
             className={cn(
               hasCustomFrame
                 ? "h-full w-full border-0"
-                : "h-[52px] w-[52px] shrink-0 rounded-xl border border-white/[0.12] bg-[#161519]"
+                : "h-[52px] w-[52px] shrink-0 rounded-xl border border-white/[0.12] bg-[var(--bg-sidebar)]"
             )}
           />
           {hasCustomFrame && (
@@ -1954,9 +1954,9 @@ function TeamAwakenerCard({
     >
       {/* Tall Portrait Bay */}
       <div
-        className="relative aspect-[3/3.5] w-full overflow-hidden bg-[#131215]"
+        className="relative aspect-[3/3.5] w-full overflow-hidden bg-[var(--bg-canvas)]"
         style={{
-          background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${realm.bright} 20%, transparent), #131215 76%)`,
+          background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${realm.bright} 20%, transparent), var(--bg-canvas) 76%)`,
         }}
       >
         <FramedAwakenerPortrait
@@ -1971,16 +1971,16 @@ function TeamAwakenerCard({
         {/* Soft top-corner readability gradient + clean rarity & enlightenment markers */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-12 bg-gradient-to-b from-[#131215]/75 to-transparent"
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-12 bg-gradient-to-b from-[var(--bg-canvas)]/75 to-transparent"
         />
         <div className="pointer-events-none absolute inset-x-2.5 top-2 z-20 flex items-center justify-between gap-1">
           <span
-            className="text-[10px] font-semibold tracking-wide drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]"
+            className="text-[10px] font-semibold tracking-wide drop-shadow-[0_1px_4px_rgba(2,4,10,0.88)]"
             style={{ color: rarity.text }}
           >
             {unit.rarity || "SSR"}
           </span>
-          <span className="inline-flex items-center rounded-[5px] bg-[#131215]/82 px-1.5 py-0.5 leading-none">
+          <span className="inline-flex items-center rounded-[5px] bg-[var(--bg-canvas)]/82 px-1.5 py-0.5 leading-none">
             <EnlightenmentPips
               unlocked={unit.enlight_unlocked}
               total={unit.enlight_total}

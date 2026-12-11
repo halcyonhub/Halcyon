@@ -18,7 +18,9 @@ export function useContainerSize<T extends HTMLElement>() {
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
+    let rafId: number | null = null;
     const measure = () => {
+      rafId = null;
       const width = Math.round(el.clientWidth);
       const height = Math.round(el.clientHeight);
       setSize((prev) =>
@@ -26,9 +28,16 @@ export function useContainerSize<T extends HTMLElement>() {
       );
     };
     measure();
-    const ro = new ResizeObserver(measure);
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(measure);
+    };
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   return { ref, width: size.width, height: size.height };
@@ -213,13 +222,44 @@ export function WidgetCalmState({
   ditherClassName,
 }: WidgetCalmStateProps) {
   const { showDitherTextures, enableAnimations } = useVisualPrefs();
-  const { ref, height } = useContainerSize<HTMLDivElement>();
+  const ref = useRef<HTMLDivElement | null>(null);
 
   const hasAction = Boolean(action);
-  const measuredTight = height > 0 && height < (hasAction ? 132 : 108);
-  const measuredUltraTight = height > 0 && height < (hasAction ? 102 : 76);
-  const isTight = compact || measuredTight;
-  const isUltraTight = measuredUltraTight;
+  const tightThreshold = hasAction ? 132 : 108;
+  const ultraTightThreshold = hasAction ? 102 : 76;
+  // 0 = normal, 1 = tight, 2 = ultraTight — only updates when a height threshold flips
+  const [densityTier, setDensityTier] = useState<0 | 1 | 2>(0);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let rafId: number | null = null;
+    const measure = () => {
+      rafId = null;
+      const h = Math.round(el.clientHeight);
+      const nextTier: 0 | 1 | 2 =
+        h > 0 && h < ultraTightThreshold
+          ? 2
+          : h > 0 && h < tightThreshold
+          ? 1
+          : 0;
+      setDensityTier((prev) => (prev === nextTier ? prev : nextTier));
+    };
+    measure();
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(measure);
+    };
+    const ro = new ResizeObserver(scheduleMeasure);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [tightThreshold, ultraTightThreshold]);
+
+  const isTight = compact || densityTier >= 1;
+  const isUltraTight = densityTier >= 2;
 
   const showMotif = Boolean(motif) && !isTight;
   const showSubtitle = Boolean(subtitle) && !(isUltraTight && hasAction);

@@ -12,11 +12,13 @@ import {
   Search,
   History,
   ArrowDownCircle,
+  RefreshCw,
   FolderOpen,
   AlertCircle,
   ChevronDown,
-  Trash2,
 } from "./components/icons";
+import { BroomIcon } from "./components/BroomIcon";
+import { invalidateGameProfileCache } from "./components/profiles";
 import { Toaster, toast } from "sonner";
 import { Titlebar } from "./components/Titlebar";
 import { HalcyonLogo } from "./components/HalcyonLogo";
@@ -83,6 +85,7 @@ import {
   clearAppNotifications,
   closeNotificationTray,
   dismissAppNotification,
+  getLogModalState,
   getPeekingScreen,
   getShortcutsModalOpen,
   pushAppNotification,
@@ -239,6 +242,7 @@ const AppCommandPaletteHost = memo(function AppCommandPaletteHost({
   enabledGames,
   routines,
   activeRunGame,
+  updatesCount,
   onNavigate,
   onRun,
   onRunRoutine,
@@ -251,6 +255,7 @@ const AppCommandPaletteHost = memo(function AppCommandPaletteHost({
   enabledGames: GameId[];
   routines: RoutineDocument[];
   activeRunGame: string | null;
+  updatesCount: number;
   onNavigate: (page: CommandPage) => void;
   onRun: (target: "All" | GameId) => void;
   onRunRoutine: (routineId: string) => void;
@@ -269,6 +274,7 @@ const AppCommandPaletteHost = memo(function AppCommandPaletteHost({
         enabledGames={enabledGames}
         routines={routines}
         activeRunGame={activeRunGame}
+        updatesCount={updatesCount}
         onNavigate={onNavigate}
         onRun={onRun}
         onRunRoutine={onRunRoutine}
@@ -292,6 +298,9 @@ const AppLogViewerHost = memo(function AppLogViewerHost() {
         path={logModal.path}
         content={logModal.content}
         loading={logModal.loading}
+        gameId={logModal.gameId}
+        sessions={logModal.sessions}
+        initialSessionId={logModal.initialSessionId}
         onClose={handleClose}
       />
     </Suspense>
@@ -937,6 +946,7 @@ import {
   getHoyolabCheckinStatus,
   getHoyolabStatus,
   getInstallStatus,
+  getLogSessions,
   getMorimensStatus,
   getNikkeStatus,
   getPitySummary,
@@ -1013,6 +1023,7 @@ import {
   type HoyolabNotesResponse,
   type HoyolabStatus,
   type InstallStatus,
+  type LogSession,
   type MorimensNotesResponse,
   type MorimensStatus,
   type NikkeNotesResponse,
@@ -1030,6 +1041,8 @@ import {
   GAME_LIST,
   cn,
   computeWuwaWaveplatesLive,
+  countAvailableUpdates,
+  formatUpdatesTooltip,
   type GameId,
 } from "./lib/utils";
 
@@ -1053,6 +1066,8 @@ const STORAGE_QUICK_NOTES = "halcyon.widget.checklist.v1";
 const STORAGE_QUICK_NOTES_LEGACY = "halcyon_quick_notes";
 const STORAGE_NOTES_UI_MIGRATED = "halcyon.quickNotes.ui_migrated.v1";
 const STORAGE_REGION_UI_MIGRATED = "halcyon.serverRegion.ui_migrated.v1";
+const STORAGE_SEEN_UPDATE_SIG = "halcyon.updates.seenSig.v1";
+const STORAGE_AUTO_CHECKIN_DATES = "halcyon.autocheckin.dates.v2";
 
 const DEFAULT_QUICK_NOTES: QuickNoteItem[] = [
   {
@@ -1080,7 +1095,9 @@ function normalizeServerRegion(raw: unknown): ServerRegionKey {
   return "Asia";
 }
 
-function serverRegionStorageAlias(region: ServerRegionKey): string {
+function serverRegionStorageAlias(
+  region: ServerRegionKey
+): "asia" | "europe" | "america" {
   if (region === "NA") return "america";
   if (region === "EU") return "europe";
   return "asia";
@@ -1352,7 +1369,10 @@ interface AppSidebarProps {
   latestRunByGame: Partial<
     Record<GameId, { timestamp: string | null; result: RunRecord["results"][number] }>
   >;
-  updatesCount: number;
+  hasAvailableUpdate: boolean;
+  showUpdateDot: boolean;
+  checkingUpdates: boolean;
+  updatesTooltip: string;
   updates: BotUpdateInfo[] | null;
   scan: EnvironmentScan | null;
   hoyolabNotes: HoyolabNotesResponse | null;
@@ -1363,6 +1383,7 @@ interface AppSidebarProps {
   fgoProfile: FgoNotesResponse | null;
   arknightsNotes: ArknightsNotesResponse | null;
   onSelectPage: (page: CommandPage) => void;
+  onOpenUpdates: () => void;
   onOpenSettingsAppearance: () => void;
   onOpenCommandPalette: () => void;
   onOpenFolder: () => void;
@@ -1382,7 +1403,10 @@ const AppSidebar = memo(function AppSidebar({
   runtimeSyncedAtMs,
   todayStatusByGame,
   latestRunByGame,
-  updatesCount,
+  hasAvailableUpdate,
+  showUpdateDot,
+  checkingUpdates,
+  updatesTooltip,
   updates,
   scan,
   hoyolabNotes,
@@ -1393,6 +1417,7 @@ const AppSidebar = memo(function AppSidebar({
   fgoProfile,
   arknightsNotes,
   onSelectPage,
+  onOpenUpdates,
   onOpenSettingsAppearance,
   onOpenCommandPalette,
   onOpenFolder,
@@ -1409,10 +1434,12 @@ const AppSidebar = memo(function AppSidebar({
   const sidebarNavRef = useRef<HTMLElement | null>(null);
   const sidebarItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [sidebarPill, setSidebarPill] = useState<{
+    left: number;
     top: number;
+    width: number;
     height: number;
     visible: boolean;
-  }>({ top: 0, height: 0, visible: false });
+  }>({ left: 12, top: 0, width: 0, height: 0, visible: false });
 
   const sidebarGames = useMemo(
     () => GAME_LIST.filter((g) => enabledGames.includes(g.id)),
@@ -1508,12 +1535,24 @@ const AppSidebar = memo(function AppSidebar({
         }
       }
       const railRect = rail.getBoundingClientRect();
+      const nextLeft = Math.round((btnRect.left - railRect.left) * 10) / 10;
       const nextTop = Math.round((btnRect.top - railRect.top) * 10) / 10;
+      const nextWidth = Math.round(btnRect.width * 10) / 10;
       const nextHeight = Math.round(btnRect.height * 10) / 10;
       setSidebarPill((p) =>
-        p.visible && p.top === nextTop && p.height === nextHeight
+        p.visible &&
+        p.left === nextLeft &&
+        p.top === nextTop &&
+        p.width === nextWidth &&
+        p.height === nextHeight
           ? p
-          : { top: nextTop, height: nextHeight, visible: true }
+          : {
+              left: nextLeft,
+              top: nextTop,
+              width: nextWidth,
+              height: nextHeight,
+              visible: true,
+            }
       );
     };
 
@@ -1557,19 +1596,23 @@ const AppSidebar = memo(function AppSidebar({
 
   return (
     <>
-      {/* Stationary sidebar underneath: main page curtains smoothly over it between 232px and 56px icon rail */}
+      {/* Stationary fixed-width sidebar underneath: main page curtains smoothly over it on the GPU compositor */}
       <aside
         className={cn(
-          "sidebar-shell relative z-0 shrink-0 overflow-hidden bg-[var(--bg-sidebar)]",
-          sidebarOpen ? "w-[232px]" : "w-[56px]",
+          "absolute inset-y-0 left-0 z-0 w-[232px] overflow-hidden bg-[var(--bg-sidebar)]",
           dashboardArrive ? "animate-sidebar-arrive" : ""
         )}
       >
-        {/* Organic Ask-style dithered texture at the bottom of the sidebar */}
-        <DitherTexture
-          variant="sidebar"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-32 w-full"
-        />
+        {/* Fixed 232px wrapper so DitherTexture never resizes or recomputes FBM noise on sidebar toggle */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-0 left-0 h-32 w-[232px] overflow-hidden"
+        >
+          <DitherTexture
+            variant="sidebar"
+            className="h-full w-full"
+          />
+        </div>
 
         {/* Unified stationary 232px sidebar: every icon sits in the exact left 12px..44px lane so expanding/collapsing morphs seamlessly with zero jump */}
         <div
@@ -1581,17 +1624,14 @@ const AppSidebar = memo(function AppSidebar({
             aria-hidden="true"
             initial={false}
             animate={{
+              x: sidebarPill.left,
               y: sidebarPill.top,
+              width: sidebarPill.width,
               height: sidebarPill.height,
-              width: sidebarOpen
-                ? page === "settings"
-                  ? 170
-                  : 208
-                : 32,
               opacity: sidebarPill.visible ? 1 : 0,
             }}
             transition={enableAnimations ? SIDEBAR_PILL_SPRING : { duration: 0 }}
-            className="pointer-events-none absolute left-3 top-0 z-0 rounded-lg bg-[var(--bg-hover)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
+            className="pointer-events-none absolute left-0 top-0 z-0 rounded-lg bg-[var(--bg-hover)] shadow-[inset_0_1px_0_var(--surface-highlight)]"
           />
 
           {/* Top: Search + Open Automation folder (folder curtains under <main> when collapsed) */}
@@ -1604,7 +1644,7 @@ const AppSidebar = memo(function AppSidebar({
               title={!sidebarOpen ? "Quick actions (Ctrl+K)" : undefined}
               aria-label="Quick actions"
               className={cn(
-                "btn-press flex h-8 shrink-0 items-center overflow-hidden rounded-lg border text-[12px] text-[var(--text-muted)] transition-[width,background-color,border-color,color] duration-[220ms] ease-[var(--ease-drawer)] hover:text-[var(--text-primary)]",
+                "btn-press flex h-8 shrink-0 items-center overflow-hidden rounded-lg border text-[12px] text-[var(--text-muted)] transition-[background-color,border-color,color] duration-150 hover:text-[var(--text-primary)]",
                 sidebarOpen
                   ? "w-[170px] border-[var(--border-hairline)] bg-[var(--bg-surface)] pr-2 hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
                   : "w-8 border-transparent bg-transparent hover:bg-[var(--bg-elevated)]"
@@ -1681,7 +1721,7 @@ const AppSidebar = memo(function AppSidebar({
                       title={!sidebarOpen ? "Overview" : undefined}
                       aria-label="Overview"
                       className={cn(
-                        "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                        "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[background-color,color] duration-150",
                         sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
                         page === "overview"
                           ? "text-[var(--text-primary)] font-medium"
@@ -1712,7 +1752,7 @@ const AppSidebar = memo(function AppSidebar({
                       title={!sidebarOpen ? "Routines" : undefined}
                       aria-label="Routines"
                       className={cn(
-                        "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                        "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[background-color,color] duration-150",
                         sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
                         page === "routines"
                           ? "text-[var(--text-primary)] font-medium"
@@ -1749,7 +1789,7 @@ const AppSidebar = memo(function AppSidebar({
                       title={!sidebarOpen ? "History" : undefined}
                       aria-label="History"
                       className={cn(
-                        "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
+                        "btn-press flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[background-color,color] duration-150",
                         sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
                         page === "history"
                           ? "text-[var(--text-primary)] font-medium"
@@ -1837,7 +1877,7 @@ const AppSidebar = memo(function AppSidebar({
                           onMouseLeave={handleSidebarGameLeave}
                           aria-label={game.name}
                           className={cn(
-                            "btn-press relative flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-150 ease-[var(--ease-out)]",
+                            "btn-press relative flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[background-color,color] duration-150",
                             sidebarOpen ? "w-[208px] pr-2.5" : "w-8",
                             active
                               ? "text-[var(--text-primary)] font-medium"
@@ -1845,12 +1885,17 @@ const AppSidebar = memo(function AppSidebar({
                           )}
                         >
                           {active && showSidebarMotifArt && (
-                            <SidebarPillDither
-                              gameId={game.id}
-                              accent={game.accent}
-                              hasTrailingBadge={Boolean(game.statusBadge && !isRunningThis)}
-                              className="pointer-events-none absolute inset-0 h-full w-full"
-                            />
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute left-0 top-0 h-full w-[208px]"
+                            >
+                              <SidebarPillDither
+                                gameId={game.id}
+                                accent={game.accent}
+                                hasTrailingBadge={Boolean(game.statusBadge && !isRunningThis)}
+                                className="h-full w-full"
+                              />
+                            </div>
                           )}
 
                           {/* Anchored 32x32 morphing slot: center dot (expanded) <-> crisp game emblem (collapsed) */}
@@ -1950,115 +1995,108 @@ const AppSidebar = memo(function AppSidebar({
             </nav>
           </div>
 
-          {/* Bottom: Unified Updates & Settings Rail */}
+          {/* Bottom: Unified Settings + Updates (2-state) + Cleanup (Broom) Footer */}
           <div className="relative z-10 shrink-0 pt-2">
-            {/* Morphing bottom divider */}
+            {/* Bottom divider */}
             <div
               aria-hidden="true"
               className={cn(
-                "mb-2 h-px bg-[var(--border-subtle)] transition-[width] duration-[220ms] ease-[var(--ease-drawer)]",
+                "mb-2 h-px bg-[var(--border-subtle)]",
                 sidebarOpen ? "w-[208px]" : "w-8"
               )}
             />
 
-            <div className="space-y-1">
-              {/* Updates — stays anchored in the left 32px lane & participates in gliding sidebarPill */}
+            <div
+              className={cn(
+                "flex",
+                sidebarOpen
+                  ? "w-[208px] flex-row items-center gap-1.5"
+                  : "w-8 flex-col items-center gap-1"
+              )}
+            >
+              {/* Settings (flex-1 expanded, 32px icon collapsed; participates in gliding sidebarPill) */}
+              <button
+                ref={(el) => {
+                  sidebarItemRefs.current["settings"] = el;
+                }}
+                type="button"
+                onClick={onOpenSettingsAppearance}
+                onMouseEnter={() => prefetchChunk(preloadSettingsView)}
+                onFocus={() => prefetchChunk(preloadSettingsView)}
+                title={!sidebarOpen ? "Settings" : undefined}
+                aria-label="Settings"
+                className={cn(
+                  "btn-press relative z-10 flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[background-color,color] duration-150",
+                  sidebarOpen ? "min-w-0 flex-1 pr-2.5" : "w-8 shrink-0",
+                  page === "settings"
+                    ? "text-[var(--text-primary)] font-medium"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
+                )}
+              >
+                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                  <SettingsIcon className="h-[15px] w-[15px]" />
+                </span>
+                <span
+                  className={cn(
+                    "truncate transition-opacity duration-150",
+                    sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+                  )}
+                >
+                  Settings
+                </span>
+              </button>
+
+              {/* Updates (T3-style 2-state icon + dismissible 7px amber dot; participates in gliding sidebarPill) */}
               <button
                 ref={(el) => {
                   sidebarItemRefs.current["updates"] = el;
                 }}
                 type="button"
-                onClick={() => onSelectPage("updates")}
+                onClick={onOpenUpdates}
                 onMouseEnter={() => prefetchChunk(loadSystemViews)}
                 onFocus={() => prefetchChunk(loadSystemViews)}
-                title={
-                  !sidebarOpen
-                    ? updatesCount > 0
-                      ? `Updates (${updatesCount} available)`
-                      : "Updates"
-                    : undefined
-                }
-                aria-label="Updates"
+                title={updatesTooltip}
+                aria-label={updatesTooltip}
                 className={cn(
-                  "btn-press relative z-10 flex h-8 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
-                  sidebarOpen ? "w-[208px]" : "w-8",
-                  page === "updates"
-                    ? "text-[var(--text-primary)] font-medium"
+                  "btn-press relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-[background-color,color] duration-150",
+                  hasAvailableUpdate
+                    ? page === "updates"
+                      ? "text-[var(--tone-warning)]"
+                      : "text-[var(--tone-warning)] hover:bg-[var(--tone-warning)]/12"
+                    : page === "updates"
+                    ? "text-[var(--text-primary)]"
                     : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
                 )}
               >
-                <span className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center">
+                {hasAvailableUpdate ? (
                   <ArrowDownCircle className="h-[15px] w-[15px]" />
-                  {!sidebarOpen && updatesCount > 0 && (
-                    <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
-                  )}
-                </span>
-                <span
-                  className={cn(
-                    "flex flex-1 min-w-0 items-center justify-between transition-opacity duration-150",
-                    sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                  )}
-                >
-                  <span className="truncate">Updates</span>
-                  {updatesCount > 0 && (
-                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                      <span className="tabular-nums-ui inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-md bg-[var(--tone-warning)]/14 px-1 text-[10.5px] font-medium leading-none text-[var(--tone-warning)]">
-                        {updatesCount}
-                      </span>
-                    </span>
-                  )}
-                </span>
+                ) : (
+                  <RefreshCw
+                    className={cn(
+                      "h-[15px] w-[15px]",
+                      checkingUpdates ? "animate-spin" : ""
+                    )}
+                  />
+                )}
+                {showUpdateDot && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-[5px] top-[5px] h-[7px] w-[7px] rounded-full bg-[var(--tone-warning)] ring-2 ring-[var(--bg-sidebar)]"
+                  />
+                )}
               </button>
 
-              {/* Settings (anchored at left & participates in gliding sidebarPill) + Cleanup (curtains under <main> when collapsed) */}
-              <div className="flex items-center">
-                <button
-                  ref={(el) => {
-                    sidebarItemRefs.current["settings"] = el;
-                  }}
-                  type="button"
-                  onClick={onOpenSettingsAppearance}
-                  onMouseEnter={() => prefetchChunk(preloadSettingsView)}
-                  onFocus={() => prefetchChunk(preloadSettingsView)}
-                  title={!sidebarOpen ? "Settings" : undefined}
-                  aria-label="Settings"
-                  className={cn(
-                    "btn-press relative z-10 flex h-8 shrink-0 items-center overflow-hidden rounded-lg text-[13px] transition-[width,background-color,color] duration-[220ms] ease-[var(--ease-drawer)]",
-                    sidebarOpen ? "w-[170px] pr-2.5" : "w-8",
-                    page === "settings"
-                      ? "text-[var(--text-primary)] font-medium"
-                      : "text-[var(--text-muted)] hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)]"
-                  )}
-                >
-                  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center">
-                    <SettingsIcon className="h-[15px] w-[15px]" />
-                  </span>
-                  <span
-                    className={cn(
-                      "truncate transition-opacity duration-150",
-                      sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                    )}
-                  >
-                    Settings
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={activeRunGame !== null}
-                  onClick={onCleanup}
-                  tabIndex={sidebarOpen ? 0 : -1}
-                  aria-hidden={!sidebarOpen}
-                  title="Clean up leftover game & bot processes"
-                  aria-label="Clean up leftover processes"
-                  className={cn(
-                    "btn-press ml-1.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-opacity duration-150 hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-35",
-                    sidebarOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-                  )}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              {/* Process Cleanup (BroomIcon) */}
+              <button
+                type="button"
+                disabled={activeRunGame !== null}
+                onClick={onCleanup}
+                title="Clean up leftover game & bot processes"
+                aria-label="Clean up leftover processes"
+                className="btn-press relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-elevated)]/75 hover:text-[var(--text-primary)] disabled:opacity-35"
+              >
+                <BroomIcon className="h-4 w-4" />
+              </button>
             </div>
           </div>
         </div>
@@ -2592,6 +2630,7 @@ export default function App() {
   const lastSavedUiStateRef = useRef<string | null>(null);
   const [updates, setUpdates] = useState<BotUpdateInfo[] | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const checkingUpdatesRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.dataset.theme = "dark";
@@ -2988,7 +3027,10 @@ export default function App() {
         "discordRpcShowAccountDetails" in patch ||
         "discordRpcShowIdle" in patch ||
         "discordRpcClientId" in patch ||
-        "discordRpcGameClientIds" in patch
+        "discordRpcGameClientIds" in patch ||
+        "autoUpdateGamesBeforeDailies" in patch ||
+        "gameUpdaterMaxThreads" in patch ||
+        "gameUpdaterSpeedLimitMbps" in patch
       ) {
         saveUiState({ prefs: next }).catch(() => {});
       }
@@ -3082,6 +3124,13 @@ export default function App() {
       // ignore storage errors
     }
   }, []);
+
+  const handleScheduleServerRegionChange = useCallback(
+    (next: "asia" | "europe" | "america") => {
+      handleServerRegionChange(normalizeServerRegion(next));
+    },
+    [handleServerRegionChange]
+  );
 
   const handleChangeQuickNotes = useCallback((next: QuickNoteItem[]) => {
     userMutatedUiStateRef.current.add("quickNotes");
@@ -3237,6 +3286,7 @@ export default function App() {
 
   const handleWuwaStatusChange = useCallback(
     (nextStatus: WuwaStatus, nextProfile?: WuwaProfile | null) => {
+      invalidateGameProfileCache("WutheringWaves");
       setWuwaStatus(nextStatus);
       if (!nextStatus.connected) {
         invalidateWuwaSync();
@@ -3256,6 +3306,7 @@ export default function App() {
     await disconnectWuwa();
     if (!profileSyncMountedRef.current) return;
     invalidateWuwaSync();
+    invalidateGameProfileCache("WutheringWaves");
     setWuwaStatus((prev) => ({
       connected: false,
       uid: null,
@@ -3309,6 +3360,7 @@ export default function App() {
           input.masterLevel
         );
         if (!profileSyncMountedRef.current) return;
+        invalidateGameProfileCache("FateGrandOrder");
         setFgoStatus(st);
         halcyonToast.success("Linked Fate/Grand Order Master", {
           category: "Profiles",
@@ -3338,6 +3390,7 @@ export default function App() {
       await disconnectFgo();
       if (!profileSyncMountedRef.current) return;
       invalidateFgoSync();
+      invalidateGameProfileCache("FateGrandOrder");
       setFgoStatus({ connected: false, account: null });
       setFgoProfile(null);
       halcyonToast.info("Disconnected Fate/Grand Order", {
@@ -3860,48 +3913,58 @@ export default function App() {
     }
   };
 
-  const handleConnectHoyolab = async (cookie: string) => {
-    try {
-      const st = await saveHoyolabCookie(cookie);
-      if (!profileSyncMountedRef.current) return;
-      setHoyolabStatus(st);
-      halcyonToast.success("Connected HoYoLAB", {
-        category: "Profiles",
-        description: `Linked ${st.accounts.length} game account${st.accounts.length === 1 ? "" : "s"} and started initial sync.`,
-      });
-      refreshHoyolabNotes(true);
-    } catch (err) {
-      halcyonToast.error("Could not connect HoYoLAB", {
-        category: "Profiles",
-        description:
-          typeof err === "string"
-            ? err
-            : "Verify your HoYoLAB cookie and try again.",
-      });
-      throw err;
-    }
-  };
+  const handleConnectHoyolab = useCallback(
+    async (cookie: string) => {
+      try {
+        const st = await saveHoyolabCookie(cookie);
+        if (!profileSyncMountedRef.current) return;
+        invalidateGameProfileCache("GenshinImpact");
+        invalidateGameProfileCache("StarRail");
+        invalidateGameProfileCache("ZenlessZoneZero");
+        setHoyolabStatus(st);
+        halcyonToast.success("Connected HoYoLAB", {
+          category: "Profiles",
+          description: `Linked ${st.accounts.length} game account${st.accounts.length === 1 ? "" : "s"} and started initial sync.`,
+        });
+        refreshHoyolabNotes(true);
+      } catch (err) {
+        halcyonToast.error("Could not connect HoYoLAB", {
+          category: "Profiles",
+          description:
+            typeof err === "string"
+              ? err
+              : "Verify your HoYoLAB cookie and try again.",
+        });
+        throw err;
+      }
+    },
+    [refreshHoyolabNotes]
+  );
 
-  const handleSelectHoyolabAccount = async (game: GameId, uid: string) => {
-    try {
-      const st = await setHoyolabAccount(game, uid);
-      if (!profileSyncMountedRef.current) return;
-      setHoyolabStatus(st);
-      halcyonToast.success(`Switched ${GAMES[game].shortName} account`, {
-        category: "Profiles",
-        description: `Active UID set to ${uid}. Refreshing Real-Time Notes.`,
-      });
-      refreshHoyolabNotes(true);
-    } catch (err) {
-      halcyonToast.error("Could not switch HoYoLAB account", {
-        category: "Profiles",
-        description:
-          typeof err === "string"
-            ? err
-            : "Failed to update the selected HoYoLAB UID.",
-      });
-    }
-  };
+  const handleSelectHoyolabAccount = useCallback(
+    async (game: GameId, uid: string) => {
+      try {
+        const st = await setHoyolabAccount(game, uid);
+        if (!profileSyncMountedRef.current) return;
+        invalidateGameProfileCache(game);
+        setHoyolabStatus(st);
+        halcyonToast.success(`Switched ${GAMES[game].shortName} account`, {
+          category: "Profiles",
+          description: `Active UID set to ${uid}. Refreshing Real-Time Notes.`,
+        });
+        refreshHoyolabNotes(true);
+      } catch (err) {
+        halcyonToast.error("Could not switch HoYoLAB account", {
+          category: "Profiles",
+          description:
+            typeof err === "string"
+              ? err
+              : "Failed to update the selected HoYoLAB UID.",
+        });
+      }
+    },
+    [refreshHoyolabNotes]
+  );
 
   const applyRuntimeSnapshot = useCallback(
     (games: Record<string, GameRuntimeEntry>) => {
@@ -3979,14 +4042,18 @@ export default function App() {
     }
   }, [applyRuntimeSnapshot]);
 
-  const handleDisconnectHoyolab = async () => {
+  const handleDisconnectHoyolab = useCallback(async () => {
     try {
       await disconnectHoyolab();
       if (!profileSyncMountedRef.current) return;
       invalidateHoyolabSync();
+      invalidateGameProfileCache("GenshinImpact");
+      invalidateGameProfileCache("StarRail");
+      invalidateGameProfileCache("ZenlessZoneZero");
       setHoyolabStatus({ connected: false, accounts: [], selected_uids: {} });
       setHoyolabNotes(null);
       setHoyolabCheckin(null);
+      setEndgameSummary(null);
       halcyonToast.info("Disconnected HoYoLAB", {
         category: "Profiles",
         description: "Cleared saved HoYoLAB credentials and cached notes.",
@@ -4000,56 +4067,65 @@ export default function App() {
             : "Failed to remove stored HoYoLAB credentials.",
       });
     }
-  };
+  }, [invalidateHoyolabSync]);
 
-  const handleConnectEndfield = async (token: string) => {
-    try {
-      const st = await saveEndfieldToken(token);
-      if (!profileSyncMountedRef.current) return;
-      setEndfieldStatus(st);
-      halcyonToast.success("Connected SKPort", {
-        category: "Profiles",
-        description: `Linked ${st.accounts.length} Endfield role${st.accounts.length === 1 ? "" : "s"} and started syncing.`,
-      });
-      refreshEndfieldNotes(true);
-    } catch (err) {
-      halcyonToast.error("Could not connect SKPort", {
-        category: "Profiles",
-        description:
-          typeof err === "string"
-            ? err
-            : "Verify your SKPort token and try again.",
-      });
-      throw err;
-    }
-  };
+  const handleConnectEndfield = useCallback(
+    async (token: string) => {
+      try {
+        const st = await saveEndfieldToken(token);
+        if (!profileSyncMountedRef.current) return;
+        invalidateGameProfileCache("Endfield");
+        setEndfieldStatus(st);
+        halcyonToast.success("Connected SKPort", {
+          category: "Profiles",
+          description: `Linked ${st.accounts.length} Endfield role${st.accounts.length === 1 ? "" : "s"} and started syncing.`,
+        });
+        refreshEndfieldNotes(true);
+      } catch (err) {
+        halcyonToast.error("Could not connect SKPort", {
+          category: "Profiles",
+          description:
+            typeof err === "string"
+              ? err
+              : "Verify your SKPort token and try again.",
+        });
+        throw err;
+      }
+    },
+    [refreshEndfieldNotes]
+  );
 
-  const handleSelectEndfieldAccount = async (roleId: string) => {
-    try {
-      const st = await setEndfieldAccount(roleId);
-      if (!profileSyncMountedRef.current) return;
-      setEndfieldStatus(st);
-      halcyonToast.success("Switched Endfield role", {
-        category: "Profiles",
-        description: `Active role UID set to ${roleId}.`,
-      });
-      refreshEndfieldNotes(true);
-    } catch (err) {
-      halcyonToast.error("Could not switch Endfield role", {
-        category: "Profiles",
-        description:
-          typeof err === "string"
-            ? err
-            : "Failed to update the selected Endfield role.",
-      });
-    }
-  };
+  const handleSelectEndfieldAccount = useCallback(
+    async (roleId: string) => {
+      try {
+        const st = await setEndfieldAccount(roleId);
+        if (!profileSyncMountedRef.current) return;
+        invalidateGameProfileCache("Endfield");
+        setEndfieldStatus(st);
+        halcyonToast.success("Switched Endfield role", {
+          category: "Profiles",
+          description: `Active role UID set to ${roleId}.`,
+        });
+        refreshEndfieldNotes(true);
+      } catch (err) {
+        halcyonToast.error("Could not switch Endfield role", {
+          category: "Profiles",
+          description:
+            typeof err === "string"
+              ? err
+              : "Failed to update the selected Endfield role.",
+        });
+      }
+    },
+    [refreshEndfieldNotes]
+  );
 
-  const handleDisconnectEndfield = async () => {
+  const handleDisconnectEndfield = useCallback(async () => {
     try {
       await disconnectEndfield();
       if (!profileSyncMountedRef.current) return;
       invalidateEndfieldSync();
+      invalidateGameProfileCache("Endfield");
       setEndfieldStatus({ connected: false, accounts: [], selected_role_id: null });
       setEndfieldNotes(null);
       halcyonToast.info("Disconnected SKPort", {
@@ -4065,40 +4141,50 @@ export default function App() {
             : "Failed to remove stored SKPort credentials.",
       });
     }
-  };
+  }, [invalidateEndfieldSync]);
 
-  const handleClaimHoyolabCheckin = async (
-    game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
-  ) => {
-    setClaimingCheckinGame(game);
-    try {
-      const res = await claimHoyolabCheckin(game);
-      if (res.already_claimed) {
-        halcyonToast.info(`${GAMES[game].shortName} check-in already claimed`, {
+  const hoyolabCheckinRef = useRef(hoyolabCheckin);
+  hoyolabCheckinRef.current = hoyolabCheckin;
+  const endfieldNotesRef = useRef(endfieldNotes);
+  endfieldNotesRef.current = endfieldNotes;
+  const hoyolabStatusRef = useRef(hoyolabStatus);
+  hoyolabStatusRef.current = hoyolabStatus;
+  const endfieldStatusRef = useRef(endfieldStatus);
+  endfieldStatusRef.current = endfieldStatus;
+
+  const handleClaimHoyolabCheckin = useCallback(
+    async (game: "GenshinImpact" | "StarRail" | "ZenlessZoneZero") => {
+      setClaimingCheckinGame(game);
+      try {
+        const res = await claimHoyolabCheckin(game);
+        if (res.already_claimed) {
+          halcyonToast.info(`${GAMES[game].shortName} check-in already claimed`, {
+            category: "Profiles",
+            description: res.message,
+          });
+        } else {
+          halcyonToast.success(`Claimed ${GAMES[game].shortName} check-in`, {
+            category: "Profiles",
+            description: res.message,
+          });
+        }
+        await refreshHoyolabCheckin();
+      } catch (err) {
+        halcyonToast.error(`${GAMES[game].shortName} check-in failed`, {
           category: "Profiles",
-          description: res.message,
+          description:
+            typeof err === "string"
+              ? err
+              : "Could not reach HoYoLAB daily check-in.",
         });
-      } else {
-        halcyonToast.success(`Claimed ${GAMES[game].shortName} check-in`, {
-          category: "Profiles",
-          description: res.message,
-        });
+      } finally {
+        setClaimingCheckinGame(null);
       }
-      await refreshHoyolabCheckin();
-    } catch (err) {
-      halcyonToast.error(`${GAMES[game].shortName} check-in failed`, {
-        category: "Profiles",
-        description:
-          typeof err === "string"
-            ? err
-            : "Could not reach HoYoLAB daily check-in.",
-      });
-    } finally {
-      setClaimingCheckinGame(null);
-    }
-  };
+    },
+    [refreshHoyolabCheckin]
+  );
 
-  const handleClaimEndfieldAttendance = async () => {
+  const handleClaimEndfieldAttendance = useCallback(async () => {
     setClaimingCheckinGame("Endfield");
     try {
       const res = await claimEndfieldAttendance();
@@ -4125,12 +4211,14 @@ export default function App() {
     } finally {
       setClaimingCheckinGame(null);
     }
-  };
+  }, [refreshEndfieldNotes]);
 
-  const handleClaimAllCheckins = async () => {
+  const handleClaimAllCheckins = useCallback(async () => {
     setClaimingCheckinGame("All");
     const claimed: string[] = [];
     const errors: string[] = [];
+    const latestHoyolabCheckin = hoyolabCheckinRef.current;
+    const latestEndfieldNotes = endfieldNotesRef.current;
     try {
       const tasks: Array<{ label: string; run: () => Promise<unknown> }> = [];
       const hoyoTargets: Array<{
@@ -4140,18 +4228,24 @@ export default function App() {
       }> = [
         {
           game: "GenshinImpact",
-          present: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.genshin),
-          signed: Boolean(hoyolabCheckin?.genshin?.signed),
+          present: Boolean(
+            latestHoyolabCheckin?.connected && latestHoyolabCheckin.genshin
+          ),
+          signed: Boolean(latestHoyolabCheckin?.genshin?.signed),
         },
         {
           game: "StarRail",
-          present: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.star_rail),
-          signed: Boolean(hoyolabCheckin?.star_rail?.signed),
+          present: Boolean(
+            latestHoyolabCheckin?.connected && latestHoyolabCheckin.star_rail
+          ),
+          signed: Boolean(latestHoyolabCheckin?.star_rail?.signed),
         },
         {
           game: "ZenlessZoneZero",
-          present: Boolean(hoyolabCheckin?.connected && hoyolabCheckin.zzz),
-          signed: Boolean(hoyolabCheckin?.zzz?.signed),
+          present: Boolean(
+            latestHoyolabCheckin?.connected && latestHoyolabCheckin.zzz
+          ),
+          signed: Boolean(latestHoyolabCheckin?.zzz?.signed),
         },
       ];
 
@@ -4164,9 +4258,9 @@ export default function App() {
       }
 
       if (
-        endfieldNotes?.connected &&
-        endfieldNotes.note &&
-        !endfieldNotes.note.attendance_done
+        latestEndfieldNotes?.connected &&
+        latestEndfieldNotes.note &&
+        !latestEndfieldNotes.note.attendance_done
       ) {
         tasks.push({
           label: "Endfield",
@@ -4212,15 +4306,19 @@ export default function App() {
       }
 
       await Promise.all([
-        hoyolabStatus?.connected ? refreshHoyolabCheckin() : Promise.resolve(),
-        endfieldStatus?.connected ? refreshEndfieldNotes(true) : Promise.resolve(),
+        hoyolabStatusRef.current?.connected
+          ? refreshHoyolabCheckin()
+          : Promise.resolve(),
+        endfieldStatusRef.current?.connected
+          ? refreshEndfieldNotes(true)
+          : Promise.resolve(),
       ]);
     } finally {
       setClaimingCheckinGame(null);
     }
-  };
+  }, [refreshHoyolabCheckin, refreshEndfieldNotes]);
 
-  // Optional once-per-day auto-claim for connected HoYoLAB & SKPort web check-ins
+  // Optional once-per-day auto-claim for connected HoYoLAB & SKPort web check-ins (per-game stamped after settlement)
   const autoClaimingRef = useRef(false);
   useEffect(() => {
     if (!prefs.autoClaimDailyCheckins || autoClaimingRef.current) return;
@@ -4229,57 +4327,151 @@ export default function App() {
       2,
       "0"
     )}-${String(now.getDate()).padStart(2, "0")}`;
-    if (localStorage.getItem("halcyon.autocheckin.date") === todayKey) return;
 
+    type AutoCheckinKey =
+      | "GenshinImpact"
+      | "StarRail"
+      | "ZenlessZoneZero"
+      | "Endfield";
+
+    const readStampedDates = (): Partial<Record<AutoCheckinKey, string>> => {
+      try {
+        const raw = localStorage.getItem(STORAGE_AUTO_CHECKIN_DATES);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            return parsed as Partial<Record<AutoCheckinKey, string>>;
+          }
+        }
+      } catch {
+        // ignore corrupt storage
+      }
+      return {};
+    };
+
+    const writeStampedDates = (next: Partial<Record<AutoCheckinKey, string>>) => {
+      try {
+        localStorage.setItem(STORAGE_AUTO_CHECKIN_DATES, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+    };
+
+    const stamped = readStampedDates();
+    let stampedDirty = false;
     const pendingHoyo: Array<"GenshinImpact" | "StarRail" | "ZenlessZoneZero"> = [];
+
     if (hoyolabCheckin?.connected) {
-      if (hoyolabCheckin.genshin && !hoyolabCheckin.genshin.signed)
-        pendingHoyo.push("GenshinImpact");
-      if (hoyolabCheckin.star_rail && !hoyolabCheckin.star_rail.signed)
-        pendingHoyo.push("StarRail");
-      if (hoyolabCheckin.zzz && !hoyolabCheckin.zzz.signed)
-        pendingHoyo.push("ZenlessZoneZero");
+      const hoyoEntries: Array<{
+        key: "GenshinImpact" | "StarRail" | "ZenlessZoneZero";
+        present: boolean;
+        signed: boolean;
+      }> = [
+        {
+          key: "GenshinImpact",
+          present: Boolean(hoyolabCheckin.genshin),
+          signed: Boolean(hoyolabCheckin.genshin?.signed),
+        },
+        {
+          key: "StarRail",
+          present: Boolean(hoyolabCheckin.star_rail),
+          signed: Boolean(hoyolabCheckin.star_rail?.signed),
+        },
+        {
+          key: "ZenlessZoneZero",
+          present: Boolean(hoyolabCheckin.zzz),
+          signed: Boolean(hoyolabCheckin.zzz?.signed),
+        },
+      ];
+
+      for (const entry of hoyoEntries) {
+        if (!entry.present) continue;
+        if (entry.signed) {
+          if (stamped[entry.key] !== todayKey) {
+            stamped[entry.key] = todayKey;
+            stampedDirty = true;
+          }
+        } else if (stamped[entry.key] !== todayKey) {
+          pendingHoyo.push(entry.key);
+        }
+      }
     }
-    const pendingEndfield = Boolean(
-      endfieldNotes?.connected &&
-        endfieldNotes.note &&
-        !endfieldNotes.note.attendance_done
-    );
+
+    let pendingEndfield = false;
+    if (endfieldNotes?.connected && endfieldNotes.note) {
+      if (endfieldNotes.note.attendance_done) {
+        if (stamped.Endfield !== todayKey) {
+          stamped.Endfield = todayKey;
+          stampedDirty = true;
+        }
+      } else if (stamped.Endfield !== todayKey) {
+        pendingEndfield = true;
+      }
+    }
+
+    if (stampedDirty) {
+      writeStampedDates(stamped);
+    }
 
     if (pendingHoyo.length === 0 && !pendingEndfield) return;
 
     autoClaimingRef.current = true;
-    localStorage.setItem("halcyon.autocheckin.date", todayKey);
     (async () => {
-      const tasks: Array<{ label: string; run: () => Promise<unknown> }> =
-        pendingHoyo.map((g) => ({
+      try {
+        const tasks: Array<{
+          key: AutoCheckinKey;
+          label: string;
+          run: () => Promise<unknown>;
+        }> = pendingHoyo.map((g) => ({
+          key: g,
           label: GAMES[g].shortName,
           run: () => claimHoyolabCheckin(g),
         }));
-      if (pendingEndfield) {
-        tasks.push({
-          label: "Endfield",
-          run: () => claimEndfieldAttendance(),
-        });
-      }
-      const settled = await Promise.allSettled(tasks.map((task) => task.run()));
-      const done: string[] = [];
-      settled.forEach((result, idx) => {
-        if (result.status === "fulfilled") {
-          done.push(tasks[idx].label);
+        if (pendingEndfield) {
+          tasks.push({
+            key: "Endfield",
+            label: "Endfield",
+            run: () => claimEndfieldAttendance(),
+          });
         }
-      });
-      if (done.length > 0) {
-        pushNotification(
-          `Auto-claimed daily check-ins (${done.join(", ")})`,
-          "success"
-        );
-        await Promise.all([
-          pendingHoyo.length > 0 ? refreshHoyolabCheckin() : Promise.resolve(),
-          pendingEndfield ? refreshEndfieldNotes(true) : Promise.resolve(),
-        ]);
+        const settled = await Promise.allSettled(tasks.map((task) => task.run()));
+        const done: string[] = [];
+        const nextStamped = readStampedDates();
+        let updatedStamped = false;
+        let anyHoyoDone = false;
+        let endfieldDone = false;
+
+        settled.forEach((result, idx) => {
+          if (result.status === "fulfilled") {
+            const task = tasks[idx];
+            done.push(task.label);
+            nextStamped[task.key] = todayKey;
+            updatedStamped = true;
+            if (task.key === "Endfield") {
+              endfieldDone = true;
+            } else {
+              anyHoyoDone = true;
+            }
+          }
+        });
+
+        if (updatedStamped) {
+          writeStampedDates(nextStamped);
+        }
+
+        if (done.length > 0) {
+          pushNotification(
+            `Auto-claimed daily check-ins (${done.join(", ")})`,
+            "success"
+          );
+          await Promise.all([
+            anyHoyoDone ? refreshHoyolabCheckin() : Promise.resolve(),
+            endfieldDone ? refreshEndfieldNotes(true) : Promise.resolve(),
+          ]);
+        }
+      } finally {
+        autoClaimingRef.current = false;
       }
-      autoClaimingRef.current = false;
     })();
   }, [
     prefs.autoClaimDailyCheckins,
@@ -4481,6 +4673,16 @@ export default function App() {
         cur: live.cur,
         max: live.max,
         recSec: live.recoverySec,
+      });
+    }
+    if (fgoProfile?.connected && fgoProfile.profile?.ap) {
+      const ap = fgoProfile.profile.ap;
+      checks.push({
+        id: "FateGrandOrder",
+        resource: "AP",
+        cur: ap.current_ap,
+        max: ap.max_ap,
+        recSec: ap.secs_until_full,
       });
     }
     const discordBatch: Array<{
@@ -4727,35 +4929,40 @@ export default function App() {
     }
   }, []);
 
-  const handleConnectNikke = async (cookie: string) => {
-    try {
-      const st = await saveNikkeCookie(cookie);
-      if (!profileSyncMountedRef.current) return;
-      setNikkeStatus(st);
-      halcyonToast.success("Connected BlaBlaLink", {
-        category: "Profiles",
-        description: st.account?.nickname
-          ? `Linked commander ${st.account.nickname} and started syncing.`
-          : "Linked NIKKE profile and started syncing.",
-      });
-      refreshNikkeNotes(true);
-    } catch (err) {
-      halcyonToast.error("Could not connect BlaBlaLink", {
-        category: "Profiles",
-        description:
-          typeof err === "string"
-            ? err
-            : "Verify your BlaBlaLink cookie and try again.",
-      });
-      throw err;
-    }
-  };
+  const handleConnectNikke = useCallback(
+    async (cookie: string) => {
+      try {
+        const st = await saveNikkeCookie(cookie);
+        if (!profileSyncMountedRef.current) return;
+        invalidateGameProfileCache("Nikke");
+        setNikkeStatus(st);
+        halcyonToast.success("Connected BlaBlaLink", {
+          category: "Profiles",
+          description: st.account?.nickname
+            ? `Linked commander ${st.account.nickname} and started syncing.`
+            : "Linked NIKKE profile and started syncing.",
+        });
+        refreshNikkeNotes(true);
+      } catch (err) {
+        halcyonToast.error("Could not connect BlaBlaLink", {
+          category: "Profiles",
+          description:
+            typeof err === "string"
+              ? err
+              : "Verify your BlaBlaLink cookie and try again.",
+        });
+        throw err;
+      }
+    },
+    [refreshNikkeNotes]
+  );
 
-  const handleDisconnectNikke = async () => {
+  const handleDisconnectNikke = useCallback(async () => {
     try {
       await disconnectNikke();
       if (!profileSyncMountedRef.current) return;
       invalidateNikkeSync();
+      invalidateGameProfileCache("Nikke");
       setNikkeStatus({ connected: false, account: null });
       setNikkeNotes(null);
       halcyonToast.info("Disconnected BlaBlaLink", {
@@ -4771,39 +4978,44 @@ export default function App() {
             : "Failed to remove stored BlaBlaLink credentials.",
       });
     }
-  };
+  }, [invalidateNikkeSync]);
 
-  const handleConnectMorimens = async (uid: string) => {
-    try {
-      const st = await saveMorimensUid(uid);
-      if (!profileSyncMountedRef.current) return;
-      setMorimensStatus(st);
-      halcyonToast.success("Linked Morimens profile", {
-        category: "Profiles",
-        description: st.account?.name
-          ? `Connected Keeper ${st.account.name} via Eremora.`
-          : "Connected Keeper UID via Eremora.",
-      });
-      refreshMorimensProfile(true);
-    } catch (err) {
-      halcyonToast.error("Could not link Morimens UID", {
-        category: "Profiles",
-        description:
-          err instanceof Error
-            ? err.message
-            : typeof err === "string"
-            ? err
-            : "Check your Morimens UID and try again.",
-      });
-      throw err;
-    }
-  };
+  const handleConnectMorimens = useCallback(
+    async (uid: string) => {
+      try {
+        const st = await saveMorimensUid(uid);
+        if (!profileSyncMountedRef.current) return;
+        invalidateGameProfileCache("Morimens");
+        setMorimensStatus(st);
+        halcyonToast.success("Linked Morimens profile", {
+          category: "Profiles",
+          description: st.account?.name
+            ? `Connected Keeper ${st.account.name} via Eremora.`
+            : "Connected Keeper UID via Eremora.",
+        });
+        refreshMorimensProfile(true);
+      } catch (err) {
+        halcyonToast.error("Could not link Morimens UID", {
+          category: "Profiles",
+          description:
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+              ? err
+              : "Check your Morimens UID and try again.",
+        });
+        throw err;
+      }
+    },
+    [refreshMorimensProfile]
+  );
 
-  const handleDisconnectMorimens = async () => {
+  const handleDisconnectMorimens = useCallback(async () => {
     try {
       await disconnectMorimens();
       if (!profileSyncMountedRef.current) return;
       invalidateMorimensSync();
+      invalidateGameProfileCache("Morimens");
       setMorimensStatus({ connected: false, account: null });
       setMorimensProfile(null);
       halcyonToast.info("Disconnected Morimens profile", {
@@ -4821,7 +5033,7 @@ export default function App() {
             : "Failed to clear Morimens profile link.",
       });
     }
-  };
+  }, [invalidateMorimensSync]);
 
   const handleSendArknightsCode = async (email: string, server: string) => {
     try {
@@ -4839,61 +5051,62 @@ export default function App() {
     }
   };
 
-  const handleVerifyArknightsCode = async (
-    email: string,
-    code: string,
-    server: string
-  ) => {
-    try {
-      const st = await verifyArknightsEmailCode(email, code, server);
-      if (!profileSyncMountedRef.current) return;
-      setArknightsStatus(st);
-      halcyonToast.success("Connected Arknights", {
-        category: "Profiles",
-        description: st.account?.nickname
-          ? `Linked Doctor ${st.account.nickname} and started syncing.`
-          : "Linked Arknights account and started syncing.",
-      });
-      refreshArknightsNotes(true);
-    } catch (err) {
-      halcyonToast.error("Arknights verification failed", {
-        category: "Profiles",
-        description: err instanceof Error ? err.message : String(err),
-      });
-      throw err;
-    }
-  };
+  const handleVerifyArknightsCode = useCallback(
+    async (email: string, code: string, server: string) => {
+      try {
+        const st = await verifyArknightsEmailCode(email, code, server);
+        if (!profileSyncMountedRef.current) return;
+        invalidateGameProfileCache("Arknights");
+        setArknightsStatus(st);
+        halcyonToast.success("Connected Arknights", {
+          category: "Profiles",
+          description: st.account?.nickname
+            ? `Linked Doctor ${st.account.nickname} and started syncing.`
+            : "Linked Arknights account and started syncing.",
+        });
+        refreshArknightsNotes(true);
+      } catch (err) {
+        halcyonToast.error("Arknights verification failed", {
+          category: "Profiles",
+          description: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
+    },
+    [refreshArknightsNotes]
+  );
 
-  const handleSaveArknightsToken = async (
-    channelUid: string,
-    token: string,
-    server: string
-  ) => {
-    try {
-      const st = await saveArknightsToken(channelUid, token, server);
-      if (!profileSyncMountedRef.current) return;
-      setArknightsStatus(st);
-      halcyonToast.success("Connected Arknights", {
-        category: "Profiles",
-        description: st.account?.nickname
-          ? `Linked Doctor ${st.account.nickname} via token.`
-          : "Linked Arknights token and started syncing.",
-      });
-      refreshArknightsNotes(true);
-    } catch (err) {
-      halcyonToast.error("Could not save Arknights token", {
-        category: "Profiles",
-        description: err instanceof Error ? err.message : String(err),
-      });
-      throw err;
-    }
-  };
+  const handleSaveArknightsToken = useCallback(
+    async (channelUid: string, token: string, server: string) => {
+      try {
+        const st = await saveArknightsToken(channelUid, token, server);
+        if (!profileSyncMountedRef.current) return;
+        invalidateGameProfileCache("Arknights");
+        setArknightsStatus(st);
+        halcyonToast.success("Connected Arknights", {
+          category: "Profiles",
+          description: st.account?.nickname
+            ? `Linked Doctor ${st.account.nickname} via token.`
+            : "Linked Arknights token and started syncing.",
+        });
+        refreshArknightsNotes(true);
+      } catch (err) {
+        halcyonToast.error("Could not save Arknights token", {
+          category: "Profiles",
+          description: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
+    },
+    [refreshArknightsNotes]
+  );
 
-  const handleDisconnectArknights = async () => {
+  const handleDisconnectArknights = useCallback(async () => {
     try {
       await disconnectArknights();
       if (!profileSyncMountedRef.current) return;
       invalidateArknightsSync();
+      invalidateGameProfileCache("Arknights");
       setArknightsStatus({ connected: false, account: null });
       setArknightsNotes(null);
       halcyonToast.info("Disconnected Arknights", {
@@ -4906,7 +5119,7 @@ export default function App() {
         description: err instanceof Error ? err.message : String(err),
       });
     }
-  };
+  }, [invalidateArknightsSync]);
 
   // Live game process watcher & playtime sync (push-first on desktop; visibility-aware resync)
   // Initial snapshot is hydrated via bootstrapAppState() above.
@@ -4995,6 +5208,24 @@ export default function App() {
       void refreshFgoProfile(true, false);
     },
     fgoStatus?.connected ? 15 * 60 * 1000 : null,
+    true
+  );
+
+  // Periodic gentle Arknights (Yostar Passport) sync every 15 minutes when connected & visible
+  useVisibleInterval(
+    () => {
+      refreshArknightsNotes(true);
+    },
+    arknightsStatus?.connected ? 15 * 60 * 1000 : null,
+    true
+  );
+
+  // Periodic gentle Morimens (Eremora) sync every 15 minutes when connected & visible
+  useVisibleInterval(
+    () => {
+      refreshMorimensProfile(true);
+    },
+    morimensStatus?.connected ? 15 * 60 * 1000 : null,
     true
   );
 
@@ -5155,27 +5386,45 @@ export default function App() {
     };
   }, [pushNotification]);
 
-  const handleCheckUpdates = useCallback(async () => {
+  const runUpdateCheck = useCallback(async (silent: boolean) => {
+    if (checkingUpdatesRef.current) return;
+    checkingUpdatesRef.current = true;
     setCheckingUpdates(true);
     try {
-      const [res, appUpd] = await Promise.all([
+      const [botResult, appResult] = await Promise.allSettled([
         checkBotUpdates(),
-        checkHalcyonUpdate().catch(() => null),
+        checkHalcyonUpdate(),
       ]);
-      setUpdates(res);
-      if (appUpd) setHalcyonUpdate(appUpd);
-    } catch (err) {
-      halcyonToast.error("Update check failed", {
-        category: "Updates",
-        description:
-          typeof err === "string"
-            ? err
-            : "Unable to reach GitHub Releases right now. Try again shortly.",
-      });
+      if (botResult.status === "fulfilled") {
+        setUpdates(botResult.value);
+      }
+      if (appResult.status === "fulfilled") {
+        setHalcyonUpdate(appResult.value);
+      }
+      if (!silent && botResult.status === "rejected") {
+        const err = botResult.reason;
+        halcyonToast.error(
+          appResult.status === "fulfilled"
+            ? "Bot update check failed"
+            : "Update check failed",
+          {
+            category: "Updates",
+            description:
+              typeof err === "string"
+                ? err
+                : "Unable to reach GitHub Releases right now. Try again shortly.",
+          }
+        );
+      }
     } finally {
+      checkingUpdatesRef.current = false;
       setCheckingUpdates(false);
     }
   }, []);
+
+  const handleCheckUpdates = useCallback(() => {
+    void runUpdateCheck(false);
+  }, [runUpdateCheck]);
 
   const handleLaunchBotUpdater = useCallback(
     async (game: GameId) => {
@@ -5227,34 +5476,51 @@ export default function App() {
     ]
   );
 
-  // Silent background check on launch if enabled so Titlebar pill appears automatically (one attempt per session)
+  // Silent background check on launch if enabled so the Updates icon badge appears automatically
   const launchUpdateAttemptedRef = useRef(false);
   useEffect(() => {
     if (
       onboarded &&
       !dashboardArrive &&
       prefs.checkUpdatesOnLaunch &&
-      updates === null &&
+      (updates === null || halcyonUpdate === null) &&
       !checkingUpdates &&
       !launchUpdateAttemptedRef.current
     ) {
       launchUpdateAttemptedRef.current = true;
-      handleCheckUpdates();
+      void runUpdateCheck(true);
     }
-  }, [onboarded, dashboardArrive, prefs.checkUpdatesOnLaunch, updates, checkingUpdates, handleCheckUpdates]);
+  }, [
+    onboarded,
+    dashboardArrive,
+    prefs.checkUpdatesOnLaunch,
+    updates,
+    halcyonUpdate,
+    checkingUpdates,
+    runUpdateCheck,
+  ]);
+
+  // Periodic background check (every 4h) while the app stays open so new Halcyon & bot releases surface automatically
+  useEffect(() => {
+    if (!onboarded || !prefs.checkUpdatesOnLaunch) return;
+    const id = window.setInterval(() => {
+      void runUpdateCheck(true);
+    }, 4 * 60 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [onboarded, prefs.checkUpdatesOnLaunch, runUpdateCheck]);
 
   const updatesPageAttemptedRef = useRef(false);
   useEffect(() => {
     if (
       page === "updates" &&
-      updates === null &&
+      (updates === null || halcyonUpdate === null) &&
       !checkingUpdates &&
       !updatesPageAttemptedRef.current
     ) {
       updatesPageAttemptedRef.current = true;
-      handleCheckUpdates();
+      void runUpdateCheck(true);
     }
-  }, [page, updates, checkingUpdates, handleCheckUpdates]);
+  }, [page, updates, halcyonUpdate, checkingUpdates, runUpdateCheck]);
 
   const handleCompleteOnboarding = useCallback(
     async (
@@ -5356,23 +5622,23 @@ export default function App() {
 
   const handleToggleGame = useCallback(
     (id: GameId) => {
-      setEnabledGames((prev) => {
-        const exists = prev.includes(id);
-        const next = exists ? prev.filter((g) => g !== id) : [...prev, id];
-        if (next.length === 0) {
-          halcyonToast.info("Keep at least one game enabled", {
-            category: "Settings",
-            description: "Enable another title before hiding your last active game.",
-          });
-          return prev;
-        }
-        localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
-        userMutatedUiStateRef.current.add("enabledGames");
-        if (page === id && !next.includes(id)) {
-          setPage("overview");
-        }
-        return next;
-      });
+      const prev = latestUiStateRef.current.enabledGames;
+      const exists = prev.includes(id);
+      const next = exists ? prev.filter((g) => g !== id) : [...prev, id];
+      if (next.length === 0) {
+        halcyonToast.info("Keep at least one game enabled", {
+          category: "Settings",
+          description: "Enable another title before hiding your last active game.",
+        });
+        return;
+      }
+      latestUiStateRef.current.enabledGames = next;
+      localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
+      userMutatedUiStateRef.current.add("enabledGames");
+      setEnabledGames(next);
+      if (page === id && !next.includes(id)) {
+        setPage("overview");
+      }
     },
     [page, setPage]
   );
@@ -5571,48 +5837,153 @@ export default function App() {
     }
   }, []);
 
-  const handleViewRunLog = useCallback(async (run: RunRecord) => {
-    const title = `Run log · ${
-      run.timestamp ? new Date(run.timestamp).toLocaleString() : "Recent run"
-    }`;
-    if (run.log_file) {
-      setLogModalState({ title, path: run.log_file, content: "", loading: true });
-      try {
-        const res = await readRunLog(run.log_file);
-        setLogModalState({ title, path: res.path, content: res.content, loading: false });
-      } catch (err) {
-        setLogModalState({
-          title,
-          path: run.log_file,
-          content: typeof err === "string" ? err : JSON.stringify(run, null, 2),
-          loading: false,
-        });
-      }
-    } else {
+  const automationRootRef = useRef("C:\\Halcyon");
+  automationRootRef.current = scan?.automation_root ?? "C:\\Halcyon";
+
+  const logModalReqIdRef = useRef(0);
+
+  const pickInitialRunSessionId = useCallback(
+    (sessions: LogSession[], run: RunRecord): string | undefined => {
+      if (sessions.length === 0) return undefined;
+      const matching = sessions.filter(
+        (s) =>
+          (run.log_file && s.run_record?.log_file === run.log_file) ||
+          (run.timestamp && s.run_record?.timestamp === run.timestamp)
+      );
+      const pool = matching.length > 0 ? matching : sessions;
+      const failedOrStale = pool.find(
+        (s) =>
+          Boolean(s.stale_bot_log_notice) ||
+          (s.exit_code != null && s.exit_code !== 0) ||
+          s.status === "failed" ||
+          s.status === "error" ||
+          s.status === "timeout"
+      );
+      return (failedOrStale ?? pool[0])?.id;
+    },
+    []
+  );
+
+  const handleViewRunLog = useCallback(
+    async (run: RunRecord) => {
+      const reqId = ++logModalReqIdRef.current;
+      const title = `Run log · ${
+        run.timestamp ? new Date(run.timestamp).toLocaleString() : "Recent run"
+      }`;
+      const singleGameId: GameId | undefined =
+        run.results.length === 1 && run.results[0].game in GAMES
+          ? (run.results[0].game as GameId)
+          : undefined;
+      const runFile = run.log_file ?? undefined;
+      const fallbackPath = runFile ?? `${automationRootRef.current}\\logs`;
+
       setLogModalState({
         title,
-        path: "C:\\Automation\\logs",
-        content: JSON.stringify(run, null, 2),
-        loading: false,
+        path: fallbackPath,
+        content: "",
+        loading: true,
+        gameId: singleGameId,
+        runFile,
       });
-    }
-  }, []);
+
+      const [sessionsRes, rawRes] = await Promise.allSettled([
+        getLogSessions(singleGameId ?? null, runFile ?? null),
+        runFile ? readRunLog(runFile) : Promise.resolve(null),
+      ]);
+
+      if (logModalReqIdRef.current !== reqId || !getLogModalState()) return;
+
+      const sessions =
+        sessionsRes.status === "fulfilled" ? sessionsRes.value : [];
+      const rawLog = rawRes.status === "fulfilled" ? rawRes.value : null;
+      const initialSessionId = pickInitialRunSessionId(sessions, run);
+      const initialSession = sessions.find((s) => s.id === initialSessionId);
+
+      const fallbackContent =
+        rawLog?.content ??
+        (rawRes.status === "rejected" && typeof rawRes.reason === "string"
+          ? rawRes.reason
+          : JSON.stringify(run, null, 2));
+
+      setLogModalState({
+        title,
+        path: rawLog?.path || initialSession?.source_path || fallbackPath,
+        content: fallbackContent,
+        loading: false,
+        gameId: singleGameId,
+        runFile,
+        sessions,
+        initialSessionId,
+      });
+    },
+    [pickInitialRunSessionId]
+  );
 
   const handleViewBotLog = useCallback(async (gameId: GameId) => {
+    const reqId = ++logModalReqIdRef.current;
     const meta = GAMES[gameId];
     const title = `${meta.name} · ${meta.botName} log`;
-    setLogModalState({ title, path: "Loading...", content: "", loading: true });
-    try {
-      const res = await readBotLog(gameId);
-      setLogModalState({ title, path: res.path, content: res.content, loading: false });
-    } catch (err) {
+    setLogModalState({
+      title,
+      path: "Loading...",
+      content: "",
+      loading: true,
+      gameId,
+    });
+
+    const [sessionsRes, rawRes] = await Promise.allSettled([
+      getLogSessions(gameId, null),
+      readBotLog(gameId),
+    ]);
+
+    if (logModalReqIdRef.current !== reqId || !getLogModalState()) return;
+
+    const sessions =
+      sessionsRes.status === "fulfilled" ? sessionsRes.value : [];
+    const rawLog = rawRes.status === "fulfilled" ? rawRes.value : null;
+
+    if (sessions.length > 0) {
+      const initialSession = sessions[0];
       setLogModalState({
         title,
-        path: "Not found",
-        content: typeof err === "string" ? err : "Could not read bot log file.",
+        path: initialSession.source_path || rawLog?.path || "Bot log",
+        content: rawLog?.content ?? initialSession.content,
         loading: false,
+        gameId,
+        sessions,
+        initialSessionId: initialSession.id,
       });
+      return;
     }
+
+    if (rawLog) {
+      setLogModalState({
+        title,
+        path: rawLog.path,
+        content: rawLog.content,
+        loading: false,
+        gameId,
+        sessions: [],
+      });
+      return;
+    }
+
+    const errMsg =
+      rawRes.status === "rejected" && typeof rawRes.reason === "string"
+        ? rawRes.reason
+        : sessionsRes.status === "rejected" &&
+          typeof sessionsRes.reason === "string"
+        ? sessionsRes.reason
+        : "Could not read bot log file.";
+
+    setLogModalState({
+      title,
+      path: "Not found",
+      content: errMsg,
+      loading: false,
+      gameId,
+      sessions: [],
+    });
   }, []);
 
   const handleOpenScreenshot = useCallback(
@@ -5647,7 +6018,6 @@ export default function App() {
   const handleOpenCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
   const handleOpenRoutines = useCallback(() => setPage("routines"), [setPage]);
   const handleOpenHistory = useCallback(() => setPage("history"), [setPage]);
-  const handleOpenUpdates = useCallback(() => setPage("updates"), [setPage]);
   const handleOpenSettingsAccounts = useCallback(() => {
     setSettingsInitialCategory("accounts");
     setPage("settings");
@@ -5743,10 +6113,176 @@ export default function App() {
     return map;
   }, [history]);
 
-  const updatesCount = useMemo(
-    () => updates?.filter((u) => u.update_available).length ?? 0,
-    [updates]
+  const relevantBotUpdates = useMemo(
+    () =>
+      updates?.filter(
+        (u) => enabledGames.includes(u.id as GameId) && u.update_available
+      ) ?? [],
+    [updates, enabledGames]
   );
+
+  const updatesCount = useMemo(
+    () =>
+      countAvailableUpdates({
+        botUpdates: relevantBotUpdates,
+        halcyonUpdate,
+      }),
+    [relevantBotUpdates, halcyonUpdate]
+  );
+
+  const hasAvailableUpdate = updatesCount > 0;
+
+  const updateSignature = useMemo(() => {
+    const halcyonPart = halcyonUpdate?.update_available
+      ? halcyonUpdate.latest_version ?? "available"
+      : "";
+    const botsPart = relevantBotUpdates
+      .map((b) => `${b.id}:${b.latest_version ?? "available"}`)
+      .sort()
+      .join(",");
+    return `halcyon:${halcyonPart}|bots:${botsPart}`;
+  }, [halcyonUpdate, relevantBotUpdates]);
+
+  const [seenUpdateSig, setSeenUpdateSig] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_SEEN_UPDATE_SIG) ?? "";
+    } catch {
+      return "";
+    }
+  });
+
+  const latestUpdateSigRef = useRef({ hasAvailableUpdate, updateSignature });
+  latestUpdateSigRef.current = { hasAvailableUpdate, updateSignature };
+
+  const markUpdatesSeen = useCallback(() => {
+    const { hasAvailableUpdate: hasUpd, updateSignature: sig } =
+      latestUpdateSigRef.current;
+    if (!hasUpd) return;
+    setSeenUpdateSig((prev) => {
+      if (prev === sig) return prev;
+      try {
+        localStorage.setItem(STORAGE_SEEN_UPDATE_SIG, sig);
+      } catch {
+        // ignore storage errors
+      }
+      return sig;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (page === "updates" && hasAvailableUpdate) {
+      markUpdatesSeen();
+    }
+  }, [page, hasAvailableUpdate, updateSignature, markUpdatesSeen]);
+
+  const showUpdateDot =
+    hasAvailableUpdate && seenUpdateSig !== updateSignature;
+
+  const updatesTooltip = useMemo(
+    () =>
+      formatUpdatesTooltip({
+        botUpdates: relevantBotUpdates,
+        halcyonUpdate,
+      }),
+    [relevantBotUpdates, halcyonUpdate]
+  );
+
+  const handleOpenUpdates = useCallback(() => {
+    markUpdatesSeen();
+    setPage("updates");
+  }, [markUpdatesSeen, setPage]);
+
+  // Zero-reflow FLIP GPU curtain: <main> changes layout width ONCE (frame 0) and slides 100% on the GPU compositor
+  const mainCurtainRef = useRef<HTMLElement | null>(null);
+  const prevSidebarOpenRef = useRef(sidebarOpen);
+  const sidebarFlipCleanupRef = useRef<(() => void) | null>(null);
+
+  useLayoutEffect(() => {
+    const prevOpen = prevSidebarOpenRef.current;
+    prevSidebarOpenRef.current = sidebarOpen;
+    if (prevOpen === sidebarOpen) return;
+
+    const main = mainCurtainRef.current;
+    if (!main) return;
+
+    // Measure any in-flight transform first so rapid toggles stay smoothly interruptible
+    let currentTx = 0;
+    const computedTransform = window.getComputedStyle(main).transform;
+    if (computedTransform && computedTransform !== "none") {
+      try {
+        currentTx = new DOMMatrixReadOnly(computedTransform).m41;
+      } catch {
+        currentTx = 0;
+      }
+    }
+
+    sidebarFlipCleanupRef.current?.();
+    sidebarFlipCleanupRef.current = null;
+
+    if (!effectiveVisualPrefs.enableAnimations) {
+      main.style.transition = "";
+      main.style.transform = "";
+      main.style.overflowX = "";
+      main.style.willChange = "";
+      delete main.dataset.animating;
+      return;
+    }
+
+    // Expanding (56 -> 232): marginLeft moved +176px right, so invert by -176px -> 0
+    // Collapsing (232 -> 56): marginLeft moved -176px left, so invert by +176px -> 0
+    const deltaX = sidebarOpen ? -176 : 176;
+    const startX = currentTx + deltaX;
+
+    main.style.transition = "none";
+    main.style.transform = `translate3d(${startX}px, 0, 0)`;
+    main.style.overflowX = "hidden";
+    main.style.willChange = "transform";
+    main.dataset.animating = "true";
+
+    // Single style flush so the inverted start frame commits before animating to 0
+    void main.offsetWidth;
+
+    main.style.transition = "";
+    main.style.transform = "translate3d(0, 0, 0)";
+
+    let finished = false;
+    let fallbackTimer = 0;
+
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      window.clearTimeout(fallbackTimer);
+      main.removeEventListener("transitionend", onTransitionEnd);
+      main.style.transition = "";
+      main.style.transform = "";
+      main.style.overflowX = "";
+      main.style.willChange = "";
+      delete main.dataset.animating;
+      if (sidebarFlipCleanupRef.current === cleanup) {
+        sidebarFlipCleanupRef.current = null;
+      }
+    };
+
+    const onTransitionEnd = (e: TransitionEvent) => {
+      if (e.target === main && e.propertyName === "transform") {
+        cleanup();
+      }
+    };
+
+    main.addEventListener("transitionend", onTransitionEnd);
+    fallbackTimer = window.setTimeout(cleanup, 280);
+    sidebarFlipCleanupRef.current = cleanup;
+  }, [sidebarOpen, effectiveVisualPrefs.enableAnimations]);
+
+  useEffect(() => {
+    return () => {
+      sidebarFlipCleanupRef.current?.();
+    };
+  }, []);
+
+  const halcyonUpdateAvailable = halcyonUpdate?.update_available
+    ? halcyonUpdate.latest_version
+    : null;
 
   const runningGamesKey = useMemo(
     () =>
@@ -5900,7 +6436,7 @@ export default function App() {
             onClickBrand={handleClickBrand}
             onClickActivePill={handleClickActivePill}
           />
-          <div className="relative flex flex-1 min-h-0 bg-[var(--bg-sidebar)]">
+          <div className="relative flex flex-1 min-h-0 overflow-hidden bg-[var(--bg-canvas)]">
           <AppSidebar
             page={page}
             sidebarOpen={sidebarOpen}
@@ -5913,7 +6449,10 @@ export default function App() {
             runtimeSyncedAtMs={runtimeSyncedAtMs}
             todayStatusByGame={todayStatusByGame}
             latestRunByGame={latestRunByGame}
-            updatesCount={updatesCount}
+            hasAvailableUpdate={hasAvailableUpdate}
+            showUpdateDot={showUpdateDot}
+            checkingUpdates={checkingUpdates}
+            updatesTooltip={updatesTooltip}
             updates={updates}
             scan={scan}
             hoyolabNotes={hoyolabNotes}
@@ -5924,6 +6463,7 @@ export default function App() {
             fgoProfile={fgoProfile}
             arknightsNotes={arknightsNotes}
             onSelectPage={setPage}
+            onOpenUpdates={handleOpenUpdates}
             onOpenSettingsAppearance={handleOpenSettingsAppearance}
             onOpenCommandPalette={handleOpenCommandPalette}
             onOpenFolder={handleOpenFolder}
@@ -5931,8 +6471,12 @@ export default function App() {
             onToggleGroup={toggleGroup}
           />
 
-          {/* Main Content — elevated curtain sheet that slides smoothly over the stationary sidebar */}
-          <main className="sidebar-curtain-page relative z-10 flex flex-1 min-w-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+          {/* Main Content — elevated GPU curtain sheet that slides smoothly over the stationary sidebar */}
+          <main
+            ref={mainCurtainRef}
+            style={{ marginLeft: sidebarOpen ? 232 : 56 }}
+            className="sidebar-curtain-page relative z-10 flex flex-1 min-w-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+          >
             {(() => {
               const pageTransitionKey =
                 page in GAMES ? "game" : page;
@@ -6023,11 +6567,7 @@ export default function App() {
                 quickNotes={quickNotes}
                 onChangeQuickNotes={handleChangeQuickNotes}
                 autoClaimDailyCheckins={prefs.autoClaimDailyCheckins}
-                halcyonUpdateAvailable={
-                  halcyonUpdate?.update_available
-                    ? halcyonUpdate.latest_version
-                    : null
-                }
+                halcyonUpdateAvailable={halcyonUpdateAvailable}
                 onOpenRoutines={handleOpenRoutines}
                 onOpenHistory={handleOpenHistory}
                 onOpenSettings={handleOpenSettingsAccounts}
@@ -6055,6 +6595,8 @@ export default function App() {
                   onStopRun={handleStop}
                   schedule={schedule}
                   onScheduleUpdated={setSchedule}
+                  serverRegion={serverRegionStorageAlias(serverRegion)}
+                  onServerRegionChange={handleScheduleServerRegionChange}
                 />
               </Suspense>
             )}
@@ -6182,6 +6724,7 @@ export default function App() {
               <Suspense fallback={<ViewLoadingFallback variant="updates" />}>
                 <UpdatesView
                   updates={updates}
+                  enabledGames={enabledGames}
                   halcyonUpdate={halcyonUpdate}
                   checking={checkingUpdates}
                   autoTranslate={prefs.autoTranslateNotes}
@@ -6206,6 +6749,7 @@ export default function App() {
                 onChangeShortcut={handleChangeShortcut}
                 onResetShortcuts={handleResetShortcuts}
                 onOpenUpdates={handleOpenUpdates}
+                halcyonUpdateAvailable={halcyonUpdateAvailable}
                 enabledGames={enabledGames}
                 onToggleGame={handleToggleGame}
                 scan={scan}
@@ -6285,6 +6829,7 @@ export default function App() {
         enabledGames={enabledGames}
         routines={routines}
         activeRunGame={activeRunGame}
+        updatesCount={updatesCount}
         onNavigate={setPage}
         onRun={handleRun}
         onRunRoutine={handleRunRoutine}

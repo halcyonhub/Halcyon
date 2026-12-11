@@ -1135,6 +1135,21 @@ function DiscordEmbedPreview({
                       <div className="text-[10.5px] text-[#80848e]">
                         Finished in 11m 42s
                       </div>
+                      <div className="collapsible-grid" data-open={cfg.include_screenshot}>
+                        <div>
+                          <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-white/[0.06] bg-gradient-to-r from-[#1a1b20] via-[#1f2027] to-[#1a1b20] px-2.5 py-2 text-[10.5px] text-[#949ba4]">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[#82BE90]" />
+                              <span className="truncate font-mono-tech text-[10px] text-[#b5bac1]">
+                                step_03_ZenlessZoneZero.jpg
+                              </span>
+                            </span>
+                            <span className="shrink-0 tabular-nums-ui text-[10px] text-[#80848e]">
+                              1280×720
+                            </span>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   ) : (
                     <>
@@ -1204,6 +1219,21 @@ function DiscordEmbedPreview({
                       <div className="text-[10.5px] text-[#80848e]">
                         All 3 steps finished in 11m 42s
                       </div>
+                      <div className="collapsible-grid" data-open={cfg.include_screenshot}>
+                        <div>
+                          <div className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-white/[0.06] bg-gradient-to-r from-[#1a1b20] via-[#1f2027] to-[#1a1b20] px-2.5 py-2 text-[10.5px] text-[#949ba4]">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[#82BE90]" />
+                              <span className="truncate font-mono-tech text-[10px] text-[#b5bac1]">
+                                step_03_ZenlessZoneZero.jpg
+                              </span>
+                            </span>
+                            <span className="shrink-0 tabular-nums-ui text-[10px] text-[#80848e]">
+                              1280×720
+                            </span>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   ) : (
                     <div className="space-y-2 text-[11.5px] text-[#b5bac1]">
@@ -1228,6 +1258,11 @@ function DiscordEmbedPreview({
                           </div>
                         ))}
                       </div>
+                      {cfg.include_screenshot && (
+                        <div className="text-[10.5px] text-[#80848e]">
+                          3 completion captures attached below
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
@@ -1491,6 +1526,59 @@ function DiscordEmbedPreview({
               </div>
             </div>
           </div>
+
+          {kind === "routine" && !cfg.compact_mode && (
+            <div className="collapsible-grid max-w-[468px]" data-open={cfg.include_screenshot}>
+              <div>
+                <div className="mt-1.5 space-y-1.5">
+                  {[
+                    {
+                      n: "01",
+                      g: "Genshin Impact",
+                      d: "4m 10s",
+                      file: "step_01_GenshinImpact.jpg",
+                      color: "#D6B46A",
+                    },
+                    {
+                      n: "02",
+                      g: "Honkai: Star Rail",
+                      d: "3m 24s",
+                      file: "step_02_StarRail.jpg",
+                      color: "#A696D6",
+                    },
+                    {
+                      n: "03",
+                      g: "Zenless Zone Zero",
+                      d: "4m 08s",
+                      file: "step_03_ZenlessZoneZero.jpg",
+                      color: "#E08E52",
+                    },
+                  ].map((cap) => (
+                    <div
+                      key={cap.n}
+                      className="overflow-hidden rounded-[6px] border border-white/[0.04] bg-[#232429] px-3 py-2"
+                      style={{ borderLeft: `3.5px solid ${cap.color}` }}
+                    >
+                      <div className="text-[10.5px] font-medium text-[#b5bac1]">
+                        {cap.n} · {cap.g} · {cap.d}
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 rounded-md border border-white/[0.06] bg-gradient-to-r from-[#1a1b20] via-[#1f2027] to-[#1a1b20] px-2.5 py-1.5 text-[10.5px] text-[#949ba4]">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <ImageIcon className="h-3 w-3 shrink-0" style={{ color: cap.color }} />
+                          <span className="truncate font-mono-tech text-[10px] text-[#b5bac1]">
+                            {cap.file}
+                          </span>
+                        </span>
+                        <span className="shrink-0 tabular-nums-ui text-[9.5px] text-[#80848e]">
+                          1280×720
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -1970,7 +2058,7 @@ export function DiscordWebhookCard() {
                       Attach screenshots
                     </div>
                     <div className="text-[11.5px] text-[var(--text-muted)]">
-                      Include the latest completion capture PNG in run embeds.
+                      Include completion captures in daily run and visual routine embeds.
                     </div>
                   </div>
                   <InlineSwitch
@@ -2511,7 +2599,7 @@ export function DiscordRpcPreview({
                   src={discordAvatarImg}
                   alt="Halcyon Automation Hub"
                   title="Halcyon Automation Hub"
-                  className="absolute -bottom-1 -right-1 h-6 w-6 rounded-full object-cover ring-[3px] ring-[#232428] bg-[#131215]"
+                  className="absolute -bottom-1 -right-1 h-6 w-6 rounded-full object-cover ring-[3px] ring-[#232428] bg-[var(--bg-canvas)]"
                 />
               )}
             </div>
@@ -2973,7 +3061,7 @@ export function RemoteAccessCard() {
     qrModal && typeof document !== "undefined"
       ? createPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-[#131215]/75 backdrop-blur-sm p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-canvas)]/75 backdrop-blur-sm p-4"
             onClick={closeQrModal}
           >
             <div
@@ -3011,7 +3099,7 @@ export function RemoteAccessCard() {
               </div>
 
               <div className="mt-4 flex flex-col items-center">
-                <div className="rounded-xl border border-white/[0.12] bg-[#ece7df] p-2.5 shadow-inner">
+                <div className="rounded-xl border border-white/[0.12] bg-[var(--text-primary)] p-2.5 shadow-inner">
                   <svg
                     viewBox={`0 0 ${qrModal.viewBoxSize} ${qrModal.viewBoxSize}`}
                     role="img"
@@ -3024,9 +3112,9 @@ export function RemoteAccessCard() {
                       y="0"
                       width={qrModal.viewBoxSize}
                       height={qrModal.viewBoxSize}
-                      fill="#ece7df"
+                      fill="var(--text-primary)"
                     />
-                    <path d={qrModal.pathData} fill="#131215" />
+                    <path d={qrModal.pathData} fill="var(--bg-canvas)" />
                   </svg>
                 </div>
 

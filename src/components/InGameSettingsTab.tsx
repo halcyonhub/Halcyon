@@ -347,7 +347,7 @@ function CozyCheck({
       <span
         style={
           checked
-            ? { backgroundColor: accent, borderColor: accent, color: "#131215" }
+            ? { backgroundColor: accent, borderColor: accent, color: "var(--btn-primary-text)" }
             : undefined
         }
         className={cn(
@@ -418,7 +418,7 @@ function CozySlider({
         <span
           aria-hidden="true"
           style={{ left: `calc(${pct}% - 7px)` }}
-          className="pointer-events-none absolute h-3.5 w-3.5 rounded-full bg-[var(--text-primary)] shadow-[0_1px_4px_rgba(0,0,0,0.65)] ring-2 ring-[var(--bg-surface)]"
+          className="pointer-events-none absolute h-3.5 w-3.5 rounded-full bg-[var(--text-primary)] shadow-[0_1px_4px_rgba(2,4,10,0.72)] ring-2 ring-[var(--bg-surface)]"
         />
       </div>
     </div>
@@ -578,6 +578,10 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const loadReqIdRef = useRef(0);
+  const [resInputs, setResInputs] = useState<{ width: string; height: string }>({
+    width: "",
+    height: "",
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -585,6 +589,35 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!draft) return;
+    setResInputs({
+      width: String(draft.width),
+      height: String(draft.height),
+    });
+  }, [draft?.width, draft?.height, draft?.use_custom_resolution]);
+
+  const clampResolutionDim = (
+    raw: string,
+    min: number,
+    max: number,
+    fallback: number
+  ): number => {
+    const trimmed = raw.trim();
+    if (!trimmed) return Math.min(max, Math.max(min, fallback));
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return Math.min(max, Math.max(min, fallback));
+    return Math.min(max, Math.max(min, Math.round(parsed)));
+  };
+
+  const resolvePendingResolution = (current: FullGameSettings): FullGameSettings => {
+    if (!current.use_custom_resolution) return current;
+    const width = clampResolutionDim(resInputs.width, 640, 7680, current.width || 1920);
+    const height = clampResolutionDim(resInputs.height, 480, 4320, current.height || 1080);
+    if (width === current.width && height === current.height) return current;
+    return { ...current, width, height };
+  };
 
   const load = async (targetGameId: GameId = gameId) => {
     const reqId = ++loadReqIdRef.current;
@@ -624,16 +657,33 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
     };
   }, [gameId]);
 
-  const dirty = useMemo(
-    () =>
-      Boolean(
-        initial && draft && JSON.stringify(initial) !== JSON.stringify(draft)
-      ),
-    [initial, draft]
-  );
+  const dirty = useMemo(() => {
+    if (!initial || !draft) return false;
+    const resolved = resolvePendingResolution(draft);
+    return JSON.stringify(initial) !== JSON.stringify(resolved);
+  }, [initial, draft, resInputs]);
 
   const patch = (p: Partial<FullGameSettings>) => {
     setDraft((prev) => (prev ? { ...prev, ...p } : prev));
+  };
+
+  const commitResDim = (dim: {
+    key: "width" | "height";
+    min: number;
+    max: number;
+    fallback: number;
+  }) => {
+    if (!draft) return;
+    const clamped = clampResolutionDim(
+      resInputs[dim.key],
+      dim.min,
+      dim.max,
+      draft[dim.key] || dim.fallback
+    );
+    setResInputs((prev) => ({ ...prev, [dim.key]: String(clamped) }));
+    if (draft[dim.key] !== clamped) {
+      patch({ [dim.key]: clamped });
+    }
   };
 
   function patchNested<
@@ -652,10 +702,16 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
 
   const handleApply = async () => {
     if (!draft) return;
+    const toSave = resolvePendingResolution(draft);
+    setDraft(toSave);
+    setResInputs({
+      width: String(toSave.width),
+      height: String(toSave.height),
+    });
     setSaving(true);
     try {
-      await saveFullGameSettings(draft);
-      setInitial(draft);
+      await saveFullGameSettings(toSave);
+      setInitial(toSave);
       halcyonToast.success(`${meta.shortName} settings applied`, {
         category: "Config",
         description:
@@ -678,7 +734,8 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
 
   const handleExport = () => {
     if (!draft) return;
-    const blob = new Blob([JSON.stringify(draft, null, 2)], {
+    const toExport = resolvePendingResolution(draft);
+    const blob = new Blob([JSON.stringify(toExport, null, 2)], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
@@ -744,7 +801,7 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
             {isFgo ? (
               <Monitor className="h-3.5 w-3.5" style={{ color: meta.accent }} />
             ) : (
-              <AlertCircle className="h-3.5 w-3.5 text-[#d6b46a]" />
+              <AlertCircle className="h-3.5 w-3.5 text-[var(--tone-warning)]" />
             )}
           </span>
           <div>
@@ -811,7 +868,7 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
       <GameFilesIntegrityCard gameId={gameId} />
 
       {/* Top sticky action bar */}
-      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[var(--bg-surface)]/95 px-4 py-2.5 shadow-[inset_0_1px_0_rgba(255,248,235,0.05),0_12px_28px_-16px_rgba(0,0,0,0.68)] backdrop-blur-md">
+      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/95 px-4 py-2.5 shadow-[inset_0_1px_0_var(--surface-highlight),0_12px_28px_-16px_rgba(2,4,10,0.76)] backdrop-blur-md">
         <div className="flex items-center gap-2 min-w-0">
           <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/[0.06] bg-[var(--bg-glyph-well)]">
             <Sliders className="h-3 w-3" style={{ color: meta.accent }} />
@@ -878,7 +935,15 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
                 exit={{ opacity: 0, scale: 0.94 }}
                 whileTap={{ scale: 0.97 }}
                 transition={snappySpring}
-                onClick={() => initial && setDraft(initial)}
+                onClick={() => {
+                  if (initial) {
+                    setDraft(initial);
+                    setResInputs({
+                      width: String(initial.width),
+                      height: String(initial.height),
+                    });
+                  }
+                }}
                 className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[12px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <RotateCcw className="h-3 w-3" />
@@ -894,7 +959,7 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
             onClick={handleApply}
             style={
               dirty
-                ? { backgroundColor: meta.accent, color: "#131215" }
+                ? { backgroundColor: meta.accent, color: "var(--btn-primary-text)" }
                 : undefined
             }
             className={cn(
@@ -908,7 +973,7 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
               <PixelLoader
                 variant="configuring"
                 size={13}
-                color={dirty ? "#131215" : "currentColor"}
+                color={dirty ? "var(--btn-primary-text)" : "currentColor"}
               />
             ) : (
               <Check className="h-3.5 w-3.5" />
@@ -1022,18 +1087,24 @@ export function InGameSettingsTab({ gameId }: { gameId: GameId }) {
                           {dim.tag}
                         </span>
                         <input
-                          type="number"
-                          min={dim.min}
-                          max={dim.max}
-                          value={draft[dim.key]}
-                          onChange={(e) =>
-                            patch({
-                              [dim.key]: Math.max(
-                                dim.min,
-                                Number(e.target.value) || dim.fallback
-                              ),
-                            })
-                          }
+                          type="text"
+                          inputMode="numeric"
+                          aria-label={dim.key === "width" ? "Custom width" : "Custom height"}
+                          value={resInputs[dim.key]}
+                          onChange={(e) => {
+                            const digitsOnly = e.target.value.replace(/[^\d]/g, "");
+                            setResInputs((prev) => ({
+                              ...prev,
+                              [dim.key]: digitsOnly,
+                            }));
+                          }}
+                          onBlur={() => commitResDim(dim)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              commitResDim(dim);
+                              e.currentTarget.blur();
+                            }
+                          }}
                           className="tabular-nums-ui w-full bg-transparent text-[12px] text-[var(--text-primary)] outline-none"
                         />
                       </div>

@@ -465,14 +465,25 @@ export const DotMatrixBar = memo(function DotMatrixBar({
     if (!needsCanvasRuntime) return;
     const node = containerRef.current;
     if (!node) return;
+    let rafId: number | null = null;
     const update = () => {
+      rafId = null;
       const w = Math.floor(node.clientWidth);
-      if (w > 0) setWidthPx((prev) => (prev === w ? prev : w));
+      if (w > 0) {
+        setWidthPx((prev) => (prev === 0 || Math.abs(prev - w) >= 2 ? w : prev));
+      }
     };
     update();
 
+    const scheduleUpdate = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(update);
+    };
+
     const ro =
-      typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(scheduleUpdate)
+        : null;
     ro?.observe(node);
 
     const needsVisibilityTracking =
@@ -495,6 +506,7 @@ export const DotMatrixBar = memo(function DotMatrixBar({
     return () => {
       ro?.disconnect();
       io?.disconnect();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
   }, [
     needsCanvasRuntime,
@@ -1688,21 +1700,30 @@ export const DotMatrixScannerBar = memo(function DotMatrixScannerBar({
       ctx.restore();
     };
 
+    let resizeRafId: number | null = null;
     const ro = new ResizeObserver(() => {
-      drawFrame(performance.now());
+      if (resizeRafId !== null) return;
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = null;
+        drawFrame(performance.now());
+      });
     });
     ro.observe(host);
 
     drawFrame(performance.now());
 
     if (!enableAnimations || !isVisible) {
-      return () => ro.disconnect();
+      return () => {
+        ro.disconnect();
+        if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
+      };
     }
 
     const unsub = subscribeTicker(drawFrame, 42, performance.now()); // ~24fps silky LED shimmer, 0% CPU when hidden/offscreen
     return () => {
       unsub();
       ro.disconnect();
+      if (resizeRafId !== null) window.cancelAnimationFrame(resizeRafId);
     };
   }, [segments, fillPercent, enableAnimations, showDitherTextures, isVisible, heightPx, scanNonce]);
 

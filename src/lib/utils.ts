@@ -398,6 +398,20 @@ export interface LiveGameStaminaSources {
     } | null;
   } | null;
   wuwaProfile?: (WuwaWaveplateSource & { connected: boolean }) | null;
+  fgoProfile?: {
+    connected: boolean;
+    profile?: {
+      ap?: {
+        current_ap: number;
+        max_ap: number;
+        ap_regen_interval_secs?: number;
+        secs_until_full: number;
+        updated_at: number;
+        is_capped: boolean;
+        is_overflow?: boolean;
+      } | null;
+    } | null;
+  } | null;
 }
 
 export interface LiveGameStaminaSnapshot extends LiveEnergyState {
@@ -509,5 +523,81 @@ export function collectLiveGameStamina(
     });
   }
 
+  if (
+    sources.fgoProfile?.connected &&
+    sources.fgoProfile.profile?.ap &&
+    sources.fgoProfile.profile.ap.max_ap > 0 &&
+    (!enabledSet || enabledSet.has("FateGrandOrder"))
+  ) {
+    const ap = sources.fgoProfile.profile.ap;
+    const max = ap.max_ap;
+    const interval =
+      ap.ap_regen_interval_secs && ap.ap_regen_interval_secs > 0
+        ? ap.ap_regen_interval_secs
+        : 300;
+    const isFull =
+      ap.is_capped ||
+      Boolean(ap.is_overflow) ||
+      ap.current_ap >= max ||
+      ap.secs_until_full <= 0;
+    const recoverySec = isFull ? 0 : Math.max(0, ap.secs_until_full - elapsedSec);
+    const cur = isFull
+      ? ap.current_ap
+      : recoverySec <= 0
+      ? max
+      : Math.max(
+          ap.current_ap,
+          Math.min(max, max - Math.ceil(recoverySec / interval))
+        );
+    list.push({
+      id: "FateGrandOrder",
+      order: 6,
+      resourceName: "AP",
+      cur,
+      max,
+      recoverySec,
+    });
+  }
+
   return list;
+}
+
+export interface UpdateBadgeSources {
+  botUpdates?: ReadonlyArray<{ update_available: boolean }> | null;
+  halcyonUpdate?: {
+    update_available: boolean;
+    latest_version?: string | null;
+  } | null;
+}
+
+export function countAvailableUpdates({
+  botUpdates,
+  halcyonUpdate,
+}: UpdateBadgeSources): number {
+  const botCount = botUpdates?.filter((u) => u.update_available).length ?? 0;
+  const appCount = halcyonUpdate?.update_available ? 1 : 0;
+  return botCount + appCount;
+}
+
+export function formatUpdatesTooltip({
+  botUpdates,
+  halcyonUpdate,
+}: UpdateBadgeSources): string {
+  const botCount = botUpdates?.filter((u) => u.update_available).length ?? 0;
+  const appAvailable = Boolean(halcyonUpdate?.update_available);
+  if (!appAvailable && botCount === 0) return "Updates";
+
+  const parts: string[] = [];
+  if (appAvailable) {
+    const ver = halcyonUpdate?.latest_version?.trim();
+    parts.push(
+      ver
+        ? `Halcyon ${ver.startsWith("v") || ver.startsWith("V") ? ver : `v${ver}`}`
+        : "Halcyon"
+    );
+  }
+  if (botCount > 0) {
+    parts.push(`${botCount} bot${botCount === 1 ? "" : "s"}`);
+  }
+  return `Updates (${parts.join(", ")} available)`;
 }

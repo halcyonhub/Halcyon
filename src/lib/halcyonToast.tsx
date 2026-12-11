@@ -76,34 +76,34 @@ interface ToneMeta {
 
 export const HALCYON_TOAST_TONES: Record<HalcyonToastKind, ToneMeta> = {
   success: {
-    accent: "#82be90",
-    glow: "rgba(130, 190, 144, 0.085)",
-    badgeBg: "rgba(130, 190, 144, 0.12)",
-    badgeBorder: "rgba(130, 190, 144, 0.24)",
+    accent: "#7fd19c",
+    glow: "rgba(127, 209, 156, 0.085)",
+    badgeBg: "rgba(127, 209, 156, 0.12)",
+    badgeBorder: "rgba(127, 209, 156, 0.24)",
     defaultDuration: 4200,
     defaultCategory: "Done",
   },
   info: {
-    accent: "#7e97b8",
-    glow: "rgba(126, 151, 184, 0.09)",
-    badgeBg: "rgba(126, 151, 184, 0.12)",
-    badgeBorder: "rgba(126, 151, 184, 0.24)",
+    accent: "#8fd3ff",
+    glow: "rgba(143, 211, 255, 0.09)",
+    badgeBg: "rgba(143, 211, 255, 0.12)",
+    badgeBorder: "rgba(143, 211, 255, 0.24)",
     defaultDuration: 4400,
     defaultCategory: "Notice",
   },
   warning: {
-    accent: "#d6b46a",
-    glow: "rgba(214, 180, 106, 0.095)",
-    badgeBg: "rgba(214, 180, 106, 0.12)",
-    badgeBorder: "rgba(214, 180, 106, 0.26)",
+    accent: "#e5bf6a",
+    glow: "rgba(229, 191, 106, 0.095)",
+    badgeBg: "rgba(229, 191, 106, 0.12)",
+    badgeBorder: "rgba(229, 191, 106, 0.26)",
     defaultDuration: 5400,
     defaultCategory: "Heads up",
   },
   error: {
-    accent: "#eba5ad",
-    glow: "rgba(235, 165, 173, 0.1)",
-    badgeBg: "rgba(235, 165, 173, 0.12)",
-    badgeBorder: "rgba(235, 165, 173, 0.26)",
+    accent: "#f29fa8",
+    glow: "rgba(242, 159, 168, 0.1)",
+    badgeBg: "rgba(242, 159, 168, 0.12)",
+    badgeBorder: "rgba(242, 159, 168, 0.26)",
     defaultDuration: 6200,
     defaultCategory: "Error",
   },
@@ -515,8 +515,8 @@ function HalcyonToastCard({
       role={kind === "error" || kind === "warning" ? "alert" : "status"}
       aria-live={kind === "error" ? "assertive" : "polite"}
       className={cn(
-        "relative w-full overflow-hidden rounded-[13px] border border-white/[0.08] bg-[#19181d]/[0.96] text-[var(--text-primary)] select-none",
-        "shadow-[inset_0_1px_0_rgba(255,248,235,0.08),0_16px_38px_-14px_rgba(0,0,0,0.78),0_2px_8px_rgba(0,0,0,0.36)]",
+        "relative w-full overflow-hidden rounded-[13px] border border-[var(--border-hairline)] bg-[var(--bg-surface)]/[0.96] text-[var(--text-primary)] select-none",
+        "shadow-[inset_0_1px_0_var(--surface-highlight),0_16px_38px_-14px_rgba(2,4,10,0.84),0_2px_8px_rgba(2,4,10,0.44)]",
         showDitherTextures && "surface-dot-grid"
       )}
     >

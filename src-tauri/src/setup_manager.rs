@@ -404,8 +404,8 @@ fn detect_fgo_emulator_exe_uncached() -> Option<String> {
     }
 
     // Fallback: inspect MaaFgo's mxu-MaaFgo.json ADB path if installed in a custom directory
-    let mxu_path = bots_dir()
-        .join("MaaFgo")
+    let mxu_path = crate::bot_config::resolve_maafgo_root_opt()
+        .unwrap_or_else(|| bots_dir().join("MaaFgo"))
         .join("config")
         .join("mxu-MaaFgo.json");
     if let Ok(raw) = fs::read_to_string(&mxu_path) {
@@ -466,7 +466,7 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 12;
+pub const STARTER_RUNNER_VERSION: u32 = 14;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
@@ -475,7 +475,7 @@ pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 12
+# HALCYON-RUNNER-VERSION: 14
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -536,6 +536,9 @@ public static class HalcyonBotWindowHider
 {
     private const uint TH32CS_SNAPPROCESS = 0x00000002;
     private const int SW_HIDE = 0;
+    private const int GWL_EXSTYLE = -20;
+    private const uint WS_EX_TRANSPARENT = 0x00000020;
+    private const uint WS_EX_LAYERED = 0x00080000;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct PROCESSENTRY32W
@@ -570,9 +573,31 @@ public static class HalcyonBotWindowHider
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(uint dwProcessId);
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
     private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
+    private static bool IsClickThroughOverlay(IntPtr hWnd)
+    {
+        uint exStyle = (uint)GetWindowLong(hWnd, GWL_EXSTYLE);
+        const uint overlayFlags = WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        return (exStyle & overlayFlags) == overlayFlags;
+    }
+
     public static void HideBotWindows(int rootPid, string[] extraBotExes, string[] excludedExes)
+    {
+        HideBotWindows(rootPid, extraBotExes, excludedExes, null);
+    }
+
+    public static void HideBotWindows(int rootPid, string[] extraBotExes, string[] excludedExes, string[] gameExes)
     {
         IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return;
@@ -580,9 +605,12 @@ public static class HalcyonBotWindowHider
         if (extraBotExes != null) foreach (string s in extraBotExes) if (!string.IsNullOrWhiteSpace(s)) extraSet.Add(s.Trim());
         HashSet<string> excludedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (excludedExes != null) foreach (string s in excludedExes) if (!string.IsNullOrWhiteSpace(s)) excludedSet.Add(s.Trim());
+        HashSet<string> gameSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (gameExes != null) foreach (string s in gameExes) if (!string.IsNullOrWhiteSpace(s)) gameSet.Add(s.Trim());
         Dictionary<uint, List<uint>> children = new Dictionary<uint, List<uint>>();
         Dictionary<uint, string> exeByPid = new Dictionary<uint, string>();
         HashSet<uint> targetPids = new HashSet<uint>();
+        HashSet<uint> gamePids = new HashSet<uint>();
         try {
             PROCESSENTRY32W entry = new PROCESSENTRY32W();
             entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
@@ -596,6 +624,7 @@ public static class HalcyonBotWindowHider
                     list.Add(pid);
                     exeByPid[pid] = exe;
                     if (extraSet.Contains(exe) && !excludedSet.Contains(exe)) targetPids.Add(pid);
+                    if (gameSet.Contains(exe)) gamePids.Add(pid);
                     entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
                 } while (Process32NextW(snap, ref entry));
             }
@@ -621,13 +650,29 @@ public static class HalcyonBotWindowHider
             }
         }
         if (targetPids.Count == 0) return;
+        IntPtr fg = GetForegroundWindow();
+        bool hidForeground = false;
+        IntPtr firstGameHwnd = IntPtr.Zero;
+        uint firstGamePid = 0;
         EnumWindows(delegate (IntPtr hWnd, IntPtr lParam) {
             if (!IsWindowVisible(hWnd)) return true;
             uint winPid = 0;
             GetWindowThreadProcessId(hWnd, out winPid);
-            if (winPid != 0 && targetPids.Contains(winPid)) ShowWindowAsync(hWnd, SW_HIDE);
+            if (winPid == 0) return true;
+            if (targetPids.Contains(winPid)) {
+                if (IsClickThroughOverlay(hWnd)) return true;
+                if (hWnd == fg) hidForeground = true;
+                ShowWindowAsync(hWnd, SW_HIDE);
+            } else if (firstGameHwnd == IntPtr.Zero && gamePids.Contains(winPid) && !IsIconic(hWnd) && !IsClickThroughOverlay(hWnd)) {
+                firstGameHwnd = hWnd;
+                firstGamePid = winPid;
+            }
             return true;
         }, IntPtr.Zero);
+        if (hidForeground && firstGameHwnd != IntPtr.Zero) {
+            AllowSetForegroundWindow(firstGamePid);
+            SetForegroundWindow(firstGameHwnd);
+        }
     }
 }
 "@
@@ -670,6 +715,17 @@ $BotExeNamesByGame = @{
     WutheringWaves  = @("ok-ww.exe")
 }
 
+$GameExeNamesByGame = @{
+    GenshinImpact   = @("GenshinImpact.exe", "YuanShen.exe")
+    StarRail        = @("StarRail.exe")
+    ZenlessZoneZero = @("ZenlessZoneZero.exe")
+    Arknights       = @("Arknights.exe")
+    Endfield        = @("Endfield.exe")
+    Nikke           = @("nikke.exe")
+    FateGrandOrder  = @("MuMuPlayer.exe", "MuMuNxMain.exe", "dnplayer.exe", "HD-Player.exe", "MEmu.exe")
+    WutheringWaves  = @("Client-Win64-Shipping.exe", "Wuthering Waves.exe")
+}
+
 # Load custom paths from Halcyon's paths.json when available
 $HalcyonPaths = $null
 try {
@@ -692,7 +748,7 @@ $Games = [ordered]@{
         BotArgs        = @("startOneDragon")
         TimeoutMinutes = 60
         PostWaitSec    = 5
-        CleanupProcs   = @("GenshinImpact", "BetterGI")
+        CleanupProcs   = @("GenshinImpact", "YuanShen", "BetterGI")
     }
     StarRail = @{
         Enabled        = $true
@@ -701,7 +757,7 @@ $Games = [ordered]@{
         BotArgs        = @()
         TimeoutMinutes = 25
         PostWaitSec    = 5
-        CleanupProcs   = @("StarRail", "March7th Assistant", "m7a")
+        CleanupProcs   = @("StarRail", "March7th Assistant", "March7th Launcher", "m7a")
     }
     ZenlessZoneZero = @{
         Enabled        = $true
@@ -713,7 +769,7 @@ $Games = [ordered]@{
         CleanupProcs   = @("ZenlessZoneZero", "OneDragon-RuntimeLauncher", "OneDragon-Launcher")
     }
     Arknights = @{
-        Enabled        = $false
+        Enabled        = $true
         DisplayName    = "Arknights"
         BotExe         = Get-BotPath "Arknights" "MAA\MAA.exe"
         BotArgs        = @()
@@ -722,7 +778,7 @@ $Games = [ordered]@{
         CleanupProcs   = @("Arknights", "MAA", "HD-Player", "MuMuPlayer", "MuMuNxMain", "MuMuNxDevice", "dnplayer")
     }
     Endfield = @{
-        Enabled        = $false
+        Enabled        = $true
         DisplayName    = "Arknights: Endfield"
         BotExe         = Get-BotPath "Endfield" "MaaEnd\MaaEnd.exe"
         BotArgs        = @()
@@ -731,7 +787,7 @@ $Games = [ordered]@{
         CleanupProcs   = @("Endfield", "MaaEnd")
     }
     Nikke = @{
-        Enabled        = $false
+        Enabled        = $true
         DisplayName    = "Goddess of Victory: NIKKE"
         BotExe         = Get-BotPath "Nikke" "NKAS\nkas.exe"
         BotArgs        = @()
@@ -740,7 +796,7 @@ $Games = [ordered]@{
         CleanupProcs   = @("nikke", "nikke_launcher", "nkas")
     }
     FateGrandOrder = @{
-        Enabled        = $false
+        Enabled        = $true
         DisplayName    = "Fate/Grand Order"
         BotExe         = Get-BotPath "FateGrandOrder" "MaaFgo\MaaFgo.exe"
         BotArgs        = @("--autostart", "--instance", "Halcyon", "--quit-after-run")
@@ -751,9 +807,9 @@ $Games = [ordered]@{
 }
 
 $GlobalCleanupProcs = @(
-    "GenshinImpact", "StarRail", "ZenlessZoneZero", "Arknights", "Endfield",
+    "GenshinImpact", "YuanShen", "StarRail", "ZenlessZoneZero", "Arknights", "Endfield",
     "MaaEnd", "MaaFgo", "mxu", "nikke", "nikke_launcher", "nkas",
-    "MAA", "BetterGI", "March7th Assistant", "m7a", "OneDragon-RuntimeLauncher", "OneDragon-Launcher",
+    "MAA", "BetterGI", "March7th Assistant", "March7th Launcher", "m7a", "OneDragon-RuntimeLauncher", "OneDragon-Launcher",
     "HD-Player", "MuMuPlayer", "MuMuNxMain", "MuMuNxDevice", "dnplayer"
 )
 $ProtectedProcs = @("Halcyon", "pwsh", "powershell", "WindowsTerminal", "conhost")
@@ -799,16 +855,46 @@ Ensure-Directory $LogDir
 $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
 
 if ($CleanupOnly) {
-    $stopped = Stop-TargetProcesses $GlobalCleanupProcs
-    $result = [ordered]@{ mode = "cleanup"; timestamp = (Get-Date).ToString("o"); stopped = $stopped; count = $stopped.Count; exit_code = 0 }
+    $stopped = @(Stop-TargetProcesses $GlobalCleanupProcs)
+    $result = [ordered]@{ mode = "cleanup"; timestamp = (Get-Date).ToString("o"); stopped = @($stopped); count = $stopped.Count; exit_code = 0 }
     Write-Output ($result | ConvertTo-Json -Depth 4)
     exit 0
 }
 
+$HalcyonEnabledGames = @()
+try {
+    $uf = Join-Path $env:APPDATA "Halcyon\ui_state.json"
+    if (Test-Path -LiteralPath $uf) {
+        $uiState = Get-Content -LiteralPath $uf -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($uiState -and $uiState.enabledGames) {
+            $HalcyonEnabledGames = @($uiState.enabledGames | ForEach-Object { [string]$_ } | Where-Object { $_ -and $_.Trim().Length -gt 0 })
+        }
+    }
+} catch {}
+
 $targets = @()
 if ($Game -ieq "All") {
     foreach ($k in $Games.Keys) {
-        if ($Games[$k].Enabled -and (Test-Path -LiteralPath $Games[$k].BotExe)) { $targets += $k }
+        if (-not $Games[$k].Enabled) { continue }
+        if ($HalcyonEnabledGames.Count -gt 0 -and -not ($HalcyonEnabledGames -contains $k)) { continue }
+        if ($Games[$k].BotExe -and (Test-Path -LiteralPath $Games[$k].BotExe)) { $targets += $k }
+    }
+    if ($targets.Count -eq 0) {
+        $errDetail = if ($HalcyonEnabledGames.Count -gt 0) {
+            "No installed bot executables found for enabled games ($($HalcyonEnabledGames -join ', ')). Configure or install at least one bot in Halcyon."
+        } else {
+            "No installed bot executables found for any supported game. Install or configure at least one bot in Halcyon."
+        }
+        Write-Error $errDetail
+        $emptyReport = [ordered]@{ mode = "dailies"; timestamp = (Get-Date).ToString("o"); exit_code = 5; error = $errDetail; results = @() }
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        $emptyJson = $emptyReport | ConvertTo-Json -Depth 4
+        try {
+            [System.IO.File]::WriteAllText((Join-Path $LogDir "run_${timestamp}.json"), $emptyJson, $utf8NoBom)
+            [System.IO.File]::WriteAllText((Join-Path $LogDir "latest.json"), $emptyJson, $utf8NoBom)
+        } catch {}
+        Write-Output $emptyJson
+        exit 5
     }
 } else {
     $m = $Games.Keys | Where-Object { $_ -ieq $Game } | Select-Object -First 1
@@ -1005,11 +1091,192 @@ function New-BotLogTracker([string]$GameKey, [string]$BotExePath, [datetime]$Sta
         $offsets[$f.FullName.ToLowerInvariant()] = [long]$f.Length
     }
     return @{
-        GameKey   = $GameKey
-        Targets   = $targets
-        StartedAt = $StartedAt
-        Offsets   = $offsets
-        RunText   = ""
+        GameKey        = $GameKey
+        Targets        = $targets
+        StartedAt      = $StartedAt
+        Offsets        = $offsets
+        RunText        = ""
+        AbortSignal    = $null
+        DoneSeen       = $false
+        DeferredErrors = [ordered]@{}
+    }
+}
+
+function Inspect-BotLogChunk($Tracker, [string]$Text) {
+    if ($null -eq $Tracker -or -not $Text) { return }
+    switch ($Tracker.GameKey) {
+        "GenshinImpact" {
+            if ($null -eq $Tracker.AbortSignal) {
+                $noCfg = New-U16 @(0x6CA1,0x6709,0x914D,0x7F6E,0x002C,0x9000,0x51FA,0x6267,0x884C,0x0021)
+                $zeroTasks = New-U16 @(0x542F,0x7528,0x4EFB,0x52A1,0x603B,0x6570,0x91CF)
+                $noEnabled = New-U16 @(0x4E00,0x6761,0x9F99,0x914D,0x7F6E,0x4E2D,0x6CA1,0x6709,0x542F,0x7528,0x7684,0x4EFB,0x52A1)
+                $cfgNotFound = New-U16 @(0x672A,0x627E,0x5230,0x4E00,0x6761,0x9F99,0x914D,0x7F6E)
+                if ($Text.Contains($noCfg) -or $Text.Contains($noEnabled) -or $Text.Contains("one_dragon_no_enabled_task") -or ($Text -match ([regex]::Escape($zeroTasks) + ":\s*0"))) {
+                    $Tracker.AbortSignal = @{
+                        Kind     = "config_incomplete"
+                        Status   = "config_incomplete"
+                        ExitCode = 5
+                        Reason   = "BetterGI reported 0 enabled One-Dragon tasks. Open Genshin Impact -> Settings in Halcyon and enable at least one One-Dragon task."
+                    }
+                } elseif ($Text.Contains($cfgNotFound) -or $Text.Contains("one_dragon_config_not_found")) {
+                    $Tracker.AbortSignal = @{
+                        Kind     = "config_incomplete"
+                        Status   = "config_incomplete"
+                        ExitCode = 5
+                        Reason   = "BetterGI could not find the selected One-Dragon profile. Open Genshin Impact -> Settings in Halcyon to configure it."
+                    }
+                } else {
+                    $abortHit = Find-LastLogMarker $Text @(
+                        @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x88AB,0x53D6,0x6D88,0xFF0C,0x9000,0x51FA,0x6267,0x884C)); Reason = "BetterGI One-Dragon task was cancelled." },
+                        @{ Marker = (New-U16 @(0x4E00,0x6761,0x9F99,0x5728,0x542F,0x52A8,0x9636,0x6BB5,0x88AB,0x53D6,0x6D88)); Reason = "BetterGI One-Dragon task was cancelled during startup." },
+                        @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x4E2D,0x65AD,0x003A,0x4EFB,0x52A1,0x88AB,0x53D6,0x6D88)); Reason = "BetterGI One-Dragon task was cancelled." },
+                        @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x4E2D,0x65AD,0x003A,0x622A,0x56FE,0x5668,0x672A,0x542F,0x52A8)); Reason = "BetterGI aborted because game capture did not start." },
+                        @{ Marker = (New-U16 @(0x547D,0x4EE4,0x884C,0x542F,0x52A8,0x4E00,0x6761,0x9F99,0x5931,0x8D25)); Reason = "BetterGI failed to start One-Dragon from the command line." },
+                        @{ Marker = (New-U16 @(0x4E00,0x6761,0x9F99,0x4EFB,0x52A1,0x5931,0x8D25,0xFF1A)); Reason = "BetterGI One-Dragon task failed." },
+                        @{ Marker = "UnHandle Exception [FATAL]"; Reason = "BetterGI encountered a fatal unhandled exception." },
+                        @{ Marker = (New-U16 @(0x53D1,0x751F,0x975E,0x81F4,0x547D,0x5F02,0x5E38,0xFF0C,0x5DF2,0x8BB0,0x5F55,0x65E5,0x5FD7,0xFF0C,0x8BF7,0x67E5,0x770B,0x65E5,0x5FD7,0x8BE6,0x60C5,0x3002)); Reason = "BetterGI stopped after an unhandled exception (check BetterGI log for details)." }
+                    )
+                    if ($abortHit.Index -ge 0) {
+                        $Tracker.AbortSignal = @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
+                    }
+                }
+            }
+
+            $dailyUnclaimedQuoted = New-U16 @(0x68C0,0x67E5,0x6BCF,0x65E5,0x5956,0x52B1,0x7ED3,0x679C,0xFF1A,0x0022,0x672A,0x9886,0x53D6,0x0022)
+            $dailyUnclaimedPlain = New-U16 @(0x68C0,0x67E5,0x6BCF,0x65E5,0x5956,0x52B1,0x7ED3,0x679C,0xFF1A,0x672A,0x9886,0x53D6)
+            $craftResinFail = New-U16 @(0x5408,0x6210,0x6811,0x8102,0x6267,0x884C,0x5F02,0x5E38,0xFF1A)
+            $craftingBenchRetry = New-U16 @(0x524D,0x5F80,0x5408,0x6210,0x53F0,0x9886,0x53D6,0x5956,0x52B1,0x6267,0x884C,0x5F02,0x5E38)
+            $tpTimeout60 = New-U16 @(0x5355,0x6B21,0x4F20,0x9001,0x8D85,0x8FC7,0x0020,0x0036,0x0030,0x0020,0x79D2)
+            $scriptGroupFail = New-U16 @(0x6267,0x884C,0x914D,0x7F6E,0x7EC4,0x4EFB,0x52A1,0x65F6,0x5931,0x8D25)
+            $checkRewardsFail = New-U16 @(0x68C0,0x67E5,0x5956,0x52B1,0x5E76,0x901A,0x77E5,0x7684,0x4EFB,0x52A1,0x5F02,0x5E38)
+
+            if ($Text.Contains($craftResinFail)) {
+                $craftTp60 = $false
+                foreach ($line in ($Text -split "\r?\n")) {
+                    if ($line.Contains($craftResinFail) -and $line.Contains($tpTimeout60)) {
+                        $craftTp60 = $true
+                        break
+                    }
+                }
+                $craftMsg = if ($craftTp60) {
+                    "Craft Condensed Resin failed (teleport timed out after 60s)"
+                } elseif ($Tracker.DeferredErrors.Contains("craft_resin_failed")) {
+                    $Tracker.DeferredErrors["craft_resin_failed"]
+                } else {
+                    "Craft Condensed Resin failed"
+                }
+                $Tracker.DeferredErrors["craft_resin_failed"] = $craftMsg
+            }
+            if ($Text.Contains($tpTimeout60)) {
+                foreach ($line in ($Text -split "\r?\n")) {
+                    if ($line.Contains($tpTimeout60) -and -not $line.Contains($craftingBenchRetry) -and -not $line.Contains($craftResinFail)) {
+                        $Tracker.DeferredErrors["teleport_timeout"] = "Teleport timed out after 60s"
+                        break
+                    }
+                }
+            }
+            if ($Text.Contains($scriptGroupFail) -or ($Text.Contains("FileNotFoundException") -and $Text.Contains("ScriptGroup"))) {
+                $sgMsg = if ($Text.Contains("FileNotFoundException")) {
+                    "Custom script group task failed (missing ScriptGroup file)"
+                } elseif ($Tracker.DeferredErrors.Contains("script_group_failed")) {
+                    $Tracker.DeferredErrors["script_group_failed"]
+                } else {
+                    "Custom script group task failed"
+                }
+                $Tracker.DeferredErrors["script_group_failed"] = $sgMsg
+            }
+            if ($Text.Contains($dailyUnclaimedQuoted) -or $Text.Contains($dailyUnclaimedPlain)) {
+                $Tracker.DeferredErrors["daily_unclaimed"] = "Daily commission rewards were not claimed"
+            }
+            if ($Text.Contains($checkRewardsFail)) {
+                $Tracker.DeferredErrors["check_rewards_exception"] = "Daily reward verification failed"
+            }
+
+            $doneMarker = New-U16 @(0x4E00,0x6761,0x9F99,0x548C,0x914D,0x7F6E,0x7EC4,0x4EFB,0x52A1,0x7ED3,0x675F)
+            if ($Text.Contains($doneMarker)) {
+                $Tracker.DoneSeen = $true
+            }
+        }
+        "ZenlessZoneZero" {
+            if ($null -eq $Tracker.AbortSignal) {
+                $abortHit = Find-LastLogMarker $Text @(
+                    @{ Marker = ((New-U16 @(0x6307,0x4EE4)) + "[ " + (New-U16 @(0x4E00,0x6761,0x9F99)) + " ] " + (New-U16 @(0x6267,0x884C,0x5931,0x8D25))); Reason = "OneDragon failed to complete ZZZ One-Dragon tasks." },
+                    @{ Marker = (New-U16 @(0x672A,0x627E,0x5230,0x53EF,0x4EE5,0x5728,0x4E00,0x6761,0x9F99,0x4E2D,0x8FD0,0x884C,0x7684,0x5B9E,0x4F8B)); Reason = "OneDragon found no enabled instance to run." },
+                    @{ Marker = (New-U16 @(0x672A,0x627E,0x5230,0x6709,0x6548,0x7684,0x5B9E,0x4F8B)); Reason = "OneDragon could not find a valid instance." },
+                    @{ Marker = ((New-U16 @(0x8FD0,0x884C,0x5E94,0x7528)) + " one_dragon " + (New-U16 @(0x5931,0x8D25))); Reason = "OneDragon raised an error while running one_dragon." },
+                    @{ Marker = ((New-U16 @(0x521B,0x5EFA,0x5E94,0x7528)) + " one_dragon " + (New-U16 @(0x5931,0x8D25))); Reason = "OneDragon failed to initialize one_dragon." },
+                    @{ Marker = ((New-U16 @(0x7B49,0x5F85,0x5E94,0x7528)) + " one_dragon " + (New-U16 @(0x521D,0x59CB,0x5316,0x8D85,0x65F6))); Reason = "OneDragon timed out waiting to initialize one_dragon." },
+                    @{ Marker = (New-U16 @(0x8FD0,0x884C,0x524D,0x521D,0x59CB,0x5316,0x5931,0x8D25)); Reason = "OneDragon failed pre-run initialization." },
+                    @{ Marker = (New-U16 @(0x672A,0x521D,0x59CB,0x5316,0x63A7,0x5236,0x5668)); Reason = "OneDragon aborted because the game controller was not initialized." }
+                )
+                if ($abortHit.Index -ge 0) {
+                    $Tracker.AbortSignal = @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
+                }
+            }
+            $okMarker = (New-U16 @(0x6307,0x4EE4)) + "[ " + (New-U16 @(0x4E00,0x6761,0x9F99)) + " ] " + (New-U16 @(0x6267,0x884C,0x6210,0x529F))
+            if ($Text.Contains($okMarker)) {
+                $Tracker.DoneSeen = $true
+            }
+        }
+        "Arknights" {
+            if ($null -eq $Tracker.AbortSignal) {
+                $abortHit = Find-LastLogMarker $Text @(
+                    @{ Marker = "Post actions skipped, due to error tasks"; Reason = "MAA finished with task errors and skipped post-run actions." },
+                    @{ Marker = "Assistant::append_callback | TaskChainStopped"; Reason = "MAA task chain was stopped before completing." },
+                    @{ Marker = "Assistant::append_callback | InitFailed"; Reason = "MAA core initialization failed." },
+                    @{ Marker = "Assistant::append_callback | InternalError"; Reason = "MAA encountered an internal core error." },
+                    @{ Marker = "Unhandled exception in task thread"; Reason = "MAA encountered an unhandled exception in its task thread." },
+                    @{ Marker = "Unhandled out of memory in task thread"; Reason = "MAA ran out of memory during execution." },
+                    @{ Marker = "Stop timeout, force resetting UI state"; Reason = "MAA timed out while stopping tasks." },
+                    @{ Marker = "Startup auto-run canceled by user during countdown"; Reason = "MAA startup auto-run was cancelled." },
+                    @{ Marker = "Skip startup auto-run due to broken resource"; Reason = "MAA skipped auto-run because its resource files are damaged." },
+                    @{ Marker = "Resource loading failed"; Reason = "MAA failed to load its resource files." }
+                )
+                if ($abortHit.Index -ge 0) {
+                    $Tracker.AbortSignal = @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
+                }
+            }
+            if ($Text.Contains("Assistant::append_callback | AllTasksCompleted") -or $Text.Contains("Post actions: ")) {
+                $Tracker.DoneSeen = $true
+            }
+        }
+        { $_ -in @("Endfield", "FateGrandOrder") } {
+            $botLabel = if ($Tracker.GameKey -eq "Endfield") { "MaaEnd" } else { "MaaFgo" }
+            $statePrefix = (New-U16 @(0x6536,0x5230)) + " state-changed" + (New-U16 @(0xFF0C,0x5DF2,0x5237,0x65B0,0x8FD0,0x884C,0x65F6,0x72B6,0x6001)) + ", kind: "
+            if ($null -eq $Tracker.AbortSignal) {
+                $abortHit = Find-LastLogMarker $Text @(
+                    @{ Marker = (New-U16 @(0x81EA,0x52A8,0x6267,0x884C,0xFF1A,0x76EE,0x6807,0x5B9E,0x4F8B,0x4E0D,0x5B58,0x5728,0xFF0C,0x8DF3,0x8FC7,0x81EA,0x52A8,0x6267,0x884C)); Reason = "$botLabel skipped auto-run because the target instance does not exist." },
+                    @{ Marker = (New-U16 @(0x6CA1,0x6709,0x53EF,0x6267,0x884C,0x7684,0x4EFB,0x52A1)); Reason = "$botLabel reported no runnable tasks." },
+                    @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x542F,0x52A8,0x5F02,0x5E38,0x003A)); Reason = "$botLabel failed to start its tasks." },
+                    @{ Marker = ($statePrefix + "task-stopped"); Reason = "$botLabel tasks were stopped before completing." },
+                    @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x5DF2,0x505C,0x6B62,0xFF0C,0x8BF7,0x6C42,0x9000,0x51FA,0x5E94,0x7528)); Reason = "$botLabel tasks were stopped." }
+                )
+                if ($abortHit.Index -ge 0) {
+                    $Tracker.AbortSignal = @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
+                }
+            }
+            $autoQuit = New-U16 @(0x81EA,0x52A8,0x6267,0x884C,0x4EFB,0x52A1,0x5B8C,0x6210,0xFF0C,0x5173,0x95ED,0x81EA,0x8EAB)
+            if ($Text.Contains($autoQuit) -or $Text.Contains($statePrefix + "tasks-completed")) {
+                $Tracker.DoneSeen = $true
+            }
+        }
+        "Nikke" {
+            if ($null -eq $Tracker.AbortSignal) {
+                $abortHit = Find-LastLogMarker $Text @(
+                    @{ Marker = "Request human takeover"; Reason = "NKAS stopped and requested human takeover." },
+                    @{ Marker = "Captcha required, please handle manually"; Reason = "NKAS stopped because a CAPTCHA requires manual intervention." },
+                    @{ Marker = "Game offline, please relogin or input account"; Reason = "NKAS stopped because the NIKKE account is offline or needs login." },
+                    @{ Marker = "Game page unknown"; Reason = "NKAS stopped on an unrecognized game page." },
+                    @{ Marker = "Screen resolution not enough"; Reason = "NKAS stopped because screen resolution is too low." }
+                )
+                if ($abortHit.Index -ge 0) {
+                    $Tracker.AbortSignal = @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
+                }
+            }
+            if ($Text -match 'Wait until .+ for task ') {
+                $Tracker.DoneSeen = $true
+            }
+        }
     }
 }
 
@@ -1057,10 +1324,16 @@ function Update-BotLogTracker($Tracker) {
                         }
                         if ($validLen -gt 0) {
                             $chunk = [System.Text.Encoding]::UTF8.GetString($buf, 0, $validLen)
+                            $prevTail = if ($Tracker.RunText.Length -gt 512) {
+                                $Tracker.RunText.Substring($Tracker.RunText.Length - 512)
+                            } else {
+                                $Tracker.RunText
+                            }
                             $Tracker.RunText = $Tracker.RunText + $chunk
                             if ($Tracker.RunText.Length -gt $maxKeep) {
                                 $Tracker.RunText = $Tracker.RunText.Substring($Tracker.RunText.Length - $maxKeep)
                             }
+                            Inspect-BotLogChunk $Tracker ($prevTail + $chunk)
                             $offset += $validLen
                         }
                     }
@@ -1087,121 +1360,21 @@ function Find-LastLogMarker([string]$Text, [object[]]$Entries) {
 }
 
 function Test-BotLogSignal($Tracker) {
-    if ($null -eq $Tracker -or -not $Tracker.RunText) { return $null }
-    $t = [string]$Tracker.RunText
-    switch ($Tracker.GameKey) {
-        "GenshinImpact" {
-            $noCfg = New-U16 @(0x6CA1,0x6709,0x914D,0x7F6E,0x002C,0x9000,0x51FA,0x6267,0x884C,0x0021)
-            $zeroTasks = New-U16 @(0x542F,0x7528,0x4EFB,0x52A1,0x603B,0x6570,0x91CF)
-            $noEnabled = New-U16 @(0x4E00,0x6761,0x9F99,0x914D,0x7F6E,0x4E2D,0x6CA1,0x6709,0x542F,0x7528,0x7684,0x4EFB,0x52A1)
-            $cfgNotFound = New-U16 @(0x672A,0x627E,0x5230,0x4E00,0x6761,0x9F99,0x914D,0x7F6E)
-            if ($t.Contains($noCfg) -or $t.Contains($noEnabled) -or $t.Contains("one_dragon_no_enabled_task") -or ($t -match ([regex]::Escape($zeroTasks) + ":\s*0"))) {
-                return @{
-                    Kind     = "config_incomplete"
-                    Status   = "config_incomplete"
-                    ExitCode = 5
-                    Reason   = "BetterGI reported 0 enabled One-Dragon tasks. Open Genshin Impact -> Settings in Halcyon and enable at least one One-Dragon task."
-                }
-            }
-            if ($t.Contains($cfgNotFound) -or $t.Contains("one_dragon_config_not_found")) {
-                return @{
-                    Kind     = "config_incomplete"
-                    Status   = "config_incomplete"
-                    ExitCode = 5
-                    Reason   = "BetterGI could not find the selected One-Dragon profile. Open Genshin Impact -> Settings in Halcyon to configure it."
-                }
-            }
-            $doneMarker = New-U16 @(0x4E00,0x6761,0x9F99,0x548C,0x914D,0x7F6E,0x7EC4,0x4EFB,0x52A1,0x7ED3,0x675F)
-            $doneIdx = $t.LastIndexOf($doneMarker, [System.StringComparison]::Ordinal)
-            $abortHit = Find-LastLogMarker $t @(
-                @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x88AB,0x53D6,0x6D88,0xFF0C,0x9000,0x51FA,0x6267,0x884C)); Reason = "BetterGI One-Dragon task was cancelled." },
-                @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x4E2D,0x65AD,0x003A,0x4EFB,0x52A1,0x88AB,0x53D6,0x6D88)); Reason = "BetterGI One-Dragon task was cancelled." },
-                @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x4E2D,0x65AD,0x003A,0x622A,0x56FE,0x5668,0x672A,0x542F,0x52A8)); Reason = "BetterGI aborted because game capture did not start." },
-                @{ Marker = (New-U16 @(0x547D,0x4EE4,0x884C,0x542F,0x52A8,0x4E00,0x6761,0x9F99,0x5931,0x8D25)); Reason = "BetterGI failed to start One-Dragon from the command line." },
-                @{ Marker = (New-U16 @(0x4E00,0x6761,0x9F99,0x4EFB,0x52A1,0x5931,0x8D25,0xFF1A)); Reason = "BetterGI One-Dragon task failed." },
-                @{ Marker = "UnHandle Exception [FATAL]"; Reason = "BetterGI encountered a fatal unhandled exception." },
-                @{ Marker = (New-U16 @(0x53D1,0x751F,0x975E,0x81F4,0x547D,0x5F02,0x5E38,0xFF0C,0x5DF2,0x8BB0,0x5F55,0x65E5,0x5FD7,0xFF0C,0x8BF7,0x67E5,0x770B,0x65E5,0x5FD7,0x8BE6,0x60C5,0x3002)); Reason = "BetterGI stopped after an unhandled exception (check BetterGI log for details)." }
-            )
-            if ($doneIdx -ge 0 -and $doneIdx -gt $abortHit.Index) {
-                return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
-            }
-            if ($abortHit.Index -ge 0) {
-                return @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
+    if ($null -eq $Tracker) { return $null }
+    if ($null -ne $Tracker.AbortSignal) {
+        return $Tracker.AbortSignal
+    }
+    if ($Tracker.DoneSeen) {
+        if ($Tracker.DeferredErrors.Count -gt 0) {
+            $summary = (@($Tracker.DeferredErrors.Values) -join "; ")
+            return @{
+                Kind     = "error"
+                Status   = "error"
+                ExitCode = 7
+                Reason   = "BetterGI One-Dragon finished with errors: $summary."
             }
         }
-        "ZenlessZoneZero" {
-            $okMarker = (New-U16 @(0x6307,0x4EE4)) + "[ " + (New-U16 @(0x4E00,0x6761,0x9F99)) + " ] " + (New-U16 @(0x6267,0x884C,0x6210,0x529F))
-            $okIdx = $t.LastIndexOf($okMarker, [System.StringComparison]::Ordinal)
-            $abortHit = Find-LastLogMarker $t @(
-                @{ Marker = ((New-U16 @(0x6307,0x4EE4)) + "[ " + (New-U16 @(0x4E00,0x6761,0x9F99)) + " ] " + (New-U16 @(0x6267,0x884C,0x5931,0x8D25))); Reason = "OneDragon failed to complete ZZZ One-Dragon tasks." },
-                @{ Marker = (New-U16 @(0x672A,0x627E,0x5230,0x53EF,0x4EE5,0x5728,0x4E00,0x6761,0x9F99,0x4E2D,0x8FD0,0x884C,0x7684,0x5B9E,0x4F8B)); Reason = "OneDragon found no enabled instance to run." },
-                @{ Marker = (New-U16 @(0x672A,0x627E,0x5230,0x6709,0x6548,0x7684,0x5B9E,0x4F8B)); Reason = "OneDragon could not find a valid instance." },
-                @{ Marker = ((New-U16 @(0x8FD0,0x884C,0x5E94,0x7528)) + " one_dragon " + (New-U16 @(0x5931,0x8D25))); Reason = "OneDragon raised an error while running one_dragon." },
-                @{ Marker = ((New-U16 @(0x521B,0x5EFA,0x5E94,0x7528)) + " one_dragon " + (New-U16 @(0x5931,0x8D25))); Reason = "OneDragon failed to initialize one_dragon." },
-                @{ Marker = ((New-U16 @(0x7B49,0x5F85,0x5E94,0x7528)) + " one_dragon " + (New-U16 @(0x521D,0x59CB,0x5316,0x8D85,0x65F6))); Reason = "OneDragon timed out waiting to initialize one_dragon." },
-                @{ Marker = (New-U16 @(0x8FD0,0x884C,0x524D,0x521D,0x59CB,0x5316,0x5931,0x8D25)); Reason = "OneDragon failed pre-run initialization." },
-                @{ Marker = (New-U16 @(0x672A,0x521D,0x59CB,0x5316,0x63A7,0x5236,0x5668)); Reason = "OneDragon aborted because the game controller was not initialized." }
-            )
-            if ($okIdx -ge 0 -and $okIdx -gt $abortHit.Index) {
-                return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
-            }
-            if ($abortHit.Index -ge 0) {
-                return @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
-            }
-        }
-        "Arknights" {
-            $abortHit = Find-LastLogMarker $t @(
-                @{ Marker = "Post actions skipped, due to error tasks"; Reason = "MAA finished with task errors and skipped post-run actions." },
-                @{ Marker = "Assistant::append_callback | TaskChainStopped"; Reason = "MAA task chain was stopped before completing." },
-                @{ Marker = "Assistant::append_callback | InitFailed"; Reason = "MAA core initialization failed." },
-                @{ Marker = "Assistant::append_callback | InternalError"; Reason = "MAA encountered an internal core error." },
-                @{ Marker = "Unhandled exception in task thread"; Reason = "MAA encountered an unhandled exception in its task thread." },
-                @{ Marker = "Unhandled out of memory in task thread"; Reason = "MAA ran out of memory during execution." },
-                @{ Marker = "Stop timeout, force resetting UI state"; Reason = "MAA timed out while stopping tasks." },
-                @{ Marker = "Startup auto-run canceled by user during countdown"; Reason = "MAA startup auto-run was cancelled." },
-                @{ Marker = "Skip startup auto-run due to broken resource"; Reason = "MAA skipped auto-run because its resource files are damaged." },
-                @{ Marker = "Resource loading failed"; Reason = "MAA failed to load its resource files." }
-            )
-            if ($abortHit.Index -ge 0) {
-                return @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
-            }
-            if ($t.Contains("Assistant::append_callback | AllTasksCompleted") -or $t.Contains("Post actions: ")) {
-                return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
-            }
-        }
-        { $_ -in @("Endfield", "FateGrandOrder") } {
-            $botLabel = if ($Tracker.GameKey -eq "Endfield") { "MaaEnd" } else { "MaaFgo" }
-            $statePrefix = (New-U16 @(0x6536,0x5230)) + " state-changed" + (New-U16 @(0xFF0C,0x5DF2,0x5237,0x65B0,0x8FD0,0x884C,0x65F6,0x72B6,0x6001)) + ", kind: "
-            $abortHit = Find-LastLogMarker $t @(
-                @{ Marker = (New-U16 @(0x81EA,0x52A8,0x6267,0x884C,0xFF1A,0x76EE,0x6807,0x5B9E,0x4F8B,0x4E0D,0x5B58,0x5728,0xFF0C,0x8DF3,0x8FC7,0x81EA,0x52A8,0x6267,0x884C)); Reason = "$botLabel skipped auto-run because the target instance does not exist." },
-                @{ Marker = (New-U16 @(0x6CA1,0x6709,0x53EF,0x6267,0x884C,0x7684,0x4EFB,0x52A1)); Reason = "$botLabel reported no runnable tasks." },
-                @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x542F,0x52A8,0x5F02,0x5E38,0x003A)); Reason = "$botLabel failed to start its tasks." },
-                @{ Marker = ($statePrefix + "task-stopped"); Reason = "$botLabel tasks were stopped before completing." },
-                @{ Marker = (New-U16 @(0x4EFB,0x52A1,0x5DF2,0x505C,0x6B62,0xFF0C,0x8BF7,0x6C42,0x9000,0x51FA,0x5E94,0x7528)); Reason = "$botLabel tasks were stopped." }
-            )
-            if ($abortHit.Index -ge 0) {
-                return @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
-            }
-            $autoQuit = New-U16 @(0x81EA,0x52A8,0x6267,0x884C,0x4EFB,0x52A1,0x5B8C,0x6210,0xFF0C,0x5173,0x95ED,0x81EA,0x8EAB)
-            if ($t.Contains($autoQuit) -or $t.Contains($statePrefix + "tasks-completed")) {
-                return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
-            }
-        }
-        "Nikke" {
-            $abortHit = Find-LastLogMarker $t @(
-                @{ Marker = "Request human takeover"; Reason = "NKAS stopped and requested human takeover." },
-                @{ Marker = "Captcha required, please handle manually"; Reason = "NKAS stopped because a CAPTCHA requires manual intervention." },
-                @{ Marker = "Game offline, please relogin or input account"; Reason = "NKAS stopped because the NIKKE account is offline or needs login." },
-                @{ Marker = "Game page unknown"; Reason = "NKAS stopped on an unrecognized game page." },
-                @{ Marker = "Screen resolution not enough"; Reason = "NKAS stopped because screen resolution is too low." }
-            )
-            if ($abortHit.Index -ge 0) {
-                return @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
-            }
-            if ($t -match 'Wait until .+ for task ') {
-                return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
-            }
-        }
+        return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
     }
     return $null
 }
@@ -1214,6 +1387,7 @@ function Wait-BotGraceAfterSignal {
         [bool]$HandoffMode,
         [bool]$CanHide,
         [string[]]$ExtraBotExes,
+        [string[]]$GameExes = @(),
         [int]$GraceMs = 7000
     )
     $graceSw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -1222,7 +1396,7 @@ function Wait-BotGraceAfterSignal {
     while ($graceSw.ElapsedMilliseconds -lt $GraceMs) {
         if ($CanHide) {
             $hidePid = if (-not $HandoffMode -and $null -ne $PrimaryProc) { $PrimaryProc.Id } else { 0 }
-            try { [HalcyonBotWindowHider]::HideBotWindows($hidePid, $ExtraBotExes, $NeverHideProcs) } catch {}
+            try { [HalcyonBotWindowHider]::HideBotWindows($hidePid, $ExtraBotExes, $NeverHideProcs, $GameExes) } catch {}
         }
         if ($HandoffMode) {
             $alive = @(Get-Process -Name $BotProcNames -ErrorAction SilentlyContinue)
@@ -1698,13 +1872,22 @@ function Resolve-HalcyonGameExe([string]$GameKey) {
                 }
             }
         } elseif ($GameKey -eq "StarRail") {
-            $m7aCfg = Join-Path (Join-Path (Join-Path $BotsRoot "March7thAssistant") "March7thAssistant_full") "config.yaml"
-            if (Test-Path -LiteralPath $m7aCfg -PathType Leaf) {
-                $raw = Get-Content -LiteralPath $m7aCfg -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
-                $m = [regex]::Match($raw, '(?m)^\s*game_path\s*:\s*([^\r\n#]+)')
-                if ($m.Success) {
-                    $cand = $m.Groups[1].Value.Trim().Trim("'", '"')
-                    if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { return $cand }
+            $m7aFullBase = Join-Path (Join-Path $BotsRoot "March7thAssistant") "March7thAssistant_full"
+            $m7aRootBase = Join-Path $BotsRoot "March7thAssistant"
+            $m7aCfgCandidates = @(
+                (Join-Path (Join-Path $m7aFullBase "userdata") "config.yaml"),
+                (Join-Path $m7aFullBase "config.yaml"),
+                (Join-Path (Join-Path $m7aRootBase "userdata") "config.yaml"),
+                (Join-Path $m7aRootBase "config.yaml")
+            )
+            foreach ($m7aCfg in $m7aCfgCandidates) {
+                if (Test-Path -LiteralPath $m7aCfg -PathType Leaf) {
+                    $raw = Get-Content -LiteralPath $m7aCfg -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+                    $m = [regex]::Match($raw, '(?m)^\s*game_path\s*:\s*([^\r\n#]+)')
+                    if ($m.Success) {
+                        $cand = $m.Groups[1].Value.Trim().Trim("'", '"')
+                        if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { return $cand }
+                    }
                 }
             }
             try {
@@ -2258,6 +2441,7 @@ foreach ($key in $targets) {
             $proc = Start-Process @startParams
             $timeoutMs = [int]($cfg.TimeoutMinutes * 60 * 1000)
             $extraBotExes = if ($BotExeNamesByGame.ContainsKey($key)) { [string[]]$BotExeNamesByGame[$key] } else { [string[]]@() }
+            $gameExes = if ($GameExeNamesByGame.ContainsKey($key)) { [string[]]$GameExeNamesByGame[$key] } else { [string[]]@() }
             $canHide = $ShouldHideBotWindows -and ([System.Management.Automation.PSTypeName]'HalcyonBotWindowHider').Type
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
             $exited = $false
@@ -2268,7 +2452,7 @@ foreach ($key in $targets) {
 
             while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
                 if ($canHide) {
-                    try { [HalcyonBotWindowHider]::HideBotWindows($proc.Id, $extraBotExes, $NeverHideProcs) } catch {}
+                    try { [HalcyonBotWindowHider]::HideBotWindows($proc.Id, $extraBotExes, $NeverHideProcs, $gameExes) } catch {}
                     $sliceMs = if ($sw.ElapsedMilliseconds -lt 12000) { 60 } else { 220 }
                 } else {
                     $sliceMs = 250
@@ -2293,7 +2477,7 @@ foreach ($key in $targets) {
                     $nextLogCheckMs = $sw.ElapsedMilliseconds + 1000
                     while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
                         if ($canHide) {
-                            try { [HalcyonBotWindowHider]::HideBotWindows(0, $extraBotExes, $NeverHideProcs) } catch {}
+                            try { [HalcyonBotWindowHider]::HideBotWindows(0, $extraBotExes, $NeverHideProcs, $gameExes) } catch {}
                         }
                         $alive = @(Get-Process -Name $botProcNames -ErrorAction SilentlyContinue)
                         if ($alive.Count -eq 0) { $exited = $true; break }
@@ -2311,7 +2495,7 @@ foreach ($key in $targets) {
             # If completion/abort was detected via log while the bot stayed open in tray/background,
             # allow a short grace period for natural shutdown before cleanly closing the bot process.
             if ($null -ne $logSignal -and -not $exited) {
-                $exited = Wait-BotGraceAfterSignal -Tracker $logTracker -PrimaryProc $proc -BotProcNames $botProcNames -HandoffMode $handoffMode -CanHide $canHide -ExtraBotExes $extraBotExes -GraceMs 7000
+                $exited = Wait-BotGraceAfterSignal -Tracker $logTracker -PrimaryProc $proc -BotProcNames $botProcNames -HandoffMode $handoffMode -CanHide $canHide -ExtraBotExes $extraBotExes -GameExes $gameExes -GraceMs 7000
                 $rechecked = Test-BotLogSignal $logTracker
                 if ($null -ne $rechecked) { $logSignal = $rechecked }
                 if (-not $exited) {
@@ -2362,7 +2546,12 @@ foreach ($key in $targets) {
             if (-not $SkipScreenshot) {
                 $shotFile = Join-Path $ScreenshotDir "${key}_${timestamp}.png"
                 $latestFile = Join-Path $ScreenshotDir "latest_${key}.png"
-                $screenshotPath = Save-DesktopScreenshot $shotFile $latestFile
+                try {
+                    $screenshotPath = Save-DesktopScreenshot $shotFile $latestFile
+                } catch {
+                    $screenshotPath = $null
+                    Write-Warning "Desktop screenshot skipped (desktop locked or unavailable): $($_.Exception.Message)"
+                }
             }
         } catch {
             $status = "error"; $exitCode = 1; $errorMsg = $_.Exception.Message; $overallExit = 1
@@ -2375,16 +2564,17 @@ foreach ($key in $targets) {
                 }
             }
             if (-not $SkipCleanup -and $cfg.CleanupProcs) {
-                $stoppedProcs = Stop-TargetProcesses $cfg.CleanupProcs
+                $stoppedProcs = @(Stop-TargetProcesses $cfg.CleanupProcs)
                 if ($stoppedProcs.Count -gt 0) { Start-Sleep -Milliseconds 150 }
             }
             Exit-HalcyonGameEnv -GameKey $key
         }
     }
+    $cleanedProcsStr = if ($stoppedProcs -and $stoppedProcs.Count -gt 0) { ($stoppedProcs -join ", ") } else { $null }
     $results += [ordered]@{
         game = $key; display_name = $cfg.DisplayName; status = $status; exit_code = $exitCode
         duration_sec = [math]::Round(((Get-Date) - $startedAt).TotalSeconds, 1)
-        screenshot_path = $screenshotPath; cleaned_procs = $stoppedProcs; error = $errorMsg
+        screenshot_path = $screenshotPath; cleaned_procs = $cleanedProcsStr; error = $errorMsg
     }
 }
 } finally {
@@ -2393,7 +2583,7 @@ foreach ($key in $targets) {
     }
 }
 
-$report = [ordered]@{ mode = "dailies"; timestamp = (Get-Date).ToString("o"); exit_code = $overallExit; results = $results }
+$report = [ordered]@{ mode = "dailies"; timestamp = (Get-Date).ToString("o"); exit_code = $overallExit; results = @($results) }
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 $reportJson = $report | ConvertTo-Json -Depth 6
 [System.IO.File]::WriteAllText((Join-Path $LogDir "run_${timestamp}.json"), $reportJson, $utf8NoBom)
@@ -2407,7 +2597,9 @@ pub(crate) fn should_upgrade_runner_script(existing_contents: &str) -> bool {
         return false;
     }
     let is_halcyon_starter =
-        existing_contents.contains("Halcyon modular gacha daily automation runner.");
+        existing_contents.contains("Halcyon modular gacha daily automation runner.")
+            || existing_contents
+                .contains("Modular headless gacha daily automation runner for Hermes Agent.");
     if !is_halcyon_starter {
         return false;
     }
@@ -2716,6 +2908,26 @@ mod win_folder_dialog {
         initial_dir: &str,
         owner_hwnd: Option<isize>,
     ) -> Result<Option<String>, String> {
+        pick_save_file_with_filter(
+            title,
+            default_filename,
+            initial_dir,
+            "Halcyon backup (*.json)",
+            "*.json",
+            "json",
+            owner_hwnd,
+        )
+    }
+
+    pub fn pick_save_file_with_filter(
+        title: &str,
+        default_filename: &str,
+        initial_dir: &str,
+        filter_label: &str,
+        filter_spec: &str,
+        default_ext: &str,
+        owner_hwnd: Option<isize>,
+    ) -> Result<Option<String>, String> {
         unsafe {
             let hr_init = CoInitializeEx(
                 std::ptr::null_mut(),
@@ -2754,14 +2966,14 @@ mod win_folder_dialog {
             );
 
             // SetFileTypes (4) & SetFileTypeIndex (5)
-            let json_label = to_wide("Halcyon backup (*.json)");
-            let json_spec = to_wide("*.json");
+            let primary_label = to_wide(filter_label);
+            let primary_spec = to_wide(filter_spec);
             let all_label = to_wide("All files (*.*)");
             let all_spec = to_wide("*.*");
             let filters = [
                 ComDlgFilterSpec {
-                    psz_name: json_label.as_ptr(),
-                    psz_spec: json_spec.as_ptr(),
+                    psz_name: primary_label.as_ptr(),
+                    psz_spec: primary_spec.as_ptr(),
                 },
                 ComDlgFilterSpec {
                     psz_name: all_label.as_ptr(),
@@ -2780,10 +2992,13 @@ mod win_folder_dialog {
             let _ = set_file_type_idx(dialog, 1);
 
             // SetDefaultExtension (22)
-            let w_ext = to_wide("json");
-            let set_default_ext: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
-                std::mem::transmute(vtable_fn(dialog, 22));
-            let _ = set_default_ext(dialog, w_ext.as_ptr());
+            let ext_trimmed = default_ext.trim().trim_start_matches('.');
+            if !ext_trimmed.is_empty() {
+                let w_ext = to_wide(ext_trimmed);
+                let set_default_ext: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
+                    std::mem::transmute(vtable_fn(dialog, 22));
+                let _ = set_default_ext(dialog, w_ext.as_ptr());
+            }
 
             // SetFileName (15)
             if !default_filename.trim().is_empty() {
@@ -2873,6 +3088,48 @@ mod win_folder_dialog {
             }
             Ok(selected)
         }
+    }
+}
+
+/// Open the native Windows Save As dialog with a custom file filter and default extension.
+/// Runs on an isolated STA thread so it is safe to call from async/tokio worker threads.
+pub fn pick_save_file_with_filter(
+    default_name: &str,
+    filter_label: &str,
+    filter_spec: &str,
+    default_ext: &str,
+) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let initial_dir = std::env::var("USERPROFILE")
+            .ok()
+            .map(|p| PathBuf::from(p).join("Documents"))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(automation_root_dir)
+            .to_string_lossy()
+            .to_string();
+        let default_name = default_name.to_string();
+        let filter_label = filter_label.to_string();
+        let filter_spec = filter_spec.to_string();
+        let default_ext = default_ext.to_string();
+        std::thread::spawn(move || {
+            win_folder_dialog::pick_save_file_with_filter(
+                "Save file",
+                &default_name,
+                &initial_dir,
+                &filter_label,
+                &filter_spec,
+                &default_ext,
+                None,
+            )
+        })
+        .join()
+        .map_err(|_| "Save file dialog thread panicked".to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (default_name, filter_label, filter_spec, default_ext);
+        Err("Native save dialog is only supported on Windows.".to_string())
     }
 }
 
@@ -3188,6 +3445,12 @@ fn check_non_stub_cmd_version(program: &str, args: &[&str], skip_windows_apps: b
 }
 
 fn find_7z_path() -> Option<String> {
+    if let Some(m7a_root) = crate::bot_config::resolve_march7th_root_dir() {
+        let resolved_m7a = m7a_root.join("assets").join("binary").join("7za.exe");
+        if resolved_m7a.exists() {
+            return Some(resolved_m7a.to_string_lossy().to_string());
+        }
+    }
     let dynamic_m7a = bots_dir()
         .join("March7thAssistant")
         .join("March7thAssistant_full")
@@ -3200,7 +3463,6 @@ fn find_7z_path() -> Option<String> {
     for p in [
         r"C:\Program Files\7-Zip\7z.exe",
         r"C:\Program Files (x86)\7-Zip\7z.exe",
-        r"C:\Automation\bots\March7thAssistant\March7thAssistant_full\assets\binary\7za.exe",
     ] {
         if Path::new(p).exists() {
             return Some(p.to_string());
@@ -3307,6 +3569,46 @@ pub fn check_system_dependencies_sync() -> SystemSetupReport {
             .map(|g| g.bot_exe.clone())
             .unwrap_or_default();
         let mut exists = !bot_path.is_empty() && Path::new(&bot_path).exists();
+        if !exists {
+            let (resolved_root, exe_candidates): (Option<PathBuf>, &[&str]) = match dep_id {
+                "bot_bettergi" => (
+                    crate::bot_config::resolve_bettergi_root_dir(),
+                    &["BetterGI.exe"],
+                ),
+                "bot_march7th" => (
+                    crate::bot_config::resolve_march7th_root_dir(),
+                    &["March7th Assistant.exe", "m7a.exe"],
+                ),
+                "bot_onedragon" => (
+                    crate::bot_config::resolve_onedragon_root_dir(),
+                    &["OneDragon-RuntimeLauncher.exe", "OneDragon-Launcher.exe"],
+                ),
+                "bot_maaend" => (
+                    crate::bot_config::resolve_maaend_root_opt(),
+                    &["MaaEnd.exe", "MFAAvalonia.exe", "MaaPiCli.exe"],
+                ),
+                "bot_maa" => (crate::bot_config::resolve_maa_root_opt(), &["MAA.exe"]),
+                "bot_nkas" => (
+                    crate::bot_config::resolve_nkas_root_opt(),
+                    &["nkas.exe", "NKAS.exe", "gui.py", "nkas.py"],
+                ),
+                "bot_maafgo" => (
+                    crate::bot_config::resolve_maafgo_root_opt(),
+                    &["MaaFgo.exe", "mxu.exe", "MFAAvalonia.exe", "MaaPiCli.exe"],
+                ),
+                _ => (None, &[]),
+            };
+            if let Some(root) = resolved_root {
+                for exe_name in exe_candidates {
+                    let cand = root.join(exe_name);
+                    if cand.exists() {
+                        bot_path = cand.to_string_lossy().to_string();
+                        exists = true;
+                        break;
+                    }
+                }
+            }
+        }
         if !exists && dep_id == "bot_onedragon" {
             let od_env = bots_dir().join("OneDragon-Env");
             if let Ok(entries) = fs::read_dir(&od_env) {
@@ -4459,10 +4761,7 @@ pub fn import_halcyon_backup_with_passphrase_store(
 }
 
 fn halcyon_appdata_dir() -> PathBuf {
-    std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Automation"))
-        .join("Halcyon")
+    crate::api_common::halcyon_data_dir()
 }
 
 /// Sections of a backup bundle, fully parsed and validated before anything is written.
@@ -4721,10 +5020,14 @@ mod tests {
 
     #[test]
     fn runner_script_upgrade_respects_version_and_custom_opt_out() {
-        assert_eq!(STARTER_RUNNER_VERSION, 12);
+        assert_eq!(STARTER_RUNNER_VERSION, 14);
         let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
         assert!(should_upgrade_runner_script(legacy_starter));
-        for v in 3..=11 {
+        let legacy_hermes = "<#\n.SYNOPSIS\n    Modular headless gacha daily automation runner for Hermes Agent.\n#>\nWrite-Host 'old-hermes'";
+        assert!(should_upgrade_runner_script(legacy_hermes));
+        let custom_hermes = format!("# HALCYON-CUSTOM\n{legacy_hermes}");
+        assert!(!should_upgrade_runner_script(&custom_hermes));
+        for v in 3..=13 {
             let old_starter = format!(
                 "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: {v}\nWrite-Host 'v{v}'"
             );
@@ -4737,6 +5040,12 @@ mod tests {
 
         let foreign_script = "Write-Host 'custom user script'";
         assert!(!should_upgrade_runner_script(foreign_script));
+
+        // Verify pure ASCII so PowerShell 5.1 parses without BOM issues
+        assert!(
+            STARTER_RUNNER_SCRIPT.is_ascii(),
+            "STARTER_RUNNER_SCRIPT must remain 100% pure ASCII"
+        );
 
         // Verify CN-OCR bots hardcode Simplified Chinese + Auto-HDR off in the runner script
         assert!(!STARTER_RUNNER_SCRIPT.contains("Resolve-HalcyonOneDragonLang"));
@@ -5104,6 +5413,44 @@ mod tests {
             # 7. StarRail returns null tracker (CLI self-exits with MARCH7TH_NON_INTERACTIVE=1)\n\
             $out.hsrNullTracker = ($null -eq (New-BotLogTracker -GameKey 'StarRail' -BotExePath (Join-Path $BotsRoot 'run_hsr_dailies.cmd') -StartedAt (Get-Date)))\n\
             \n\
+            # 8. Precedence + sticky 32KB rolling-tail survival + transient retry vs genuine BetterGI failures\n\
+            $bgiCraftRetry = New-U16 @(0x524D,0x5F80,0x5408,0x6210,0x53F0,0x9886,0x53D6,0x5956,0x52B1,0x6267,0x884C,0x5F02,0x5E38)\n\
+            $bgiCraftFail = New-U16 @(0x5408,0x6210,0x6811,0x8102,0x6267,0x884C,0x5F02,0x5E38,0xFF1A)\n\
+            $bgiTp60 = New-U16 @(0x5355,0x6B21,0x4F20,0x9001,0x8D85,0x8FC7,0x0020,0x0036,0x0030,0x0020,0x79D2)\n\
+            $bgiSgFail = New-U16 @(0x6267,0x884C,0x914D,0x7F6E,0x7EC4,0x4EFB,0x52A1,0x65F6,0x5931,0x8D25)\n\
+            $bgiDailyFail = New-U16 @(0x68C0,0x67E5,0x6BCF,0x65E5,0x5956,0x52B1,0x7ED3,0x679C,0xFF1A,0x0022,0x672A,0x9886,0x53D6,0x0022)\n\
+            $bgiDailyOk = New-U16 @(0x68C0,0x67E5,0x6BCF,0x65E5,0x5956,0x52B1,0x7ED3,0x679C,0xFF1A,0x0022,0x4ECA,0x65E5,0x5956,0x52B1,0x5DF2,0x9886,0x53D6,0x0022)\n\
+            \n\
+            # 8a. BetterGI abort followed by done marker MUST remain bot_aborted (never masked as success)\n\
+            $tBgiPrec = New-BotLogTracker -GameKey 'GenshinImpact' -BotExePath $bgiExe -StartedAt (Get-Date)\n\
+            [System.IO.File]::AppendAllText($bgiLog, \"[15:00:00] $bgiCancel`r`n\" + ('a' * 40000) + \"`r`n[15:05:00] $bgiDone`r`n\", $utf8)\n\
+            Update-BotLogTracker $tBgiPrec\n\
+            $sigBgiPrec = Test-BotLogSignal $tBgiPrec\n\
+            $out.bgiAbortOverDoneStatus = if ($sigBgiPrec) {{ $sigBgiPrec.Status }} else {{ $null }}\n\
+            \n\
+            # 8b. ZZZ OneDragon abort followed by success marker + >32KB padding MUST remain bot_aborted\n\
+            $tZzzPrec = New-BotLogTracker -GameKey 'ZenlessZoneZero' -BotExePath $zzzCmd -StartedAt (Get-Date)\n\
+            [System.IO.File]::AppendAllText($zzzLog, \"[16:00:00] $zzzErr`r`n\" + ('b' * 40000) + \"`r`n[16:05:00] $zzzOk`r`n\", $utf8)\n\
+            Update-BotLogTracker $tZzzPrec\n\
+            $sigZzzPrec = Test-BotLogSignal $tZzzPrec\n\
+            $out.zzzAbortOverDoneStatus = if ($sigZzzPrec) {{ $sigZzzPrec.Status }} else {{ $null }}\n\
+            \n\
+            # 8c. BetterGI transient crafting retry that succeeds MUST stay success\n\
+            $tBgiRetry = New-BotLogTracker -GameKey 'GenshinImpact' -BotExePath $bgiExe -StartedAt (Get-Date)\n\
+            [System.IO.File]::AppendAllText($bgiLog, \"[17:00:00] $bgiCraftRetry`r`n[17:01:00] $bgiDailyOk`r`n[17:02:00] $bgiDone`r`n\", $utf8)\n\
+            Update-BotLogTracker $tBgiRetry\n\
+            $sigBgiRetry = Test-BotLogSignal $tBgiRetry\n\
+            $out.bgiRetryOkKind = if ($sigBgiRetry) {{ $sigBgiRetry.Kind }} else {{ $null }}\n\
+            \n\
+            # 8d. Friend's broken BetterGI run with >32KB padding between early failure and final done MUST return error\n\
+            $tBgiBroken = New-BotLogTracker -GameKey 'GenshinImpact' -BotExePath $bgiExe -StartedAt (Get-Date)\n\
+            [System.IO.File]::AppendAllText($bgiLog, \"[21:02:49] $bgiCraftFail$bgiTp60`r`n\" + ('c' * 40000) + \"`r`n[21:04:49] $bgiSgFail`r`nSystem.IO.FileNotFoundException: Could not find file 'ScriptGroup\\x.json'`r`n[21:04:53] $bgiDailyFail`r`n[21:04:55] $bgiDone`r`n\", $utf8)\n\
+            Update-BotLogTracker $tBgiBroken\n\
+            $sigBgiBroken = Test-BotLogSignal $tBgiBroken\n\
+            $out.bgiBrokenStatus = if ($sigBgiBroken) {{ $sigBgiBroken.Status }} else {{ $null }}\n\
+            $out.bgiBrokenCode = if ($sigBgiBroken) {{ $sigBgiBroken.ExitCode }} else {{ -1 }}\n\
+            $out.bgiBrokenReason = if ($sigBgiBroken) {{ $sigBgiBroken.Reason }} else {{ '' }}\n\
+            \n\
             $out | ConvertTo-Json -Depth 5 -Compress\n"
         );
 
@@ -5152,6 +5499,15 @@ mod tests {
         assert_eq!(res["nkasWaitOk"], true);
         assert_eq!(res["nkasTakeoverStatus"], "bot_aborted");
         assert_eq!(res["hsrNullTracker"], true);
+        assert_eq!(res["bgiAbortOverDoneStatus"], "bot_aborted");
+        assert_eq!(res["zzzAbortOverDoneStatus"], "bot_aborted");
+        assert_eq!(res["bgiRetryOkKind"], "success");
+        assert_eq!(res["bgiBrokenStatus"], "error");
+        assert_eq!(res["bgiBrokenCode"], 7);
+        let broken_reason = res["bgiBrokenReason"].as_str().unwrap_or("");
+        assert!(broken_reason.contains("Craft Condensed Resin failed"), "reason={broken_reason}");
+        assert!(broken_reason.contains("missing ScriptGroup file"), "reason={broken_reason}");
+        assert!(broken_reason.contains("Daily commission rewards were not claimed"), "reason={broken_reason}");
     }
 
     #[cfg(windows)]

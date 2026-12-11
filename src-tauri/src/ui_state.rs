@@ -1595,6 +1595,7 @@ mod ts_bindings_codegen {
         register::<crate::runner::RunnerStateEvent>(&mut decls);
         register::<crate::runner::ScheduleInfo>(&mut decls);
         register::<crate::runner::LogFileContent>(&mut decls);
+        register::<crate::runner::LogSession>(&mut decls);
         register::<crate::runner::ScreenshotEntry>(&mut decls);
         register::<crate::runner::BotUpdateInfo>(&mut decls);
         register::<crate::runner::HalcyonUpdateInfo>(&mut decls);
@@ -1608,8 +1609,11 @@ mod ts_bindings_codegen {
         register::<crate::setup_manager::BackupImportResult>(&mut decls);
 
         // bot_config.rs
+        register::<crate::bot_config::BetterGiAvatarInfo>(&mut decls);
+        register::<crate::bot_config::BetterGiCombatStrategy>(&mut decls);
         register::<crate::bot_config::BetterGiOneDragonTask>(&mut decls);
         register::<crate::bot_config::BetterGiSettings>(&mut decls);
+        register::<crate::bot_config::BetterGiStrategySummary>(&mut decls);
         register::<crate::bot_config::March7thSettings>(&mut decls);
         register::<crate::bot_config::OneDragonAppToggle>(&mut decls);
         register::<crate::bot_config::OneDragonSettings>(&mut decls);

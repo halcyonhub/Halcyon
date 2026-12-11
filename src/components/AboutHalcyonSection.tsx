@@ -24,7 +24,7 @@ import { useVisualPrefs } from "../lib/preferences";
 import { isTauriEnv, type EnvironmentScan } from "../lib/tauri";
 import { GAMES, cn, type GameId } from "../lib/utils";
 
-const FALLBACK_APP_VERSION = "0.6.15";
+const FALLBACK_APP_VERSION = "0.7.0";
 const RELEASES_URL = "https://github.com/halcyonhub/Halcyon/releases";
 const LICENSE_URL = "https://github.com/halcyonhub/Halcyon/blob/main/LICENSE";
 const THIRD_PARTY_NOTICES_URL =
@@ -172,6 +172,7 @@ const TELEMETRY_METRICS = [
 
 export interface AboutHalcyonSectionProps {
   scan: EnvironmentScan | null;
+  halcyonUpdateAvailable?: string | null;
   onOpenUpdates: () => void;
 }
 
@@ -183,24 +184,24 @@ const BAYER4_FLAT: readonly number[] = [
   15,  7, 13,  5,
 ];
 
-// Cozy Dark planet palette: shadowed indigo-charcoal -> twilight slate -> warm sand-cream (#d6c8b4 -> #e6ddd0)
+// Blue-slate planet palette: deep midnight slate -> twilight steel -> icy starlight (#bad6f5 -> #eef4fb)
 const DARK_PLANET_PALETTE: ReadonlyArray<readonly [number, number, number, number]> = [
   [0, 0, 0, 0],
-  [40, 41, 58, 198],
-  [82, 81, 98, 224],
-  [160, 150, 136, 240],
-  [214, 200, 180, 250],
-  [230, 221, 208, 255],
+  [28, 36, 54, 198],
+  [64, 80, 108, 224],
+  [126, 152, 184, 240],
+  [186, 214, 245, 250],
+  [238, 244, 251, 255],
 ];
 
-// Cozy Dark ring palette: subtle mineral champagne warmth echoing Halcyon's signature accents
+// Blue-slate ring palette: cool mineral silver-blue echoing Halcyon's midnight slate accents
 const DARK_RING_PALETTE: ReadonlyArray<readonly [number, number, number, number]> = [
   [0, 0, 0, 0],
-  [46, 46, 62, 178],
-  [98, 94, 104, 214],
-  [174, 160, 138, 234],
-  [218, 198, 166, 248],
-  [234, 223, 204, 255],
+  [34, 44, 66, 178],
+  [80, 100, 130, 214],
+  [143, 178, 214, 234],
+  [190, 220, 248, 248],
+  [230, 244, 255, 255],
 ];
 
 // Light theme ink-engraving palettes
@@ -247,8 +248,8 @@ const DARK_PLANET_U32 = packPaletteU32(DARK_PLANET_PALETTE);
 const DARK_RING_U32 = packPaletteU32(DARK_RING_PALETTE);
 const LIGHT_PLANET_U32 = packPaletteU32(LIGHT_PLANET_PALETTE);
 const LIGHT_RING_U32 = packPaletteU32(LIGHT_RING_PALETTE);
-// Shadowed indigo-charcoal planetary core (occludes background stars & back ring cleanly)
-const DARK_CORE_U32 = packRgbaU32(22, 21, 29, 238);
+// Shadowed midnight-slate planetary core (occludes background stars & back ring cleanly)
+const DARK_CORE_U32 = packRgbaU32(16, 20, 30, 238);
 const LIGHT_CORE_U32 = packRgbaU32(236, 232, 224, 230);
 
 // 1024-entry trig LUT so per-frame cloud drift and ring shimmer do zero Math.sin/Math.cos calls
@@ -866,10 +867,10 @@ function DitheredOrbitalPlanetInner() {
 
         if (minGx <= maxGx && minGy <= maxGy) {
           const peakMix = (isLight ? 0.24 : 0.42) * hoverStrength;
-          // Warm starlight cream (#f7f1e5) in Cozy Dark; rich warm sepia ink in Light mode
-          const targetR = isLight ? 46 : 247;
-          const targetG = isLight ? 37 : 241;
-          const targetB = isLight ? 28 : 229;
+          // Cool starlight (#eef4fb) in dark blue-slate theme; deep slate ink in Light mode
+          const targetR = isLight ? 36 : 238;
+          const targetG = isLight ? 46 : 244;
+          const targetB = isLight ? 62 : 251;
 
           for (let gy = minGy; gy <= maxGy; gy++) {
             const dy = gy + 0.5 - cursorGy;
@@ -931,9 +932,9 @@ function DitheredOrbitalPlanetInner() {
       ctx.putImageData(imgData, 0, 0);
 
       // 5. Curated ASCII / Glyph Highlights (·, ∘, +, ✦) for starfield & 3D orbital dust motes
-      const creamRgb = isLight ? "52, 48, 56" : "230, 221, 208";
-      const warmRgb = isLight ? "128, 96, 46" : "214, 180, 106";
-      const starlightRgb = isLight ? "46, 37, 28" : "247, 241, 229";
+      const creamRgb = isLight ? "48, 58, 74" : "212, 228, 247";
+      const warmRgb = isLight ? "66, 104, 154" : "143, 211, 255";
+      const starlightRgb = isLight ? "32, 42, 58" : "238, 244, 251";
 
       ctx.save();
       ctx.textAlign = "center";
@@ -1232,6 +1233,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 export function AboutHalcyonSection({
   scan,
+  halcyonUpdateAvailable,
   onOpenUpdates,
 }: AboutHalcyonSectionProps) {
   const {
@@ -1336,13 +1338,13 @@ export function AboutHalcyonSection({
           showDitherSurface && "surface-dot-grid"
         )}
       >
-        {/* Layered warm mineral & starlight atmospheric auras */}
+        {/* Layered blue-slate & starlight atmospheric auras */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 rounded-[inherit]"
           style={{
             background:
-              "radial-gradient(ellipse 68% 66% at 88% 8%, rgba(214, 180, 106, 0.085) 0%, rgba(230, 221, 208, 0.028) 46%, transparent 74%), radial-gradient(ellipse 56% 52% at 6% 100%, rgba(126, 151, 184, 0.055) 0%, transparent 72%)",
+              "radial-gradient(ellipse 68% 66% at 88% 8%, color-mix(in srgb, var(--tone-info) 9%, transparent) 0%, color-mix(in srgb, var(--text-primary) 3%, transparent) 46%, transparent 74%), radial-gradient(ellipse 56% 52% at 6% 100%, color-mix(in srgb, var(--tone-info) 5.5%, transparent) 0%, transparent 72%)",
           }}
         />
         {/* Delicate Bayer dither horizon texture grounding the lower edge */}
@@ -1376,7 +1378,7 @@ export function AboutHalcyonSection({
         >
           {/* Emblem + Editorial Wordmark + Quiet Borderless Metadata */}
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-5">
-            <div className="group/emblem relative flex h-[68px] w-[68px] shrink-0 items-center justify-center rounded-2xl border border-white/[0.085] bg-[#161519] shadow-[inset_0_1px_0_rgba(255,248,235,0.1),0_14px_30px_-14px_rgba(0,0,0,0.82)]">
+            <div className="group/emblem relative flex h-[68px] w-[68px] shrink-0 items-center justify-center rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-icon-well)] shadow-[inset_0_1px_0_var(--surface-highlight),0_14px_30px_-14px_rgba(2,4,10,0.78)]">
               <div
                 aria-hidden="true"
                 className={cn(
@@ -1385,7 +1387,7 @@ export function AboutHalcyonSection({
                 )}
                 style={{
                   background:
-                    "radial-gradient(circle at 50% 45%, rgba(214, 180, 106, 0.22) 0%, rgba(230, 221, 208, 0.08) 42%, transparent 72%)",
+                    "radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--tone-info) 22%, transparent) 0%, color-mix(in srgb, var(--text-primary) 8%, transparent) 42%, transparent 72%)",
                 }}
               />
               <HalcyonLogo
@@ -1406,7 +1408,28 @@ export function AboutHalcyonSection({
                 <span className="tabular-nums-ui text-[12px] text-[var(--text-muted)]">
                   v{appVersion}
                 </span>
-                <span aria-hidden="true" className="text-[12px] text-white/[0.18]">
+                {halcyonUpdateAvailable && (
+                  <>
+                    <span aria-hidden="true" className="text-[12px] text-[var(--text-subtle)]/45">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenUpdates}
+                      className="btn-press font-mono-tech tabular-nums-ui inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--tone-warning)] hover:brightness-110"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
+                      <span>
+                        {halcyonUpdateAvailable.startsWith("v") ||
+                        halcyonUpdateAvailable.startsWith("V")
+                          ? halcyonUpdateAvailable
+                          : `v${halcyonUpdateAvailable}`}{" "}
+                        available
+                      </span>
+                    </button>
+                  </>
+                )}
+                <span aria-hidden="true" className="text-[12px] text-[var(--text-subtle)]/45">
                   ·
                 </span>
                 <span className="text-[11.5px] text-[var(--text-subtle)]">
@@ -1443,7 +1466,7 @@ export function AboutHalcyonSection({
               onClick={() => openExternalUrl(RELEASES_URL)}
               whileTap={animationsEnabled ? { scale: 0.97 } : undefined}
               transition={{ duration: 0.14, ease: gentleEase }}
-              className="group/rel inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_rgba(255,248,235,0.04)] transition-[background-color,border-color] duration-150 ease-out hover:border-[#e6ddd0]/20 hover:bg-white/[0.055]"
+              className="group/rel inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] transition-[background-color,border-color] duration-150 ease-out hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
             >
               <span>Release notes</span>
               <ArrowUpRight
@@ -1462,10 +1485,10 @@ export function AboutHalcyonSection({
       <motion.section
         {...reveal(0.05)}
         aria-label="Halcyon platform highlights"
-        className="border-y border-white/[0.06] py-1"
+        className="border-y border-[var(--border-subtle)] py-1"
       >
         <NumberFlowGroup>
-          <div className="grid grid-cols-2 divide-y divide-white/[0.06] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+          <div className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
             {TELEMETRY_METRICS.map((metric, idx) => (
               <div
                 key={metric.id}
@@ -1473,7 +1496,7 @@ export function AboutHalcyonSection({
                   "px-4 py-3.5 sm:py-4",
                   idx === 0 && "sm:pl-1.5",
                   idx === TELEMETRY_METRICS.length - 1 && "sm:pr-1.5",
-                  idx % 2 === 1 && "border-l border-white/[0.06] sm:border-l-0"
+                  idx % 2 === 1 && "border-l border-[var(--border-subtle)] sm:border-l-0"
                 )}
               >
                 <div className="font-brand tabular-nums-ui text-[25px] font-semibold leading-none tracking-[-0.03em] text-[var(--text-primary)]">
@@ -1515,9 +1538,9 @@ export function AboutHalcyonSection({
                 onClick={() => openExternalUrl(item.url)}
                 whileTap={animationsEnabled ? { scale: 0.985 } : undefined}
                 transition={{ duration: 0.14, ease: gentleEase }}
-                className="group flex items-start gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5 text-left transition-[background-color,border-color] duration-150 ease-out hover:border-[#e6ddd0]/20 hover:bg-white/[0.045]"
+                className="group flex items-start gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/75 p-3.5 text-left transition-[background-color,border-color] duration-150 ease-out hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
               >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-white/[0.035] text-[var(--text-secondary)] transition-[color,border-color,background-color] duration-150 ease-out group-hover:border-[#e6ddd0]/15 group-hover:bg-white/[0.055] group-hover:text-[var(--text-primary)]">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-icon-well)] text-[var(--text-secondary)] transition-[color,border-color,background-color] duration-150 ease-out group-hover:border-[var(--border-strong)] group-hover:bg-[var(--bg-hover)] group-hover:text-[var(--text-primary)]">
                   <Icon className="h-4 w-4" />
                 </span>
                 <span className="min-w-0 flex-1">
@@ -1542,8 +1565,8 @@ export function AboutHalcyonSection({
           })}
 
           {/* 6th Tile: License & Notices with clean non-nested inline Third-Party Notices link */}
-          <div className="group relative flex items-start gap-3 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5 text-left transition-[background-color,border-color] duration-150 ease-out hover:border-[#e6ddd0]/20 hover:bg-white/[0.045]">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-white/[0.035] text-[var(--text-secondary)] transition-[color,border-color,background-color] duration-150 ease-out group-hover:border-[#e6ddd0]/15 group-hover:bg-white/[0.055] group-hover:text-[var(--text-primary)]">
+          <div className="group relative flex items-start gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/75 p-3.5 text-left transition-[background-color,border-color] duration-150 ease-out hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-icon-well)] text-[var(--text-secondary)] transition-[color,border-color,background-color] duration-150 ease-out group-hover:border-[var(--border-strong)] group-hover:bg-[var(--bg-hover)] group-hover:text-[var(--text-primary)]">
               <ShieldCheck className="h-4 w-4" />
             </span>
             <div className="min-w-0 flex-1">
@@ -1565,13 +1588,13 @@ export function AboutHalcyonSection({
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--text-muted)]">
                 <span>AGPL-3.0 license</span>
-                <span aria-hidden="true" className="text-white/[0.16]">
+                <span aria-hidden="true" className="text-[var(--text-subtle)]/45">
                   ·
                 </span>
                 <button
                   type="button"
                   onClick={() => openExternalUrl(THIRD_PARTY_NOTICES_URL)}
-                  className="relative z-10 underline decoration-white/[0.18] underline-offset-2 transition-colors duration-150 hover:text-[var(--text-primary)] hover:decoration-[#e6ddd0]/50"
+                  className="relative z-10 underline decoration-[var(--border-strong)] underline-offset-2 transition-colors duration-150 hover:text-[var(--text-primary)] hover:decoration-[var(--text-primary)]"
                 >
                   Third-party notices
                 </button>
@@ -1617,7 +1640,7 @@ export function AboutHalcyonSection({
                       ? `${engine.name} (detected locally) — open GitHub repository`
                       : `Open ${engine.name} on GitHub`
                   }
-                  className="group flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5 text-left transition-[background-color,border-color] duration-150 ease-out hover:border-[#e6ddd0]/20 hover:bg-white/[0.045]"
+                  className="group flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/75 px-3.5 py-2.5 text-left transition-[background-color,border-color] duration-150 ease-out hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
                     <span
@@ -1631,14 +1654,14 @@ export function AboutHalcyonSection({
                       {engine.name}
                     </span>
                     {engine.badge && (
-                      <span className="shrink-0 rounded border border-white/[0.08] bg-white/[0.04] px-1.5 py-[1px] text-[10px] font-medium leading-tight text-[var(--text-muted)]">
+                      <span className="shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-[1px] text-[10px] font-medium leading-tight text-[var(--text-muted)]">
                         {engine.badge}
                       </span>
                     )}
                   </span>
 
                   <span className="flex shrink-0 items-center gap-1.5">
-                    <span className="rounded-md border border-white/[0.06] bg-white/[0.025] px-2 py-0.5 text-[11px] text-[var(--text-muted)]">
+                    <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-glyph-well)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]">
                       {engine.gameTag}
                     </span>
                     <ArrowUpRight
@@ -1661,7 +1684,7 @@ export function AboutHalcyonSection({
               return (
                 <div
                   key={item.gameId}
-                  className="flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.045] bg-white/[0.012] px-3.5 py-2.5"
+                  className="flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 px-3.5 py-2.5"
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
                     <span
@@ -1672,7 +1695,7 @@ export function AboutHalcyonSection({
                       {item.name}
                     </span>
                   </span>
-                  <span className="shrink-0 rounded-md border border-white/[0.055] bg-white/[0.02] px-2 py-0.5 text-[11px] text-[var(--text-subtle)]">
+                  <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-glyph-well)] px-2 py-0.5 text-[11px] text-[var(--text-subtle)]">
                     {item.gameTag}
                   </span>
                 </div>
@@ -1685,17 +1708,17 @@ export function AboutHalcyonSection({
       {/* 5. Minimal Colophon Footer */}
       <motion.footer
         {...reveal(0.16)}
-        className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4 text-[11.5px] text-[var(--text-subtle)]"
+        className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-4 text-[11.5px] text-[var(--text-subtle)]"
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="font-medium text-[var(--text-muted)]">Halcyon</span>
-          <span aria-hidden="true" className="text-white/[0.16]">
+          <span aria-hidden="true" className="text-[var(--text-subtle)]/45">
             ·
           </span>
           <span>
             Crafted by <span className="text-[var(--text-muted)]">zequen</span>
           </span>
-          <span aria-hidden="true" className="text-white/[0.16]">
+          <span aria-hidden="true" className="text-[var(--text-subtle)]/45">
             ·
           </span>
           <span>Cozy Dark</span>
@@ -1706,10 +1729,10 @@ export function AboutHalcyonSection({
           onClick={handleCopyDiagnostics}
           whileTap={animationsEnabled ? { scale: 0.97 } : undefined}
           transition={{ duration: 0.14, ease: gentleEase }}
-          className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 text-[11px] font-medium text-[var(--text-muted)] transition-[background-color,border-color,color] duration-150 ease-out hover:border-[#e6ddd0]/20 hover:bg-white/[0.045] hover:text-[var(--text-primary)]"
+          className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)]/75 px-2.5 text-[11px] font-medium text-[var(--text-muted)] transition-[background-color,border-color,color] duration-150 ease-out hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
         >
           {copiedDiagnostics ? (
-            <Check className="h-3 w-3 text-[#82be90]" />
+            <Check className="h-3 w-3 text-[var(--tone-success)]" />
           ) : (
             <Copy className="h-3 w-3" />
           )}

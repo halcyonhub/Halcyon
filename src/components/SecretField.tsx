@@ -107,7 +107,7 @@ export function SecretField({
   return (
     <div
       className={cn(
-        "group/secret relative flex items-center rounded-lg border bg-[var(--bg-canvas)] transition-colors duration-150 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-[rgba(236,231,223,0.28)]",
+        "group/secret relative flex items-center rounded-lg border bg-[var(--bg-canvas)] transition-colors duration-150 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-[rgba(143,211,255,0.55)]",
         focused
           ? "border-[var(--border-strong)]"
           : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]/70",
@@ -166,7 +166,7 @@ export function SecretField({
           <span
             className={cn(
               "font-mono-tech shrink-0 rounded-sm text-[11.5px] text-[var(--text-muted)] transition-colors duration-100",
-              veiled && hasSelection && "bg-[#d6b46a]/15 text-[var(--text-secondary)]"
+              veiled && hasSelection && "bg-[var(--tone-warning)]/15 text-[var(--text-secondary)]"
             )}
           >
             {safePrefix}
@@ -176,8 +176,8 @@ export function SecretField({
         )}
         <span
           className={cn(
-            "font-mono-tech inline-flex min-w-0 flex-1 items-center overflow-hidden whitespace-nowrap rounded-sm text-[13px] tracking-[0.12em] text-[#d6b46a]/80 select-none transition-colors duration-100",
-            veiled && hasSelection && "bg-[#d6b46a]/15 text-[#d6b46a]"
+            "font-mono-tech inline-flex min-w-0 flex-1 items-center overflow-hidden whitespace-nowrap rounded-sm text-[13px] tracking-[0.12em] text-[var(--tone-warning)]/80 select-none transition-colors duration-100",
+            veiled && hasSelection && "bg-[var(--tone-warning)]/15 text-[var(--tone-warning)]"
           )}
           style={
             shouldFadeRight

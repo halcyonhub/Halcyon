@@ -1,38 +1,38 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #131215;
-  --bg-sidebar: #17151a;
-  --bg-surface: #1e1c22;
-  --bg-notes-card: #211f26;
-  --bg-elevated: #232028;
-  --bg-hover: #26232b;
-  --bg-banner: #1a181e;
-  --bg-recessed: rgba(19, 18, 21, 0.38);
-  --bg-icon-well: #242129;
-  --bg-glyph-well: rgba(255, 248, 235, 0.04);
-  --border-hairline: rgba(255, 248, 235, 0.06);
-  --border-subtle: rgba(255, 248, 235, 0.045);
-  --border-strong: rgba(255, 248, 235, 0.11);
-  --surface-highlight: rgba(255, 248, 235, 0.05);
-  --text-primary: #ece7df;
-  --text-secondary: #c5beb4;
-  --text-muted: #9e9890;
-  --text-subtle: #89827b;
-  --btn-primary-bg: #d7d0c5;
-  --btn-primary-text: #131215;
-  --btn-primary-hover: #e3dcd2;
-  --switch-on-bg: #6f9579;
-  --switch-thumb-on: #f4f0e8;
-  --seg-active-bg: #2d2a34;
-  --danger-bg: #2b1a1d;
-  --danger-border: rgba(232, 132, 142, 0.24);
-  --danger-text: #eba5ad;
-  --danger-hover: #352024;
-  --tone-success: #82be90;
-  --tone-warning: #d6b46a;
-  --tone-error: #eba5ad;
-  --tone-info: #7e97b8;
+  --bg-canvas: #0b0e14;
+  --bg-sidebar: #0f121a;
+  --bg-surface: #141822;
+  --bg-notes-card: #171c28;
+  --bg-elevated: #1a202e;
+  --bg-hover: #212738;
+  --bg-banner: #121620;
+  --bg-recessed: rgba(9, 11, 16, 0.52);
+  --bg-icon-well: #1b2130;
+  --bg-glyph-well: rgba(186, 214, 245, 0.05);
+  --border-hairline: rgba(186, 214, 245, 0.095);
+  --border-subtle: rgba(186, 214, 245, 0.065);
+  --border-strong: rgba(143, 211, 255, 0.22);
+  --surface-highlight: rgba(230, 244, 255, 0.065);
+  --text-primary: #eef4fb;
+  --text-secondary: #c5d2e3;
+  --text-muted: #9aa7bc;
+  --text-subtle: #8493ab;
+  --btn-primary-bg: #e4eefb;
+  --btn-primary-text: #090b10;
+  --btn-primary-hover: #f2f7ff;
+  --switch-on-bg: #4fa376;
+  --switch-thumb-on: #eef6ff;
+  --seg-active-bg: #232d45;
+  --danger-bg: #26161d;
+  --danger-border: rgba(242, 159, 168, 0.26);
+  --danger-text: #f29fa8;
+  --danger-hover: #301b24;
+  --tone-success: #7fd19c;
+  --tone-warning: #e5bf6a;
+  --tone-error: #f29fa8;
+  --tone-info: #8fd3ff;
   --tone-morimens: #8fb5b0;
   --realm-chaos: #d6b46a;
   --realm-aequor: #75a3cf;
@@ -87,16 +87,16 @@
   --fgo-buster: #d67d6b;
   --fgo-quick: #74bfa9;
   --fgo-extra: #a696d6;
-  --shadow-popover: 0 20px 48px -12px rgba(0, 0, 0, 0.62);
-  --shadow-modal: 0 28px 72px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 248, 235, 0.07);
-  --shadow-curtain: -10px 0 26px -16px rgba(0, 0, 0, 0.58);
-  --seg-active-shadow: inset 0 1px 0 rgba(255, 248, 235, 0.08), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-popover: 0 20px 48px -12px rgba(2, 4, 10, 0.72), 0 0 0 1px rgba(186, 214, 245, 0.07);
+  --shadow-modal: 0 28px 72px -12px rgba(2, 4, 10, 0.82), 0 0 0 1px rgba(186, 214, 245, 0.09);
+  --shadow-curtain: -10px 0 26px -14px rgba(2, 4, 10, 0.68);
+  --seg-active-shadow: inset 0 1px 0 rgba(186, 214, 245, 0.1), 0 1px 2px rgba(2, 4, 10, 0.36);
   --font-display: "Bricolage Grotesque", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-sans: "IBM Plex Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
-  --dither-dot: rgba(236, 231, 223, 0.09);
-  --scrollbar-thumb: rgba(236, 231, 223, 0.14);
-  --scrollbar-thumb-hover: rgba(236, 231, 223, 0.28);
+  --dither-dot: rgba(186, 214, 245, 0.09);
+  --scrollbar-thumb: rgba(143, 211, 255, 0.22);
+  --scrollbar-thumb-hover: rgba(143, 211, 255, 0.40);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
@@ -132,9 +132,9 @@ body,
   letter-spacing: -0.025em;
 }
 
-/* Cozy dark browser surface polish: warm selection, caret & keyboard focus ring */
+/* Midnight slate browser surface polish: cool cobalt selection, caret & keyboard focus ring */
 ::selection {
-  background-color: rgba(214, 180, 106, 0.24);
+  background-color: rgba(59, 107, 224, 0.34);
   color: var(--text-primary);
 }
 
@@ -151,7 +151,7 @@ textarea:focus-visible,
 [role="switch"]:focus-visible,
 [role="checkbox"]:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid rgba(236, 231, 223, 0.28);
+  outline: 2px solid rgba(143, 211, 255, 0.55);
   outline-offset: 2px;
 }
 
@@ -209,13 +209,13 @@ textarea:focus-visible,
   /* Slightly lifted focal surface (e.g., HoYoLAB Real-Time Notes card on Game pages) */
   .surface-card-lifted {
     background-color: var(--bg-notes-card);
-    border: 1px solid rgba(255, 248, 235, 0.08);
+    border: 1px solid rgba(186, 214, 245, 0.11);
     box-shadow:
-      inset 0 1px 0 rgba(255, 248, 235, 0.06),
-      0 8px 22px -16px rgba(0, 0, 0, 0.55);
+      inset 0 1px 0 rgba(230, 244, 255, 0.075),
+      0 8px 22px -16px rgba(2, 4, 10, 0.68);
   }
 
-  /* Subtle corner micro-dot card surface texture (Cozy Dark editorial craft) */
+  /* Subtle corner micro-dot card surface texture (Midnight Slate editorial craft) */
   .surface-dot-grid {
     position: relative;
   }
@@ -227,7 +227,7 @@ textarea:focus-visible,
     pointer-events: none;
     border-radius: inherit;
     background-image: radial-gradient(
-      rgba(230, 221, 208, 0.055) 1px,
+      rgba(186, 214, 245, 0.065) 1px,
       transparent 1px
     );
     background-size: 11px 11px;
@@ -286,9 +286,9 @@ textarea:focus-visible,
       );
       transform: translateY(-2px);
       box-shadow:
-        inset 0 1px 0 rgba(255, 250, 240, 0.08),
+        inset 0 1px 0 rgba(230, 244, 255, 0.09),
         0 0 0 1px color-mix(in srgb, var(--card-accent, transparent) 22%, transparent),
-        0 10px 24px -12px rgba(0, 0, 0, 0.72);
+        0 10px 24px -12px rgba(2, 4, 10, 0.78);
     }
   }
 
@@ -307,12 +307,12 @@ textarea:focus-visible,
 /* Tactile primary CTA button: subtle top specular edge & soft elevation */
 .btn-tactile {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    0 1px 2px rgba(0, 0, 0, 0.26);
+    inset 0 1px 0 rgba(230, 244, 255, 0.2),
+    0 1px 2px rgba(2, 4, 10, 0.34);
 }
 
 .btn-tactile:active:not(:disabled) {
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2);
+  box-shadow: inset 0 1px 2px rgba(2, 4, 10, 0.28);
 }
 
 /* YouTube-style skeleton loading shimmer (GPU-composited transform) */
@@ -431,7 +431,7 @@ textarea:focus-visible,
   }
 }
 
-/* Orbiting glow border for Onboarding "Get started" CTA — GPU-composited warm ivory/gold rim */
+/* Orbiting glow border for Onboarding "Get started" CTA — GPU-composited midnight cobalt/mist rim */
 @keyframes orbitGlowSpin {
   to {
     transform: rotate(360deg);
@@ -445,8 +445,8 @@ textarea:focus-visible,
   padding: 1.25px;
   overflow: hidden;
   isolation: isolate;
-  background: rgba(255, 248, 235, 0.08);
-  box-shadow: 0 0 18px -6px rgba(214, 180, 106, 0.26);
+  background: rgba(186, 214, 245, 0.09);
+  box-shadow: 0 0 18px -6px rgba(143, 211, 255, 0.28);
   transition: box-shadow 180ms ease;
 }
 
@@ -456,12 +456,12 @@ textarea:focus-visible,
   inset: -120%;
   background: conic-gradient(
     from 0deg,
-    rgba(255, 248, 235, 0.08) 0deg,
-    rgba(255, 248, 235, 0.08) 235deg,
-    rgba(214, 180, 106, 0.56) 288deg,
-    rgba(236, 231, 223, 0.94) 326deg,
-    rgba(214, 180, 106, 0.44) 352deg,
-    rgba(255, 248, 235, 0.08) 360deg
+    rgba(186, 214, 245, 0.08) 0deg,
+    rgba(186, 214, 245, 0.08) 235deg,
+    rgba(59, 107, 224, 0.62) 288deg,
+    rgba(143, 211, 255, 0.94) 326deg,
+    rgba(59, 107, 224, 0.46) 352deg,
+    rgba(186, 214, 245, 0.08) 360deg
   );
   animation: orbitGlowSpin 3.8s linear infinite;
   will-change: transform;
@@ -476,18 +476,18 @@ textarea:focus-visible,
 
 @media (hover: hover) and (pointer: fine) {
   .glow-cta-wrap:hover {
-    box-shadow: 0 0 22px -4px rgba(214, 180, 106, 0.44);
+    box-shadow: 0 0 22px -4px rgba(143, 211, 255, 0.44);
   }
 }
 
-/* Cozy dark Sonner toast overrides */
+/* Midnight slate Sonner toast overrides */
 [data-sonner-toast] {
   background: var(--bg-surface) !important;
-  border: 1px solid rgba(255, 248, 235, 0.08) !important;
+  border: 1px solid rgba(186, 214, 245, 0.11) !important;
   color: var(--text-primary) !important;
   box-shadow:
     inset 0 1px 0 var(--surface-highlight),
-    0 12px 30px -12px rgba(0, 0, 0, 0.65) !important;
+    0 12px 30px -12px rgba(2, 4, 10, 0.74) !important;
   border-radius: 12px !important;
   max-width: 360px !important;
   padding: 12px 34px 12px 14px !important;
@@ -720,11 +720,22 @@ textarea:focus-visible,
 }
 
 .sidebar-shell {
-  transition: width 220ms var(--ease-drawer);
+  transition:
+    width 220ms var(--ease-drawer),
+    transform 220ms var(--ease-drawer);
+}
+
+.sidebar-shell[data-animating="true"] {
+  will-change: transform;
 }
 
 .sidebar-curtain-page {
   box-shadow: var(--shadow-curtain);
+  transition: transform 220ms var(--ease-drawer);
+}
+
+.sidebar-curtain-page[data-animating="true"] {
+  will-change: transform;
 }
 
 .no-scrollbar {
@@ -833,7 +844,7 @@ main .overflow-y-auto.px-7:not(.no-scrollbar) {
 }
 
 :root[data-reduce-motion="true"] .glow-cta-wrap {
-  background: rgba(255, 248, 235, 0.14) !important;
+  background: rgba(186, 214, 245, 0.16) !important;
   box-shadow: none !important;
 }
 
@@ -878,7 +889,7 @@ main .overflow-y-auto.px-7:not(.no-scrollbar) {
   --xy-controls-button-color-hover-default: var(--text-primary);
   --xy-controls-button-border-color-default: var(--border-hairline);
   --xy-minimap-background-color-default: var(--bg-sidebar);
-  --xy-minimap-mask-background-color-default: rgba(10, 10, 10, 0.55);
+  --xy-minimap-mask-background-color-default: rgba(7, 9, 14, 0.62);
 }
 
 .halcyon-flow .react-flow__controls {
@@ -886,7 +897,7 @@ main .overflow-y-auto.px-7:not(.no-scrollbar) {
   border: 1px solid var(--border-hairline);
   background: var(--bg-surface);
   overflow: hidden;
-  box-shadow: 0 8px 20px -12px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 8px 20px -12px rgba(2, 4, 10, 0.62);
 }
 
 .halcyon-flow .react-flow__controls-button {
@@ -934,7 +945,7 @@ main .overflow-y-auto.px-7:not(.no-scrollbar) {
 
 .routine-node-running {
   position: relative;
-  box-shadow: 0 10px 26px -12px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 10px 26px -12px rgba(2, 4, 10, 0.7);
 }
 
 .routine-node-running::after {
@@ -943,7 +954,7 @@ main .overflow-y-auto.px-7:not(.no-scrollbar) {
   inset: -1px;
   border-radius: inherit;
   pointer-events: none;
-  box-shadow: 0 0 0 4px rgba(126, 151, 184, 0.34);
+  box-shadow: 0 0 0 4px rgba(143, 211, 255, 0.32);
   animation: routineNodePulse 1.8s ease-in-out infinite;
   will-change: transform, opacity;
 }

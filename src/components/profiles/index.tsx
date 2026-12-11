@@ -110,6 +110,7 @@ export function GameProfileTab({
       try {
         let next: CachedEntry;
         let fetchedAt = "";
+        let cacheable = false;
         if (
           targetGameId === "GenshinImpact" ||
           targetGameId === "StarRail" ||
@@ -118,25 +119,33 @@ export function GameProfileTab({
           const res = await fetchHoyoProfile(targetGameId);
           fetchedAt = res.fetched_at;
           next = { fetchedAtMs: Date.now(), hoyo: res };
+          cacheable = res.connected && res.profile != null;
         } else if (targetGameId === "Arknights") {
           const res = await fetchArknightsProfile();
           fetchedAt = res.fetched_at;
           next = { fetchedAtMs: Date.now(), arknights: res };
+          cacheable = res.connected && res.profile != null;
         } else if (targetGameId === "Endfield") {
           const res = await fetchEndfieldProfile();
           fetchedAt = res.fetched_at;
           next = { fetchedAtMs: Date.now(), endfield: res };
+          cacheable = res.connected && res.profile != null;
         } else if (targetGameId === "Nikke") {
           const res = await fetchNikkeProfile();
           fetchedAt = res.fetched_at;
           next = { fetchedAtMs: Date.now(), nikke: res };
+          cacheable = res.connected && res.profile != null;
         } else {
           if (mountedRef.current && requestIdRef.current === reqId) {
             onSyncRef.current?.(false);
           }
           return;
         }
-        profileCache.set(targetGameId, next);
+        if (cacheable) {
+          profileCache.set(targetGameId, next);
+        } else {
+          profileCache.delete(targetGameId);
+        }
         if (!mountedRef.current || requestIdRef.current !== reqId) return;
         setEntry(next);
         onSyncRef.current?.(false, fetchedAt);

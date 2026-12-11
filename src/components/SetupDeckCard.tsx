@@ -244,7 +244,7 @@ function DeployedBadge({
           damping: 14,
           delay: BADGE_DELAY,
         }}
-        className="absolute inset-0 rounded-full bg-[var(--text-primary)] shadow-[0_0_12px_rgba(236,231,223,0.18)]"
+        className="absolute inset-0 rounded-full bg-[var(--text-primary)] shadow-[0_0_12px_rgba(186,214,245,0.22)]"
       />
       <svg
         className="relative size-[11px] text-[var(--bg-canvas)]"
@@ -590,9 +590,9 @@ function MatrixField({
     let height = 0;
     let imgData: ImageData | null = null;
     let u32: Uint32Array | null = null;
-    let litShimmerLut = buildMatrixShimmerLut([126, 151, 184], 0.58);
-    let crestShimmerLut = buildMatrixShimmerLut([220, 224, 226], 0.58);
-    let dimLut = buildMatrixDimLut([236, 231, 223]);
+    let litShimmerLut = buildMatrixShimmerLut([143, 211, 255], 0.58);
+    let crestShimmerLut = buildMatrixShimmerLut([220, 232, 245], 0.58);
+    let dimLut = buildMatrixDimLut([238, 244, 251]);
 
     const drawFrame = () => {
       if (width <= 0 || height <= 0 || !imgData || !u32) return;
@@ -760,17 +760,17 @@ function MatrixField({
       canvas.style.color = accent;
       const accentCss = getComputedStyle(canvas).color || accent;
       const baseCss = wrapper
-        ? getComputedStyle(wrapper).color || "rgb(236, 231, 223)"
-        : "rgb(236, 231, 223)";
+        ? getComputedStyle(wrapper).color || "rgb(238, 244, 251)"
+        : "rgb(238, 244, 251)";
 
-      const baseRgb = parseCssColorRgb(baseCss, [236, 231, 223]);
+      const baseRgb = parseCssColorRgb(baseCss, [238, 244, 251]);
       const accentRgb = failed
         ? baseRgb
-        : parseCssColorRgb(accentCss, [126, 151, 184]);
+        : parseCssColorRgb(accentCss, [143, 211, 255]);
       const crestRgb: [number, number, number] = [
-        Math.round(accentRgb[0] + (242 - accentRgb[0]) * 0.68),
-        Math.round(accentRgb[1] + (237 - accentRgb[1]) * 0.68),
-        Math.round(accentRgb[2] + (228 - accentRgb[2]) * 0.68),
+        Math.round(accentRgb[0] + (238 - accentRgb[0]) * 0.68),
+        Math.round(accentRgb[1] + (244 - accentRgb[1]) * 0.68),
+        Math.round(accentRgb[2] + (251 - accentRgb[2]) * 0.68),
       ];
 
       litShimmerLut = buildMatrixShimmerLut(accentRgb, 0.58);
@@ -1122,14 +1122,14 @@ function DeckStageCard({
           compact ? "px-3.5 py-2.5" : "px-4 py-3",
           isCompleted && "cursor-pointer",
           isFront && isError
-            ? "bg-[var(--bg-surface)] border-[#d4787e]/50 shadow-[inset_0_1px_0_rgba(255,248,235,0.07),0_18px_38px_-10px_rgba(0,0,0,0.62)]"
+            ? "bg-[var(--bg-surface)] border-[#d4787e]/50 shadow-[inset_0_1px_0_var(--surface-highlight),0_18px_38px_-10px_rgba(2,4,10,0.72)]"
             : isFront
-            ? "bg-[var(--bg-surface)] border-[var(--border-strong)] shadow-[inset_0_1px_0_rgba(255,248,235,0.09),0_18px_40px_-10px_rgba(0,0,0,0.62)]"
+            ? "bg-[var(--bg-surface)] border-[var(--border-strong)] shadow-[inset_0_1px_0_rgba(230,244,255,0.09),0_18px_40px_-10px_rgba(2,4,10,0.72)]"
             : isUpcoming
-            ? "bg-[var(--bg-sidebar)] border-[var(--border-hairline)] shadow-[0_8px_18px_-6px_rgba(0,0,0,0.42)]"
+            ? "bg-[var(--bg-sidebar)] border-[var(--border-hairline)] shadow-[0_8px_18px_-6px_rgba(2,4,10,0.52)]"
             : isSelectedTab
-            ? "bg-[var(--bg-elevated)] border-[var(--border-strong)] shadow-[inset_0_1px_0_rgba(255,248,235,0.08),0_-2px_12px_rgba(0,0,0,0.3)]"
-            : "bg-[var(--bg-elevated)] border-[var(--border-strong)]/65 shadow-[inset_0_1px_0_var(--surface-highlight),0_-2px_10px_rgba(0,0,0,0.24)]"
+            ? "bg-[var(--bg-elevated)] border-[var(--border-strong)] shadow-[inset_0_1px_0_rgba(230,244,255,0.08),0_-2px_12px_rgba(2,4,10,0.38)]"
+            : "bg-[var(--bg-elevated)] border-[var(--border-strong)]/65 shadow-[inset_0_1px_0_var(--surface-highlight),0_-2px_10px_rgba(2,4,10,0.3)]"
         )}
       >
         {stage.status === "done" && (
@@ -1545,7 +1545,7 @@ export function SetupDeckCard({
                 transformPerspective: 900,
               }}
               className={cn(
-                "surface-dot-grid absolute inset-x-0 top-0 z-[25] flex flex-col justify-between overflow-hidden rounded-[14px] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[inset_0_1px_0_rgba(255,248,235,0.09),0_20px_42px_-12px_rgba(0,0,0,0.65)]",
+                "surface-dot-grid absolute inset-x-0 top-0 z-[25] flex flex-col justify-between overflow-hidden rounded-[14px] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[inset_0_1px_0_rgba(230,244,255,0.09),0_20px_42px_-12px_rgba(2,4,10,0.74)]",
                 compact ? "px-3.5 py-2.5" : "px-4 py-3"
               )}
             >

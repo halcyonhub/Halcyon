@@ -197,9 +197,23 @@ pub(crate) fn bettergi_active_one_dragon_profile_path() -> Option<PathBuf> {
     }
 }
 
+/// Resolve March7thAssistant's active `config.yaml` path.
+/// Newer March7thAssistant releases store user config at `<root>/userdata/config.yaml`,
+/// while legacy pre-migration installs keep `<root>/config.yaml`.
+pub fn resolve_march7th_config_path(root: &Path) -> PathBuf {
+    let userdata_dir = root.join("userdata");
+    let userdata_cfg = userdata_dir.join("config.yaml");
+    if userdata_cfg.is_file() || userdata_dir.is_dir() {
+        userdata_cfg
+    } else {
+        root.join("config.yaml")
+    }
+}
+
 fn is_march7th_root_dir(dir: &Path) -> bool {
     dir.is_dir()
-        && (dir.join("config.yaml").is_file()
+        && (dir.join("userdata").join("config.yaml").is_file()
+            || dir.join("config.yaml").is_file()
             || dir.join("March7th Assistant.exe").is_file()
             || dir.join("m7a.exe").is_file()
             || dir.join("March7th Launcher.exe").is_file())
@@ -216,7 +230,9 @@ pub(crate) fn resolve_march7th_root_from(
             }
         }
         let candidates = bot_exe_candidate_dirs(exe, 2);
-        if let Some(dir) = candidates.iter().find(|d| d.join("config.yaml").is_file()) {
+        if let Some(dir) = candidates.iter().find(|d| {
+            d.join("userdata").join("config.yaml").is_file() || d.join("config.yaml").is_file()
+        }) {
             return Some(dir.clone());
         }
         if let Some(dir) = candidates.iter().find(|d| is_march7th_root_dir(d)) {
@@ -229,7 +245,8 @@ pub(crate) fn resolve_march7th_root_from(
         .join("March7thAssistant_full");
     let flat = bots_dir.join("March7thAssistant");
     for cand in [&full, &flat] {
-        if cand.join("config.yaml").is_file() {
+        if cand.join("userdata").join("config.yaml").is_file() || cand.join("config.yaml").is_file()
+        {
             return Some(cand.clone());
         }
     }
@@ -248,12 +265,12 @@ pub(crate) fn resolve_march7th_root_dir() -> Option<PathBuf> {
 
 pub(crate) fn march7th_config_path() -> PathBuf {
     if let Some(root) = resolve_march7th_root_dir() {
-        return root.join("config.yaml");
+        return resolve_march7th_config_path(&root);
     }
-    crate::setup_manager::bots_dir()
+    let fallback_root = crate::setup_manager::bots_dir()
         .join("March7thAssistant")
-        .join("March7thAssistant_full")
-        .join("config.yaml")
+        .join("March7thAssistant_full");
+    resolve_march7th_config_path(&fallback_root)
 }
 
 fn hidden_cmd(program: &str) -> Command {
@@ -409,6 +426,38 @@ fn default_one_dragon_completion_action() -> String {
     "关闭游戏和软件".to_string()
 }
 
+fn default_bettergi_fight_strategy() -> String {
+    "根据队伍自动选择".to_string()
+}
+
+fn default_bettergi_leyline_type() -> String {
+    "启示之花".to_string()
+}
+
+fn default_bettergi_leyline_country() -> String {
+    "蒙德".to_string()
+}
+
+fn default_bettergi_leyline_count() -> i64 {
+    6
+}
+
+fn default_one_i64() -> i64 {
+    1
+}
+
+fn default_bettergi_boss_timeout() -> i64 {
+    240
+}
+
+fn default_bettergi_country() -> String {
+    "枫丹".to_string()
+}
+
+fn default_bettergi_pot_tp() -> String {
+    "地图传送".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BetterGiSettings {
@@ -450,6 +499,80 @@ pub struct BetterGiSettings {
     pub one_dragon_tasks: Vec<BetterGiOneDragonTask>,
     #[serde(default = "default_one_dragon_completion_action")]
     pub one_dragon_completion_action: String,
+    // Combat / Rotation (`autoFightConfig.*`)
+    #[serde(default = "default_bettergi_fight_strategy")]
+    pub fight_strategy_name: String,
+    #[serde(default)]
+    pub guardian_avatar: String,
+    #[serde(default)]
+    pub guardian_avatar_hold: bool,
+    #[serde(default)]
+    pub action_scheduler_by_cd: String,
+    // Ley Line (`autoLeyLineOutcropConfig.*` + OneDragon profile sync)
+    #[serde(default = "default_bettergi_leyline_type")]
+    pub leyline_type: String,
+    #[serde(default = "default_bettergi_leyline_country")]
+    pub leyline_country: String,
+    #[serde(default = "default_bettergi_leyline_count")]
+    #[cfg_attr(test, ts(type = "number"))]
+    pub leyline_count: i64,
+    #[serde(default)]
+    pub leyline_resin_exhaustion: bool,
+    #[serde(default)]
+    pub leyline_use_transient_resin: bool,
+    #[serde(default)]
+    pub leyline_use_fragile_resin: bool,
+    #[serde(default)]
+    pub leyline_team: String,
+    #[serde(default)]
+    pub leyline_friendship_team: String,
+    #[serde(default)]
+    pub leyline_strategy_name: String,
+    // Boss (`autoBossConfig.*` + `AutoBoss*` in active OneDragon profile)
+    #[serde(default)]
+    pub boss_name: String,
+    #[serde(default = "default_bettergi_fight_strategy")]
+    pub boss_strategy_name: String,
+    #[serde(default)]
+    pub boss_team_name: String,
+    #[serde(default)]
+    pub boss_specify_run_count: bool,
+    #[serde(default = "default_one_i64")]
+    #[cfg_attr(test, ts(type = "number"))]
+    pub boss_run_count: i64,
+    #[serde(default)]
+    pub boss_use_transient_resin: bool,
+    #[serde(default)]
+    pub boss_use_fragile_resin: bool,
+    #[serde(default)]
+    pub boss_return_to_statue: bool,
+    #[serde(default = "default_bettergi_boss_timeout")]
+    #[cfg_attr(test, ts(type = "number"))]
+    pub boss_timeout: i64,
+    // Stygian Onslaught (`autoStygianOnslaughtConfig.*`)
+    #[serde(default = "default_one_i64")]
+    #[cfg_attr(test, ts(type = "number"))]
+    pub stygian_boss_num: i64,
+    #[serde(default)]
+    pub stygian_fight_team_name: String,
+    #[serde(default)]
+    pub stygian_strategy_name: String,
+    #[serde(default)]
+    pub stygian_auto_artifact_salvage: bool,
+    #[serde(default)]
+    pub stygian_specify_resin_use: bool,
+    // One-Dragon utilities (active OneDragon profile JSON)
+    #[serde(default = "default_bettergi_country")]
+    pub crafting_bench_country: String,
+    #[serde(default = "default_bettergi_country")]
+    pub adventurers_guild_country: String,
+    #[serde(default)]
+    pub daily_reward_party_name: String,
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number"))]
+    pub min_resin_to_keep: i64,
+    #[serde(default = "default_bettergi_pot_tp")]
+    pub serenitea_pot_tp_type: String,
 }
 
 const DEFAULT_ONE_DRAGON_TASKS: &[(&str, &str)] = &[
@@ -458,6 +581,127 @@ const DEFAULT_ONE_DRAGON_TASKS: &[(&str, &str)] = &[
     ("43b6b5aa-b1bd-4097-8972-8e39e2a080f5", "自动秘境"),
     ("203d5e76-7d44-4464-a434-f6eceedbbfff", "领取每日奖励"),
 ];
+
+/// Task name previously offered in Halcyon's BetterGI UI that is NOT a built-in BetterGI
+/// One-Dragon task (Battle Pass claiming is built into `领取每日奖励`). When present in
+/// `User\OneDragon\*.json` without a matching custom `User\ScriptGroup\领取纪行奖励.json`,
+/// BetterGI throws `FileNotFoundException` at the end of every run.
+const BOGUS_BETTERGI_BATTLE_PASS_TASK: &str = "领取纪行奖励";
+
+fn prune_bogus_battle_pass_from_profile_value(v: &mut Value) -> bool {
+    let mut ids_to_remove = std::collections::HashSet::new();
+    let has_defs = v
+        .get("TaskDefinitions")
+        .and_then(|x| x.as_object())
+        .is_some_and(|m| !m.is_empty());
+
+    if let Some(defs) = v.get("TaskDefinitions").and_then(|x| x.as_object()) {
+        for (id, val) in defs {
+            if val.as_str().map(str::trim) == Some(BOGUS_BETTERGI_BATTLE_PASS_TASK) {
+                ids_to_remove.insert(id.clone());
+            }
+        }
+    }
+
+    // Legacy BetterGI One-Dragon format (empty/absent TaskDefinitions) used task names directly
+    // as keys in TaskEnabledList / TaskOrder.
+    if !has_defs {
+        let legacy_present = v
+            .get("TaskEnabledList")
+            .and_then(|x| x.as_object())
+            .is_some_and(|m| m.contains_key(BOGUS_BETTERGI_BATTLE_PASS_TASK))
+            || v.get("TaskOrder")
+                .and_then(|x| x.as_array())
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|item| item.as_str() == Some(BOGUS_BETTERGI_BATTLE_PASS_TASK))
+                });
+        if legacy_present {
+            ids_to_remove.insert(BOGUS_BETTERGI_BATTLE_PASS_TASK.to_string());
+        }
+    }
+
+    if ids_to_remove.is_empty() {
+        return false;
+    }
+
+    let mut modified = false;
+    if let Some(defs) = v.get_mut("TaskDefinitions").and_then(|x| x.as_object_mut()) {
+        for id in &ids_to_remove {
+            if defs.remove(id).is_some() {
+                modified = true;
+            }
+        }
+    }
+    if let Some(enabled) = v.get_mut("TaskEnabledList").and_then(|x| x.as_object_mut()) {
+        for id in &ids_to_remove {
+            if enabled.remove(id).is_some() {
+                modified = true;
+            }
+        }
+    }
+    if let Some(order) = v.get_mut("TaskOrder").and_then(|x| x.as_array_mut()) {
+        let before = order.len();
+        order.retain(|item| {
+            item.as_str()
+                .map(|s| !ids_to_remove.contains(s))
+                .unwrap_or(true)
+        });
+        if order.len() != before {
+            modified = true;
+        }
+    }
+    if let Some(next_id) = v.get("NextTaskId").and_then(|x| x.as_str()) {
+        if ids_to_remove.contains(next_id) {
+            j_set(v, &["NextTaskId"], json!(""));
+            modified = true;
+        }
+    }
+    modified
+}
+
+/// Remove the stale bogus `领取纪行奖励` task from all `User\OneDragon\*.json` profiles
+/// unless the user actually created a custom `User\ScriptGroup\领取纪行奖励.json` script group.
+fn prune_stale_bettergi_battle_pass_task(user_dir: &Path) -> Result<bool, String> {
+    let script_group_path = user_dir
+        .join("ScriptGroup")
+        .join(format!("{BOGUS_BETTERGI_BATTLE_PASS_TASK}.json"));
+    if script_group_path.is_file() {
+        return Ok(false);
+    }
+
+    let one_dragon_dir = bettergi_one_dragon_dir(user_dir);
+    let Ok(entries) = fs::read_dir(&one_dragon_dir) else {
+        return Ok(false);
+    };
+
+    let mut any_changed = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file()
+            || !path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut val) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
+            continue;
+        };
+        if prune_bogus_battle_pass_from_profile_value(&mut val) {
+            let out = serde_json::to_string_pretty(&val)
+                .map_err(|e| format!("Failed to serialize healed BetterGI One-Dragon profile: {e}"))?;
+            crate::http_client::atomic_write(&path, out.as_bytes())
+                .map_err(|e| format!("Failed to write healed BetterGI One-Dragon profile: {e}"))?;
+            any_changed = true;
+        }
+    }
+    Ok(any_changed)
+}
 
 fn default_one_dragon_profile_json(profile_name: &str, domain_name: &str, party_name: &str) -> Value {
     let mut enabled_map = serde_json::Map::new();
@@ -625,49 +869,42 @@ pub fn ensure_bettergi_one_dragon_defaults(bettergi_root: &Path) -> Result<bool,
     };
 
     let profile_path = one_dragon_dir.join(format!("{profile_name}.json"));
-    if profile_path.exists() {
-        return Ok(false);
-    }
+    let seeded = if profile_path.exists() {
+        false
+    } else {
+        let profile_val = default_one_dragon_profile_json(&profile_name, &domain_name, &party_name);
+        let out = serde_json::to_string_pretty(&profile_val)
+            .map_err(|e| format!("Failed to serialize BetterGI One-Dragon defaults: {e}"))?;
+        crate::http_client::atomic_write(&profile_path, out.as_bytes())
+            .map_err(|e| format!("Failed to write BetterGI One-Dragon defaults: {e}"))?;
+        true
+    };
 
-    let profile_val = default_one_dragon_profile_json(&profile_name, &domain_name, &party_name);
-    let out = serde_json::to_string_pretty(&profile_val)
-        .map_err(|e| format!("Failed to serialize BetterGI One-Dragon defaults: {e}"))?;
-    crate::http_client::atomic_write(&profile_path, out.as_bytes())
-        .map_err(|e| format!("Failed to write BetterGI One-Dragon defaults: {e}"))?;
-    Ok(true)
+    let pruned = prune_stale_bettergi_battle_pass_task(&user_dir)?;
+    Ok(seeded || pruned)
+}
+
+fn j_opt<'a>(root: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    let mut cur = root;
+    for k in path {
+        cur = cur.get(*k)?;
+    }
+    Some(cur)
 }
 
 fn j_bool(root: &Value, path: &[&str], default: bool) -> bool {
-    let mut cur = root;
-    for k in path {
-        match cur.get(*k) {
-            Some(v) => cur = v,
-            None => return default,
-        }
-    }
-    cur.as_bool().unwrap_or(default)
+    j_opt(root, path).and_then(Value::as_bool).unwrap_or(default)
 }
 
 fn j_str(root: &Value, path: &[&str], default: &str) -> String {
-    let mut cur = root;
-    for k in path {
-        match cur.get(*k) {
-            Some(v) => cur = v,
-            None => return default.to_string(),
-        }
-    }
-    cur.as_str().unwrap_or(default).to_string()
+    j_opt(root, path)
+        .and_then(Value::as_str)
+        .unwrap_or(default)
+        .to_string()
 }
 
 fn j_i64(root: &Value, path: &[&str], default: i64) -> i64 {
-    let mut cur = root;
-    for k in path {
-        match cur.get(*k) {
-            Some(v) => cur = v,
-            None => return default,
-        }
-    }
-    cur.as_i64().unwrap_or(default)
+    j_opt(root, path).and_then(Value::as_i64).unwrap_or(default)
 }
 
 pub(crate) fn j_set(root: &mut Value, path: &[&str], val: Value) {
@@ -702,6 +939,8 @@ fn read_bettergi_from_user_dir(user_dir: &Path) -> Result<Value, String> {
     let v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("Failed to parse BetterGI config.json: {e}"))?;
 
+    let _ = prune_stale_bettergi_battle_pass_task(user_dir);
+
     let active_profile = sanitize_profile_filename(&j_str(
         &v,
         &["selectedOneDragonFlowConfigName"],
@@ -710,20 +949,19 @@ fn read_bettergi_from_user_dir(user_dir: &Path) -> Result<Value, String> {
     let one_dragon_dir = bettergi_one_dragon_dir(user_dir);
     let one_dragon_profiles = list_one_dragon_profiles(&one_dragon_dir, &active_profile);
     let profile_path = one_dragon_dir.join(format!("{active_profile}.json"));
+    let od_val_opt: Option<Value> = fs::read_to_string(&profile_path)
+        .ok()
+        .and_then(|od_raw| serde_json::from_str::<Value>(od_raw.trim_start_matches('\u{feff}')).ok());
     let (one_dragon_tasks, one_dragon_completion_action, od_domain, od_party) =
-        if let Ok(od_raw) = fs::read_to_string(&profile_path) {
-            if let Ok(od_val) = serde_json::from_str::<Value>(od_raw.trim_start_matches('\u{feff}'))
-            {
-                let (tasks, action) = parse_one_dragon_profile(&od_val);
-                let d = j_str(&od_val, &["DomainName"], "");
-                let p = j_str(&od_val, &["PartyName"], "");
-                (tasks, action, d, p)
-            } else {
-                (Vec::new(), "关闭游戏和软件".to_string(), String::new(), String::new())
-            }
+        if let Some(od_val) = od_val_opt.as_ref() {
+            let (tasks, action) = parse_one_dragon_profile(od_val);
+            let d = j_str(od_val, &["DomainName"], "");
+            let p = j_str(od_val, &["PartyName"], "");
+            (tasks, action, d, p)
         } else {
             (Vec::new(), "关闭游戏和软件".to_string(), String::new(), String::new())
         };
+    let od_ref = od_val_opt.as_ref();
 
     let domain_name = {
         let cfg_domain = j_str(&v, &["autoDomainConfig", "domainName"], "");
@@ -740,6 +978,54 @@ fn read_bettergi_from_user_dir(user_dir: &Path) -> Result<Value, String> {
         } else {
             cfg_party
         }
+    };
+
+    let fight_strategy_name = {
+        let raw_strat = j_str(&v, &["autoFightConfig", "strategyName"], "");
+        if raw_strat.trim().is_empty() {
+            default_bettergi_fight_strategy()
+        } else {
+            raw_strat
+        }
+    };
+
+    let leyline_count = j_opt(&v, &["autoLeyLineOutcropConfig", "count"])
+        .and_then(Value::as_i64)
+        .or_else(|| od_ref.and_then(|o| j_opt(o, &["LeyLineRunCount"]).and_then(Value::as_i64)))
+        .unwrap_or_else(default_bettergi_leyline_count);
+    let leyline_resin_exhaustion = j_opt(&v, &["autoLeyLineOutcropConfig", "isResinExhaustionMode"])
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            od_ref.and_then(|o| j_opt(o, &["LeyLineResinExhaustionMode"]).and_then(Value::as_bool))
+        })
+        .unwrap_or(false);
+
+    // Boss settings: prefer active OneDragon profile when set, falling back to `autoBossConfig.*`.
+    let boss_str = |od_key: &str, cfg_key: &str, default: &str| -> String {
+        if let Some(s) = od_ref
+            .and_then(|o| j_opt(o, &[od_key]).and_then(Value::as_str))
+            .filter(|s| !s.trim().is_empty())
+        {
+            return s.to_string();
+        }
+        let cfg_val = j_str(&v, &["autoBossConfig", cfg_key], "");
+        if !cfg_val.trim().is_empty() {
+            cfg_val
+        } else {
+            default.to_string()
+        }
+    };
+    let boss_bool = |od_key: &str, cfg_key: &str, default: bool| -> bool {
+        od_ref
+            .and_then(|o| j_opt(o, &[od_key]).and_then(Value::as_bool))
+            .or_else(|| j_opt(&v, &["autoBossConfig", cfg_key]).and_then(Value::as_bool))
+            .unwrap_or(default)
+    };
+    let boss_i64 = |od_key: &str, cfg_key: &str, default: i64| -> i64 {
+        od_ref
+            .and_then(|o| j_opt(o, &[od_key]).and_then(Value::as_i64))
+            .or_else(|| j_opt(&v, &["autoBossConfig", cfg_key]).and_then(Value::as_i64))
+            .unwrap_or(default)
     };
 
     let settings = BetterGiSettings {
@@ -777,6 +1063,79 @@ fn read_bettergi_from_user_dir(user_dir: &Path) -> Result<Value, String> {
         one_dragon_profiles,
         one_dragon_tasks,
         one_dragon_completion_action,
+        fight_strategy_name,
+        guardian_avatar: j_str(&v, &["autoFightConfig", "guardianAvatar"], ""),
+        guardian_avatar_hold: j_bool(&v, &["autoFightConfig", "guardianAvatarHold"], false),
+        action_scheduler_by_cd: j_str(&v, &["autoFightConfig", "actionSchedulerByCd"], ""),
+        leyline_type: j_str(&v, &["autoLeyLineOutcropConfig", "leyLineOutcropType"], "启示之花"),
+        leyline_country: j_str(&v, &["autoLeyLineOutcropConfig", "country"], "蒙德"),
+        leyline_count,
+        leyline_resin_exhaustion,
+        leyline_use_transient_resin: j_bool(
+            &v,
+            &["autoLeyLineOutcropConfig", "useTransientResin"],
+            false,
+        ),
+        leyline_use_fragile_resin: j_bool(
+            &v,
+            &["autoLeyLineOutcropConfig", "useFragileResin"],
+            false,
+        ),
+        leyline_team: j_str(&v, &["autoLeyLineOutcropConfig", "team"], ""),
+        leyline_friendship_team: j_str(&v, &["autoLeyLineOutcropConfig", "friendshipTeam"], ""),
+        leyline_strategy_name: j_str(
+            &v,
+            &["autoLeyLineOutcropConfig", "fightConfig", "strategyName"],
+            "",
+        ),
+        boss_name: boss_str("AutoBossName", "bossName", ""),
+        boss_strategy_name: boss_str("AutoBossStrategyName", "strategyName", "根据队伍自动选择"),
+        boss_team_name: boss_str("AutoBossTeamName", "teamName", ""),
+        boss_specify_run_count: boss_bool("AutoBossSpecifyRunCount", "specifyRunCount", false),
+        boss_run_count: boss_i64("AutoBossRunCount", "runCount", 1),
+        boss_use_transient_resin: boss_bool(
+            "AutoBossUseTransientResin",
+            "useTransientResin",
+            false,
+        ),
+        boss_use_fragile_resin: boss_bool("AutoBossUseFragileResin", "useFragileResin", false),
+        boss_return_to_statue: boss_bool(
+            "AutoBossReturnToStatueAfterEachRound",
+            "returnToStatueAfterEachRound",
+            false,
+        ),
+        boss_timeout: boss_i64("AutoBossTimeout", "timeout", 240),
+        stygian_boss_num: j_i64(&v, &["autoStygianOnslaughtConfig", "bossNum"], 1).clamp(1, 3),
+        stygian_fight_team_name: j_str(&v, &["autoStygianOnslaughtConfig", "fightTeamName"], ""),
+        stygian_strategy_name: j_str(&v, &["autoStygianOnslaughtConfig", "strategyName"], ""),
+        stygian_auto_artifact_salvage: j_bool(
+            &v,
+            &["autoStygianOnslaughtConfig", "autoArtifactSalvage"],
+            false,
+        ),
+        stygian_specify_resin_use: j_bool(
+            &v,
+            &["autoStygianOnslaughtConfig", "specifyResinUse"],
+            false,
+        ),
+        crafting_bench_country: od_ref
+            .map(|o| j_str(o, &["CraftingBenchCountry"], "枫丹"))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(default_bettergi_country),
+        adventurers_guild_country: od_ref
+            .map(|o| j_str(o, &["AdventurersGuildCountry"], "枫丹"))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(default_bettergi_country),
+        daily_reward_party_name: od_ref
+            .map(|o| j_str(o, &["DailyRewardPartyName"], ""))
+            .unwrap_or_default(),
+        min_resin_to_keep: od_ref
+            .map(|o| j_i64(o, &["MinResinToKeep"], 0))
+            .unwrap_or(0),
+        serenitea_pot_tp_type: od_ref
+            .map(|o| j_str(o, &["SereniteaPotTpType"], "地图传送"))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(default_bettergi_pot_tp),
     };
 
     Ok(json!({
@@ -839,6 +1198,7 @@ fn save_bettergi_to_user_dir(user_dir: &Path, settings_val: Value) -> Result<(),
     j_set(&mut v, &["genshinStartConfig", "autoDisableGenshinHdrEnabled"], json!(true));
     j_set(&mut v, &["genshinStartConfig", "installPath"], json!(s.install_path));
     j_set(&mut v, &["otherConfig", "gameCultureInfoName"], json!("zh-Hans"));
+    j_set(&mut v, &["otherConfig", "restoreFocusOnLostEnabled"], json!(true));
     j_set(&mut v, &["autoSkipConfig", "enabled"], json!(s.auto_skip_enabled));
     j_set(&mut v, &["autoSkipConfig", "autoGetDailyRewardsEnabled"], json!(s.auto_claim_daily_rewards));
     j_set(&mut v, &["autoSkipConfig", "autoReExploreEnabled"], json!(s.auto_re_explore));
@@ -850,6 +1210,107 @@ fn save_bettergi_to_user_dir(user_dir: &Path, settings_val: Value) -> Result<(),
     j_set(&mut v, &["autoFightConfig", "pickDropsAfterFightEnabled"], json!(s.pick_drops_after_fight));
     j_set(&mut v, &["autoFightConfig", "kazuhaPickupEnabled"], json!(s.kazuha_pickup));
     j_set(&mut v, &["autoFightConfig", "timeout"], json!(s.fight_timeout));
+    let fight_strat = if s.fight_strategy_name.trim().is_empty() {
+        default_bettergi_fight_strategy()
+    } else {
+        s.fight_strategy_name.trim().to_string()
+    };
+    j_set(&mut v, &["autoFightConfig", "strategyName"], json!(fight_strat));
+    j_set(&mut v, &["autoFightConfig", "guardianAvatar"], json!(s.guardian_avatar));
+    j_set(&mut v, &["autoFightConfig", "guardianAvatarHold"], json!(s.guardian_avatar_hold));
+    j_set(&mut v, &["autoFightConfig", "actionSchedulerByCd"], json!(s.action_scheduler_by_cd));
+
+    // Ley Line (`autoLeyLineOutcropConfig.*`)
+    let leyline_type = if s.leyline_type.trim().is_empty() {
+        default_bettergi_leyline_type()
+    } else {
+        s.leyline_type.trim().to_string()
+    };
+    let leyline_country = if s.leyline_country.trim().is_empty() {
+        default_bettergi_leyline_country()
+    } else {
+        s.leyline_country.trim().to_string()
+    };
+    let leyline_count = s.leyline_count.max(0);
+    j_set(&mut v, &["autoLeyLineOutcropConfig", "leyLineOutcropType"], json!(leyline_type));
+    j_set(&mut v, &["autoLeyLineOutcropConfig", "country"], json!(leyline_country));
+    j_set(&mut v, &["autoLeyLineOutcropConfig", "count"], json!(leyline_count));
+    j_set(
+        &mut v,
+        &["autoLeyLineOutcropConfig", "isResinExhaustionMode"],
+        json!(s.leyline_resin_exhaustion),
+    );
+    j_set(
+        &mut v,
+        &["autoLeyLineOutcropConfig", "useTransientResin"],
+        json!(s.leyline_use_transient_resin),
+    );
+    j_set(
+        &mut v,
+        &["autoLeyLineOutcropConfig", "useFragileResin"],
+        json!(s.leyline_use_fragile_resin),
+    );
+    j_set(&mut v, &["autoLeyLineOutcropConfig", "team"], json!(s.leyline_team));
+    j_set(
+        &mut v,
+        &["autoLeyLineOutcropConfig", "friendshipTeam"],
+        json!(s.leyline_friendship_team),
+    );
+    j_set(
+        &mut v,
+        &["autoLeyLineOutcropConfig", "fightConfig", "strategyName"],
+        json!(s.leyline_strategy_name),
+    );
+
+    // Boss (`autoBossConfig.*`)
+    let boss_strat = if s.boss_strategy_name.trim().is_empty() {
+        default_bettergi_fight_strategy()
+    } else {
+        s.boss_strategy_name.trim().to_string()
+    };
+    let boss_run_count = s.boss_run_count.max(1);
+    let boss_timeout = s.boss_timeout.max(30);
+    j_set(&mut v, &["autoBossConfig", "bossName"], json!(s.boss_name));
+    j_set(&mut v, &["autoBossConfig", "strategyName"], json!(boss_strat));
+    j_set(&mut v, &["autoBossConfig", "teamName"], json!(s.boss_team_name));
+    j_set(&mut v, &["autoBossConfig", "specifyRunCount"], json!(s.boss_specify_run_count));
+    j_set(&mut v, &["autoBossConfig", "runCount"], json!(boss_run_count));
+    j_set(&mut v, &["autoBossConfig", "useTransientResin"], json!(s.boss_use_transient_resin));
+    j_set(&mut v, &["autoBossConfig", "useFragileResin"], json!(s.boss_use_fragile_resin));
+    j_set(
+        &mut v,
+        &["autoBossConfig", "returnToStatueAfterEachRound"],
+        json!(s.boss_return_to_statue),
+    );
+    j_set(&mut v, &["autoBossConfig", "timeout"], json!(boss_timeout));
+
+    // Stygian Onslaught (`autoStygianOnslaughtConfig.*`)
+    j_set(
+        &mut v,
+        &["autoStygianOnslaughtConfig", "bossNum"],
+        json!(s.stygian_boss_num.clamp(1, 3)),
+    );
+    j_set(
+        &mut v,
+        &["autoStygianOnslaughtConfig", "fightTeamName"],
+        json!(s.stygian_fight_team_name),
+    );
+    j_set(
+        &mut v,
+        &["autoStygianOnslaughtConfig", "strategyName"],
+        json!(s.stygian_strategy_name),
+    );
+    j_set(
+        &mut v,
+        &["autoStygianOnslaughtConfig", "autoArtifactSalvage"],
+        json!(s.stygian_auto_artifact_salvage),
+    );
+    j_set(
+        &mut v,
+        &["autoStygianOnslaughtConfig", "specifyResinUse"],
+        json!(s.stygian_specify_resin_use),
+    );
+
     j_set(&mut v, &["autoDomainConfig", "domainName"], json!(s.domain_name));
     j_set(&mut v, &["autoDomainConfig", "partyName"], json!(s.party_name));
     j_set(&mut v, &["autoDomainConfig", "autoArtifactSalvage"], json!(s.auto_artifact_salvage));
@@ -869,7 +1330,7 @@ fn save_bettergi_to_user_dir(user_dir: &Path, settings_val: Value) -> Result<(),
         .map_err(|e| format!("Failed to write BetterGI config: {e}"))?;
 
     // Sync BetterGI's active One-Dragon profile JSON (`User\OneDragon\<profile>.json`)
-    // preserving all untouched keys (countries, ley line schedule, boss settings, etc.).
+    // preserving all untouched keys (daily schedules, secret treasure objects, etc.).
     let one_dragon_dir = bettergi_one_dragon_dir(user_dir);
     fs::create_dir_all(&one_dragon_dir)
         .map_err(|e| format!("Failed to create BetterGI OneDragon directory: {e}"))?;
@@ -901,6 +1362,65 @@ fn save_bettergi_to_user_dir(user_dir: &Path, settings_val: Value) -> Result<(),
     j_set(&mut od_val, &["TaskDefinitions"], Value::Object(defs_map));
     j_set(&mut od_val, &["DomainName"], json!(s.domain_name));
     j_set(&mut od_val, &["PartyName"], json!(s.party_name));
+    // Sync Ley Line + Boss + Utility fields into active One-Dragon profile
+    j_set(&mut od_val, &["LeyLineRunCount"], json!(leyline_count));
+    j_set(
+        &mut od_val,
+        &["LeyLineResinExhaustionMode"],
+        json!(s.leyline_resin_exhaustion),
+    );
+    j_set(&mut od_val, &["AutoBossName"], json!(s.boss_name));
+    j_set(&mut od_val, &["AutoBossStrategyName"], json!(boss_strat));
+    j_set(&mut od_val, &["AutoBossTeamName"], json!(s.boss_team_name));
+    j_set(
+        &mut od_val,
+        &["AutoBossSpecifyRunCount"],
+        json!(s.boss_specify_run_count),
+    );
+    j_set(&mut od_val, &["AutoBossRunCount"], json!(boss_run_count));
+    j_set(
+        &mut od_val,
+        &["AutoBossUseTransientResin"],
+        json!(s.boss_use_transient_resin),
+    );
+    j_set(
+        &mut od_val,
+        &["AutoBossUseFragileResin"],
+        json!(s.boss_use_fragile_resin),
+    );
+    j_set(
+        &mut od_val,
+        &["AutoBossReturnToStatueAfterEachRound"],
+        json!(s.boss_return_to_statue),
+    );
+    j_set(&mut od_val, &["AutoBossTimeout"], json!(boss_timeout));
+    if !s.crafting_bench_country.trim().is_empty() {
+        j_set(
+            &mut od_val,
+            &["CraftingBenchCountry"],
+            json!(s.crafting_bench_country.trim()),
+        );
+    }
+    if !s.adventurers_guild_country.trim().is_empty() {
+        j_set(
+            &mut od_val,
+            &["AdventurersGuildCountry"],
+            json!(s.adventurers_guild_country.trim()),
+        );
+    }
+    j_set(
+        &mut od_val,
+        &["DailyRewardPartyName"],
+        json!(s.daily_reward_party_name),
+    );
+    j_set(&mut od_val, &["MinResinToKeep"], json!(s.min_resin_to_keep.max(0)));
+    if !s.serenitea_pot_tp_type.trim().is_empty() {
+        j_set(
+            &mut od_val,
+            &["SereniteaPotTpType"],
+            json!(s.serenitea_pot_tp_type.trim()),
+        );
+    }
     let completion = if s.one_dragon_completion_action.trim().is_empty() {
         "关闭游戏和软件"
     } else {
@@ -935,6 +1455,449 @@ fn save_bettergi_sync(settings_val: Value) -> Result<(), String> {
         ensure_bettergi_runtime_config_at(&root, detected_exe.as_deref())?;
     }
     save_bettergi_to_user_dir(&user_dir, settings_val)
+}
+
+/* ===========================
+   BETTERGI AVATARS, BOSSES & COMBAT STRATEGIES
+=========================== */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BetterGiAvatarInfo {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub aliases: Vec<String>,
+    pub elemental_type: String,
+    pub skill_cd: f64,
+    pub skill_hold_cd: f64,
+    pub burst_cd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BetterGiStrategySummary {
+    pub name: String,
+    pub characters: Vec<String>,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub line_count: usize,
+    pub is_readonly: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BetterGiCombatStrategy {
+    pub name: String,
+    pub raw_text: String,
+    pub is_readonly: bool,
+}
+
+fn list_bettergi_avatars_from_root(root: &Path) -> Result<Vec<BetterGiAvatarInfo>, String> {
+    let path = root
+        .join("GameTask")
+        .join("AutoFight")
+        .join("Assets")
+        .join("combat_avatar.json");
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read BetterGI combat_avatar.json: {e}"))?;
+    let arr: Vec<Value> = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("Failed to parse BetterGI combat_avatar.json: {e}"))?;
+
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let id = j_str(&item, &["id"], "");
+        let name = j_str(&item, &["name"], "");
+        if name.trim().is_empty() || id == "99999999" || name == "未知角色" {
+            continue;
+        }
+        let name_en = j_str(&item, &["nameEn"], "");
+        let aliases = item
+            .get("alias")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let elemental_type = j_str(&item, &["elementalType"], "");
+        let skill_cd = item.get("skillCD").and_then(Value::as_f64).unwrap_or(0.0);
+        let skill_hold_cd = item.get("skillHoldCD").and_then(Value::as_f64).unwrap_or(0.0);
+        let burst_cd = item.get("burstCD").and_then(Value::as_f64).unwrap_or(0.0);
+        out.push(BetterGiAvatarInfo {
+            id,
+            name,
+            name_en,
+            aliases,
+            elemental_type,
+            skill_cd,
+            skill_hold_cd,
+            burst_cd,
+        });
+    }
+    Ok(out)
+}
+
+pub fn list_bettergi_avatars_sync() -> Result<Vec<BetterGiAvatarInfo>, String> {
+    let Some(root) = resolve_bettergi_root_dir() else {
+        return Ok(Vec::new());
+    };
+    list_bettergi_avatars_from_root(&root)
+}
+
+fn strip_bettergi_boss_suffix(file_name: &str) -> Option<String> {
+    if !file_name.to_ascii_lowercase().ends_with(".json") {
+        return None;
+    }
+    const SUFFIXES: &[&str] = &[
+        "战斗后快速前往.json",
+        "键鼠前往.json",
+        "强制传送.json",
+        "前往.json",
+        ".json",
+    ];
+    for suf in SUFFIXES {
+        if let Some(stem) = file_name.strip_suffix(suf) {
+            let trimmed = stem.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn list_bettergi_bosses_from_root(root: &Path) -> Result<Vec<String>, String> {
+    let pathing_dir = root
+        .join("GameTask")
+        .join("AutoBoss")
+        .join("Assets")
+        .join("Pathing");
+    if !pathing_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let entries = fs::read_dir(&pathing_dir)
+        .map_err(|e| format!("Failed to read BetterGI AutoBoss Pathing dir: {e}"))?;
+    let mut bosses = std::collections::BTreeSet::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        if let Some(fname) = p.file_name().and_then(|n| n.to_str()) {
+            if let Some(boss) = strip_bettergi_boss_suffix(fname) {
+                bosses.insert(boss);
+            }
+        }
+    }
+    Ok(bosses.into_iter().collect())
+}
+
+pub fn list_bettergi_bosses_sync() -> Result<Vec<String>, String> {
+    let Some(root) = resolve_bettergi_root_dir() else {
+        return Ok(Vec::new());
+    };
+    list_bettergi_bosses_from_root(&root)
+}
+
+fn extract_bettergi_strategy_characters(raw_text: &str) -> Vec<String> {
+    const ACTION_KEYWORDS: &[&str] = &[
+        "wait",
+        "keypress",
+        "keydown",
+        "keyup",
+        "click",
+        "moveby",
+        "mousedown",
+        "mouseup",
+        "check",
+        "ready",
+        "charge",
+        "attack",
+        "walk",
+        "dash",
+        "jump",
+        "skill",
+        "burst",
+        "e",
+        "q",
+        "w",
+        "a",
+        "s",
+        "d",
+        "j",
+    ];
+    let mut chars = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in raw_text.lines() {
+        let stripped = line.split("//").next().unwrap_or(line).trim();
+        if stripped.is_empty() || stripped.starts_with('#') {
+            continue;
+        }
+        let mut parts = stripped.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        // A valid character directive has an action following the character name.
+        if parts.next().is_none() {
+            continue;
+        }
+        let token = first.trim_end_matches([',', ';', ':']);
+        if token.is_empty()
+            || token.contains('(')
+            || token.contains(')')
+            || token.chars().all(|c| c.is_ascii_digit() || c == '.')
+        {
+            continue;
+        }
+        let lower = token.to_ascii_lowercase();
+        if ACTION_KEYWORDS.contains(&lower.as_str()) {
+            continue;
+        }
+        if seen.insert(token.to_string()) {
+            chars.push(token.to_string());
+        }
+    }
+    chars
+}
+
+fn resolve_bettergi_strategy_path(
+    user_dir: &Path,
+    name: &str,
+    allow_shared: bool,
+) -> Result<(String, PathBuf, bool), String> {
+    let normalized = name.trim().replace('\\', "/");
+    let without_ext = if normalized.len() >= 4
+        && normalized.as_bytes()[normalized.len() - 4..].eq_ignore_ascii_case(b".txt")
+    {
+        &normalized[..normalized.len() - 4]
+    } else {
+        normalized.as_str()
+    };
+    let trimmed = without_ext.trim();
+    if trimmed.is_empty() {
+        return Err("Combat strategy name cannot be empty.".to_string());
+    }
+    if trimmed.starts_with('/')
+        || trimmed.contains("..")
+        || trimmed.contains(':')
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        return Err(format!("Invalid combat strategy name: {name}"));
+    }
+
+    let auto_fight_dir = user_dir.join("AutoFight");
+    let segments: Vec<&str> = trimmed.split('/').collect();
+    match segments.as_slice() {
+        [stem] => {
+            let clean = stem.trim().trim_end_matches('.');
+            if clean.is_empty() || clean == "." || clean == ".." {
+                return Err(format!("Invalid combat strategy name: {name}"));
+            }
+            Ok((
+                clean.to_string(),
+                auto_fight_dir.join(format!("{clean}.txt")),
+                false,
+            ))
+        }
+        ["群友分享", stem] => {
+            if !allow_shared {
+                return Err(
+                    "Cannot modify or delete built-in shared strategies under 群友分享/."
+                        .to_string(),
+                );
+            }
+            let clean = stem.trim().trim_end_matches('.');
+            if clean.is_empty() || clean == "." || clean == ".." {
+                return Err(format!("Invalid combat strategy name: {name}"));
+            }
+            Ok((
+                format!("群友分享/{clean}"),
+                auto_fight_dir.join("群友分享").join(format!("{clean}.txt")),
+                true,
+            ))
+        }
+        _ => Err(format!(
+            "Invalid combat strategy name (path traversal not allowed): {name}"
+        )),
+    }
+}
+
+fn build_bettergi_strategy_summary(
+    name: String,
+    raw_text: &str,
+    is_readonly: bool,
+) -> BetterGiStrategySummary {
+    let clean = raw_text.trim_start_matches('\u{feff}');
+    BetterGiStrategySummary {
+        name,
+        characters: extract_bettergi_strategy_characters(clean),
+        line_count: clean.lines().count(),
+        is_readonly,
+    }
+}
+
+fn list_bettergi_combat_strategies_from_user_dir(
+    user_dir: &Path,
+) -> Result<Vec<BetterGiStrategySummary>, String> {
+    let auto_fight_dir = user_dir.join("AutoFight");
+    if !auto_fight_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let mut out = Vec::new();
+    let collect_dir = |dir: &Path,
+                       prefix: Option<&str>,
+                       is_readonly: bool,
+                       out: &mut Vec<BetterGiStrategySummary>| {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let is_txt = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+            if !is_txt {
+                continue;
+            }
+            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let trimmed = stem.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let display_name = match prefix {
+                Some(pre) => format!("{pre}/{trimmed}"),
+                None => trimmed.to_string(),
+            };
+            out.push(build_bettergi_strategy_summary(display_name, &raw, is_readonly));
+        }
+    };
+
+    collect_dir(&auto_fight_dir, None, false, &mut out);
+    let shared_dir = auto_fight_dir.join("群友分享");
+    if shared_dir.is_dir() {
+        collect_dir(&shared_dir, Some("群友分享"), true, &mut out);
+    }
+
+    out.sort_by(|a, b| {
+        a.is_readonly
+            .cmp(&b.is_readonly)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(out)
+}
+
+pub fn list_bettergi_combat_strategies_sync() -> Result<Vec<BetterGiStrategySummary>, String> {
+    let Some(root) = resolve_bettergi_root_dir() else {
+        return Ok(Vec::new());
+    };
+    list_bettergi_combat_strategies_from_user_dir(&root.join("User"))
+}
+
+fn load_bettergi_combat_strategy_from_user_dir(
+    user_dir: &Path,
+    name: &str,
+) -> Result<BetterGiCombatStrategy, String> {
+    let (clean_name, path, is_readonly) = resolve_bettergi_strategy_path(user_dir, name, true)?;
+    let raw = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read BetterGI combat strategy '{clean_name}': {e}"))?;
+    Ok(BetterGiCombatStrategy {
+        name: clean_name,
+        raw_text: raw.trim_start_matches('\u{feff}').to_string(),
+        is_readonly,
+    })
+}
+
+pub fn load_bettergi_combat_strategy_sync(name: &str) -> Result<BetterGiCombatStrategy, String> {
+    let Some(root) = resolve_bettergi_root_dir() else {
+        return Err("BetterGI installation not found.".to_string());
+    };
+    load_bettergi_combat_strategy_from_user_dir(&root.join("User"), name)
+}
+
+fn save_bettergi_combat_strategy_to_user_dir(
+    user_dir: &Path,
+    name: &str,
+    raw_text: &str,
+    set_active: bool,
+) -> Result<BetterGiStrategySummary, String> {
+    let (clean_name, path, _) = resolve_bettergi_strategy_path(user_dir, name, false)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create BetterGI AutoFight directory: {e}"))?;
+    }
+    let clean_text = raw_text.trim_start_matches('\u{feff}');
+    crate::http_client::atomic_write(&path, clean_text.as_bytes())
+        .map_err(|e| format!("Failed to write BetterGI combat strategy '{clean_name}': {e}"))?;
+
+    if set_active {
+        let cfg_path = user_dir.join("config.json");
+        let mut cfg_val: Value = if cfg_path.is_file() {
+            let raw = fs::read_to_string(&cfg_path)
+                .map_err(|e| format!("Failed to read BetterGI config.json: {e}"))?;
+            serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+                .map_err(|e| format!("Failed to parse BetterGI config.json: {e}"))?
+        } else {
+            json!({})
+        };
+        j_set(&mut cfg_val, &["autoFightConfig", "strategyName"], json!(clean_name));
+        let out = serde_json::to_string_pretty(&cfg_val)
+            .map_err(|e| format!("Failed to serialize BetterGI config.json: {e}"))?;
+        crate::http_client::atomic_write(&cfg_path, out.as_bytes())
+            .map_err(|e| format!("Failed to write BetterGI config.json: {e}"))?;
+    }
+
+    Ok(build_bettergi_strategy_summary(clean_name, clean_text, false))
+}
+
+pub fn save_bettergi_combat_strategy_sync(
+    name: &str,
+    raw_text: &str,
+    set_active: bool,
+) -> Result<BetterGiStrategySummary, String> {
+    let Some(root) = resolve_bettergi_root_dir() else {
+        return Err("BetterGI installation not found.".to_string());
+    };
+    save_bettergi_combat_strategy_to_user_dir(&root.join("User"), name, raw_text, set_active)
+}
+
+fn delete_bettergi_combat_strategy_from_user_dir(
+    user_dir: &Path,
+    name: &str,
+) -> Result<(), String> {
+    let (clean_name, path, _) = resolve_bettergi_strategy_path(user_dir, name, false)?;
+    if clean_name == "万能战斗策略" {
+        return Err("Cannot delete built-in default strategy '万能战斗策略'.".to_string());
+    }
+    if path.is_file() {
+        fs::remove_file(&path)
+            .map_err(|e| format!("Failed to delete BetterGI combat strategy '{clean_name}': {e}"))?;
+    }
+    Ok(())
+}
+
+pub fn delete_bettergi_combat_strategy_sync(name: &str) -> Result<(), String> {
+    let Some(root) = resolve_bettergi_root_dir() else {
+        return Err("BetterGI installation not found.".to_string());
+    };
+    delete_bettergi_combat_strategy_from_user_dir(&root.join("User"), name)
 }
 
 /* ===========================
@@ -1061,6 +2024,12 @@ fn yaml_map_str(map: &HashMap<&str, String>, key: &str, default: &str) -> String
         .unwrap_or_else(|| default.to_string())
 }
 
+fn yaml_map_i64(map: &HashMap<&str, String>, key: &str, default: i64) -> i64 {
+    map.get(key)
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(default)
+}
+
 pub fn format_yaml_scalar(val: &str, quote_if_needed: bool) -> String {
     // Even unquoted-by-default values are quoted when written plain they would read back
     // differently: a `#` opening a comment, or a leading quote mistaken for quoting.
@@ -1132,6 +2101,18 @@ pub fn yaml_set_keys(content: &str, updates: &[(&str, String)]) -> String {
    MARCH7THASSISTANT (YAML)
 =========================== */
 
+fn default_m7a_divergent_type() -> String {
+    "cycle".to_string()
+}
+
+fn default_m7a_divergent_level() -> i64 {
+    5
+}
+
+fn default_m7a_currencywars_type() -> String {
+    "overclock".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct March7thSettings {
@@ -1142,6 +2123,8 @@ pub struct March7thSettings {
     pub use_reserved_trailblaze_power: bool,
     pub use_fuel: bool,
     pub echo_of_war_enable: bool,
+    #[serde(default)]
+    pub echo_of_war_name: String,
     pub borrow_enable: bool,
     pub daily_enable: bool,
     pub daily_material_enable: bool,
@@ -1155,7 +2138,14 @@ pub struct March7thSettings {
     pub activity_enable: bool,
     pub activity_dailycheckin_enable: bool,
     pub weekly_divergent_enable: bool,
+    #[serde(default = "default_m7a_divergent_type")]
+    pub weekly_divergent_type: String,
+    #[serde(default = "default_m7a_divergent_level")]
+    #[cfg_attr(test, ts(type = "number"))]
+    pub weekly_divergent_level: i64,
     pub currencywars_enable: bool,
+    #[serde(default = "default_m7a_currencywars_type")]
+    pub currencywars_type: String,
     pub forgottenhall_enable: bool,
     pub purefiction_enable: bool,
     pub apocalyptic_enable: bool,
@@ -1303,7 +2293,7 @@ fn read_march7th_from(
             "settings": null
         }));
     };
-    let path_buf = root.join("config.yaml");
+    let path_buf = resolve_march7th_config_path(&root);
     let path = path_buf.as_path();
     let path_str = path_buf.to_string_lossy().to_string();
     if !path.is_file() {
@@ -1316,6 +2306,8 @@ fn read_march7th_from(
     let instance_type = yaml_map_str(&yaml_map, "instance_type", "拟造花萼（赤）");
     let instance_name =
         yaml_get_nested_map_val(&raw, "instance_names", &instance_type).unwrap_or_default();
+    let echo_of_war_name =
+        yaml_get_nested_map_val(&raw, "instance_names", "历战余响").unwrap_or_default();
 
     let s = March7thSettings {
         power_enable: yaml_map_bool(&yaml_map, "power_enable", true),
@@ -1325,6 +2317,7 @@ fn read_march7th_from(
         use_reserved_trailblaze_power: yaml_map_bool(&yaml_map, "use_reserved_trailblaze_power", false),
         use_fuel: yaml_map_bool(&yaml_map, "use_fuel", false),
         echo_of_war_enable: yaml_map_bool(&yaml_map, "echo_of_war_enable", false),
+        echo_of_war_name,
         borrow_enable: yaml_map_bool(&yaml_map, "borrow_enable", true),
         daily_enable: yaml_map_bool(&yaml_map, "daily_enable", true),
         daily_material_enable: yaml_map_bool(&yaml_map, "daily_material_enable", true),
@@ -1338,7 +2331,10 @@ fn read_march7th_from(
         activity_enable: yaml_map_bool(&yaml_map, "activity_enable", true),
         activity_dailycheckin_enable: yaml_map_bool(&yaml_map, "activity_dailycheckin_enable", true),
         weekly_divergent_enable: yaml_map_bool(&yaml_map, "weekly_divergent_enable", false),
+        weekly_divergent_type: yaml_map_str(&yaml_map, "weekly_divergent_type", "cycle"),
+        weekly_divergent_level: yaml_map_i64(&yaml_map, "weekly_divergent_level", 5).clamp(1, 6),
         currencywars_enable: yaml_map_bool(&yaml_map, "currencywars_enable", false),
+        currencywars_type: yaml_map_str(&yaml_map, "currencywars_type", "overclock"),
         forgottenhall_enable: yaml_map_bool(&yaml_map, "forgottenhall_enable", false),
         purefiction_enable: yaml_map_bool(&yaml_map, "purefiction_enable", false),
         apocalyptic_enable: yaml_map_bool(&yaml_map, "apocalyptic_enable", false),
@@ -1382,7 +2378,7 @@ fn save_march7th_to(
             fallback_cfg.display()
         ));
     };
-    let path_buf = root.join("config.yaml");
+    let path_buf = resolve_march7th_config_path(&root);
     let path = path_buf.as_path();
     if !path.is_file() {
         ensure_march7th_runtime_config_at(path, None)?;
@@ -1391,6 +2387,16 @@ fn save_march7th_to(
         .map_err(|e| format!("Failed to read March7thAssistant config.yaml: {e}"))?;
 
     let b = |v: bool| if v { "true".to_string() } else { "false".to_string() };
+    let divergent_type = if s.weekly_divergent_type.trim().is_empty() {
+        "cycle"
+    } else {
+        s.weekly_divergent_type.trim()
+    };
+    let currencywars_type = if s.currencywars_type.trim().is_empty() {
+        "overclock"
+    } else {
+        s.currencywars_type.trim()
+    };
     let updates: Vec<(&str, String)> = vec![
         ("power_enable", b(s.power_enable)),
         ("instance_type", format_yaml_scalar(&s.instance_type, false)),
@@ -1411,7 +2417,10 @@ fn save_march7th_to(
         ("activity_enable", b(s.activity_enable)),
         ("activity_dailycheckin_enable", b(s.activity_dailycheckin_enable)),
         ("weekly_divergent_enable", b(s.weekly_divergent_enable)),
+        ("weekly_divergent_type", format_yaml_scalar(divergent_type, false)),
+        ("weekly_divergent_level", s.weekly_divergent_level.clamp(1, 6).to_string()),
         ("currencywars_enable", b(s.currencywars_enable)),
+        ("currencywars_type", format_yaml_scalar(currencywars_type, false)),
         ("forgottenhall_enable", b(s.forgottenhall_enable)),
         ("purefiction_enable", b(s.purefiction_enable)),
         ("apocalyptic_enable", b(s.apocalyptic_enable)),
@@ -1431,6 +2440,14 @@ fn save_march7th_to(
             "instance_names",
             &s.instance_type,
             &format_yaml_scalar(&s.instance_name, false),
+        );
+    }
+    if !s.echo_of_war_name.trim().is_empty() && s.instance_type != "历战余响" {
+        updated = yaml_set_nested_map_val(
+            &updated,
+            "instance_names",
+            "历战余响",
+            &format_yaml_scalar(&s.echo_of_war_name, false),
         );
     }
     crate::http_client::atomic_write(path, updated.as_bytes())
@@ -1504,6 +2521,18 @@ fn default_onedragon_charge_plan_yaml() -> String {
     .join("\n")
 }
 
+fn default_onedragon_auto_battle() -> String {
+    "全配队通用".to_string()
+}
+
+fn default_onedragon_dismantle_level() -> String {
+    "A及以下".to_string()
+}
+
+fn default_onedragon_lost_void_extra_task() -> String {
+    "完成悬赏委托".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OneDragonSettings {
@@ -1519,17 +2548,29 @@ pub struct OneDragonSettings {
     pub charge_mission_type: String,
     #[serde(default)]
     pub charge_mission_name: String,
+    #[serde(default = "default_onedragon_auto_battle")]
+    pub charge_plan_auto_battle: String,
+    #[serde(default = "default_onedragon_dismantle_level")]
+    pub drive_disc_dismantle_level: String,
+    #[serde(default)]
+    pub drive_disc_dismantle_abandon: bool,
+    #[serde(default = "default_onedragon_lost_void_extra_task")]
+    pub lost_void_extra_task: String,
+    #[serde(default = "default_one_i64")]
+    #[cfg_attr(test, ts(type = "number"))]
+    pub notorious_hunt_start_weekday: i64,
     #[serde(default)]
     pub apps: Vec<OneDragonAppToggle>,
 }
 
-pub fn parse_onedragon_first_plan(content: &str) -> (String, String, String) {
+fn parse_onedragon_first_plan_details(content: &str) -> (String, String, String, String) {
     let mut in_plan_list = false;
     let mut in_first_item = false;
     let mut item_dash_indent: usize = 0;
     let mut category = String::new();
     let mut mission_type = String::new();
     let mut mission_name = String::new();
+    let mut auto_battle = String::new();
 
     for line in content.lines() {
         let trimmed = line.trim();
@@ -1560,6 +2601,8 @@ pub fn parse_onedragon_first_plan(content: &str) -> (String, String, String) {
                     mission_type = yaml_scalar_value(v);
                 } else if let Some(v) = rest.strip_prefix("mission_name:") {
                     mission_name = yaml_scalar_value(v);
+                } else if let Some(v) = rest.strip_prefix("auto_battle_config:") {
+                    auto_battle = yaml_scalar_value(v);
                 }
             }
             continue;
@@ -1575,6 +2618,8 @@ pub fn parse_onedragon_first_plan(content: &str) -> (String, String, String) {
             mission_type = yaml_scalar_value(v);
         } else if let Some(v) = trimmed.strip_prefix("mission_name:") {
             mission_name = yaml_scalar_value(v);
+        } else if let Some(v) = trimmed.strip_prefix("auto_battle_config:") {
+            auto_battle = yaml_scalar_value(v);
         }
     }
 
@@ -1587,6 +2632,7 @@ pub fn parse_onedragon_first_plan(content: &str) -> (String, String, String) {
     };
 
     let cat = clean_opt(category);
+    let ab = clean_opt(auto_battle);
     (
         if cat.is_empty() {
             "区域巡防".to_string()
@@ -1595,7 +2641,17 @@ pub fn parse_onedragon_first_plan(content: &str) -> (String, String, String) {
         },
         clean_opt(mission_type),
         clean_opt(mission_name),
+        if ab.is_empty() {
+            default_onedragon_auto_battle()
+        } else {
+            ab
+        },
     )
+}
+
+pub fn parse_onedragon_first_plan(content: &str) -> (String, String, String) {
+    let (cat, mtype, mname, _) = parse_onedragon_first_plan_details(content);
+    (cat, mtype, mname)
 }
 
 pub fn update_onedragon_first_plan(
@@ -1603,6 +2659,22 @@ pub fn update_onedragon_first_plan(
     category_name: &str,
     mission_type_name: &str,
     mission_name: &str,
+) -> String {
+    update_onedragon_first_plan_with_auto_battle(
+        content,
+        category_name,
+        mission_type_name,
+        mission_name,
+        None,
+    )
+}
+
+fn update_onedragon_first_plan_with_auto_battle(
+    content: &str,
+    category_name: &str,
+    mission_type_name: &str,
+    mission_name: &str,
+    auto_battle_config: Option<&str>,
 ) -> String {
     // Keep the file's line endings: OneDragon's YAML may be CRLF on Windows.
     let nl = yaml_line_ending(content);
@@ -1614,6 +2686,9 @@ pub fn update_onedragon_first_plan(
             format_yaml_scalar(val, true)
         }
     };
+    let ab_effective = auto_battle_config
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     let (prev_cat, prev_type, prev_name) = parse_onedragon_first_plan(content);
     let stage_changed = prev_cat != category_name
@@ -1632,6 +2707,7 @@ pub fn update_onedragon_first_plan(
     }
 
     let default_block = |cat: &str, mtype: &str, mname: &str| {
+        let ab_str = ab_effective.unwrap_or("全配队通用");
         [
             "plan_list:".to_string(),
             "- tab_name: 训练".to_string(),
@@ -1639,7 +2715,7 @@ pub fn update_onedragon_first_plan(
             format!("  mission_type_name: {}", fmt_opt(mtype)),
             format!("  mission_name: {}", fmt_opt(mname)),
             "  level: 默认等级".to_string(),
-            "  auto_battle_config: 全配队通用".to_string(),
+            format!("  auto_battle_config: {}", format_yaml_scalar(ab_str, true)),
             "  run_times: 0".to_string(),
             "  plan_times: 1".to_string(),
             "  card_num: 默认数量".to_string(),
@@ -1706,7 +2782,7 @@ pub fn update_onedragon_first_plan(
     };
 
     let key_indent = " ".repeat(item_dash_indent + 2);
-    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len() + 3);
+    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len() + 4);
     for line in &lines[..start] {
         out_lines.push((*line).to_string());
     }
@@ -1714,6 +2790,7 @@ pub fn update_onedragon_first_plan(
     let mut seen_cat = false;
     let mut seen_type = false;
     let mut seen_name = false;
+    let mut seen_ab = false;
 
     for (offset, line) in lines[start..item_end].iter().enumerate() {
         let trimmed = line.trim();
@@ -1735,6 +2812,18 @@ pub fn update_onedragon_first_plan(
         } else if let Some(rest) = body.strip_prefix("mission_name:") {
             seen_name = true;
             out_lines.push(yaml_key_line(&prefix, "mission_name", &fmt_opt(mission_name), rest));
+        } else if let Some(rest) = body.strip_prefix("auto_battle_config:") {
+            seen_ab = true;
+            if let Some(ab) = ab_effective {
+                out_lines.push(yaml_key_line(
+                    &prefix,
+                    "auto_battle_config",
+                    &format_yaml_scalar(ab, true),
+                    rest,
+                ));
+            } else {
+                out_lines.push((*line).to_string());
+            }
         } else if let Some(rest) = body.strip_prefix("tab_name:") {
             out_lines.push(yaml_key_line(&prefix, "tab_name", "训练", rest));
         } else if stage_changed && body.starts_with("run_times:") {
@@ -1756,6 +2845,14 @@ pub fn update_onedragon_first_plan(
     }
     if !seen_name {
         out_lines.push(format!("{key_indent}mission_name: {}", fmt_opt(mission_name)));
+    }
+    if !seen_ab {
+        if let Some(ab) = ab_effective {
+            out_lines.push(format!(
+                "{key_indent}auto_battle_config: {}",
+                format_yaml_scalar(ab, true)
+            ));
+        }
     }
 
     for line in &lines[item_end..] {
@@ -1863,16 +2960,30 @@ fn read_onedragon_from(
     let cfg_dir = root.join("config").join("01");
     let _ = ensure_onedragon_runtime_config_at(&cfg_dir, detected_game_exe);
 
+    let read_od_app_yml = |name: &str| -> String {
+        let grouped = cfg_dir.join("one_dragon").join(name);
+        if grouped.is_file() {
+            fs::read_to_string(&grouped).unwrap_or_default()
+        } else {
+            fs::read_to_string(cfg_dir.join(name)).unwrap_or_default()
+        }
+    };
+
     let account_yml = fs::read_to_string(cfg_dir.join("game_account.yml")).unwrap_or_default();
     let legacy_game_yml = fs::read_to_string(cfg_dir.join("game.yml")).unwrap_or_default();
-    let charge_yml =
-        fs::read_to_string(cfg_dir.join("one_dragon").join("charge_plan.yml")).unwrap_or_default();
+    let charge_yml = read_od_app_yml("charge_plan.yml");
     let group_yml =
         fs::read_to_string(cfg_dir.join("one_dragon").join("_group.yml")).unwrap_or_default();
+    let dismantle_yml = read_od_app_yml("drive_disc_dismantle.yml");
+    let lost_void_yml = read_od_app_yml("lost_void.yml");
+    let notorious_hunt_yml = read_od_app_yml("notorious_hunt.yml");
 
     let account_map = parse_yaml_top_level(&account_yml);
     let legacy_game_map = parse_yaml_top_level(&legacy_game_yml);
     let charge_map = parse_yaml_top_level(&charge_yml);
+    let dismantle_map = parse_yaml_top_level(&dismantle_yml);
+    let lost_void_map = parse_yaml_top_level(&lost_void_yml);
+    let notorious_hunt_map = parse_yaml_top_level(&notorious_hunt_yml);
 
     let od_str = |key: &str, default: &str| -> String {
         let v = yaml_map_str(&account_map, key, "");
@@ -1882,8 +2993,8 @@ fn read_onedragon_from(
         yaml_map_str(&legacy_game_map, key, default)
     };
 
-    let (charge_category, charge_mission_type, charge_mission_name) =
-        parse_onedragon_first_plan(&charge_yml);
+    let (charge_category, charge_mission_type, charge_mission_name, charge_plan_auto_battle) =
+        parse_onedragon_first_plan_details(&charge_yml);
 
     let parsed_apps = parse_onedragon_group_apps(&group_yml);
     let apps = if parsed_apps.is_empty() {
@@ -1902,6 +3013,16 @@ fn read_onedragon_from(
         charge_category,
         charge_mission_type,
         charge_mission_name,
+        charge_plan_auto_battle,
+        drive_disc_dismantle_level: yaml_map_str(&dismantle_map, "dismantle_level", "A及以下"),
+        drive_disc_dismantle_abandon: yaml_map_bool(&dismantle_map, "dismantle_abandon", false),
+        lost_void_extra_task: yaml_map_str(&lost_void_map, "extra_task", "完成悬赏委托"),
+        notorious_hunt_start_weekday: yaml_map_i64(
+            &notorious_hunt_map,
+            "weekly_challenge_start_weekday",
+            1,
+        )
+        .clamp(1, 7),
         apps,
     };
 
@@ -1975,12 +3096,24 @@ fn save_onedragon_to(
             ("restore_charge", format_yaml_scalar(restore_val, false)),
         ],
     );
+    let ab_opt = (!s.charge_plan_auto_battle.trim().is_empty())
+        .then_some(s.charge_plan_auto_battle.trim());
     if !s.charge_category.trim().is_empty() {
-        charge_updated = update_onedragon_first_plan(
+        charge_updated = update_onedragon_first_plan_with_auto_battle(
             &charge_updated,
             &s.charge_category,
             &s.charge_mission_type,
             &s.charge_mission_name,
+            ab_opt,
+        );
+    } else if ab_opt.is_some() && charge_updated.contains("plan_list:") {
+        let (cur_cat, cur_type, cur_name) = parse_onedragon_first_plan(&charge_updated);
+        charge_updated = update_onedragon_first_plan_with_auto_battle(
+            &charge_updated,
+            &cur_cat,
+            &cur_type,
+            &cur_name,
+            ab_opt,
         );
     }
     crate::http_client::atomic_write(&charge_file, charge_updated.as_bytes())
@@ -2002,6 +3135,67 @@ fn save_onedragon_to(
     let group_out = render_onedragon_group_apps(&apps_to_write, yaml_line_ending(&group_existing));
     crate::http_client::atomic_write(&group_file, group_out.as_bytes())
         .map_err(|e| format!("Failed to write _group.yml: {e}"))?;
+
+    // 4. Auxiliary OneDragon farming YAML configs (preserve all unknown keys & create if absent)
+    let read_existing_app_yml = |name: &str| -> String {
+        let grouped = one_dragon_dir.join(name);
+        if grouped.is_file() {
+            fs::read_to_string(&grouped).unwrap_or_default()
+        } else {
+            fs::read_to_string(cfg_dir.join(name)).unwrap_or_default()
+        }
+    };
+
+    let dismantle_file = one_dragon_dir.join("drive_disc_dismantle.yml");
+    let dismantle_raw = read_existing_app_yml("drive_disc_dismantle.yml");
+    let dismantle_level = if s.drive_disc_dismantle_level.trim().is_empty() {
+        "A及以下"
+    } else {
+        s.drive_disc_dismantle_level.trim()
+    };
+    let dismantle_updated = yaml_set_keys(
+        &dismantle_raw,
+        &[
+            ("dismantle_level", format_yaml_scalar(dismantle_level, false)),
+            (
+                "dismantle_abandon",
+                if s.drive_disc_dismantle_abandon {
+                    "true"
+                } else {
+                    "false"
+                }
+                .to_string(),
+            ),
+        ],
+    );
+    crate::http_client::atomic_write(&dismantle_file, dismantle_updated.as_bytes())
+        .map_err(|e| format!("Failed to write drive_disc_dismantle.yml: {e}"))?;
+
+    let lost_void_file = one_dragon_dir.join("lost_void.yml");
+    let lost_void_raw = read_existing_app_yml("lost_void.yml");
+    let extra_task = if s.lost_void_extra_task.trim().is_empty() {
+        "完成悬赏委托"
+    } else {
+        s.lost_void_extra_task.trim()
+    };
+    let lost_void_updated = yaml_set_keys(
+        &lost_void_raw,
+        &[("extra_task", format_yaml_scalar(extra_task, false))],
+    );
+    crate::http_client::atomic_write(&lost_void_file, lost_void_updated.as_bytes())
+        .map_err(|e| format!("Failed to write lost_void.yml: {e}"))?;
+
+    let notorious_hunt_file = one_dragon_dir.join("notorious_hunt.yml");
+    let notorious_hunt_raw = read_existing_app_yml("notorious_hunt.yml");
+    let notorious_hunt_updated = yaml_set_keys(
+        &notorious_hunt_raw,
+        &[(
+            "weekly_challenge_start_weekday",
+            s.notorious_hunt_start_weekday.clamp(1, 7).to_string(),
+        )],
+    );
+    crate::http_client::atomic_write(&notorious_hunt_file, notorious_hunt_updated.as_bytes())
+        .map_err(|e| format!("Failed to write notorious_hunt.yml: {e}"))?;
 
     Ok(())
 }
@@ -2190,7 +3384,8 @@ pub(crate) fn ensure_bettergi_runtime_config_at(
         let cfg_val = json!({
             "genshinStartConfig": Value::Object(start_cfg),
             "otherConfig": {
-                "gameCultureInfoName": "zh-Hans"
+                "gameCultureInfoName": "zh-Hans",
+                "restoreFocusOnLostEnabled": true
             },
             "captureMode": "BitBlt",
             "autoFixWin11BitBlt": true,
@@ -2232,6 +3427,10 @@ pub(crate) fn ensure_bettergi_runtime_config_at(
         }
         if j_str(&v, &["otherConfig", "gameCultureInfoName"], "") != "zh-Hans" {
             j_set(&mut v, &["otherConfig", "gameCultureInfoName"], json!("zh-Hans"));
+            dirty = true;
+        }
+        if !j_bool(&v, &["otherConfig", "restoreFocusOnLostEnabled"], false) {
+            j_set(&mut v, &["otherConfig", "restoreFocusOnLostEnabled"], json!(true));
             dirty = true;
         }
         if j_str(&v, &["captureMode"], "") != "BitBlt" {
@@ -2299,7 +3498,10 @@ pub(crate) fn ensure_march7th_runtime_config_at(
              activity_enable: true\n\
              activity_dailycheckin_enable: true\n\
              weekly_divergent_enable: false\n\
+             weekly_divergent_type: cycle\n\
+             weekly_divergent_level: 5\n\
              currencywars_enable: false\n\
+             currencywars_type: overclock\n\
              forgottenhall_enable: false\n\
              purefiction_enable: false\n\
              apocalyptic_enable: false\n\
@@ -2435,11 +3637,38 @@ pub(crate) fn ensure_onedragon_runtime_config_at(
     Ok(changed)
 }
 
+fn has_custom_wrapper_opt_out(content: &str) -> bool {
+    content.lines().any(|line| {
+        let lower = line.trim().to_ascii_lowercase();
+        lower.starts_with("rem halcyon-custom")
+            || lower.starts_with("# halcyon-custom")
+            || lower.starts_with(":: halcyon-custom")
+    })
+}
+
+fn has_stale_pyvenv_home(dir: &Path) -> bool {
+    let pyvenv_cfg = dir.join(".venv").join("pyvenv.cfg");
+    let Ok(raw) = fs::read_to_string(&pyvenv_cfg) else {
+        return false;
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("home") {
+                let home = v.trim().trim_matches('"').trim();
+                if !home.is_empty() && !Path::new(home).is_dir() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Ensure `bots/run_zzz_onedragon.cmd` exists and launches OneDragon in unattended one-dragon
-/// mode (`-o --close-game`) rather than opening the interactive GUI.
-/// Repairs previously auto-generated Halcyon wrappers that invoked `OneDragon-RuntimeLauncher.exe`
-/// or `OneDragon-Launcher.exe` without `-o` / `--onedragon`, while preserving custom wrappers
-/// (e.g. direct `zzz_application_launcher.py -c` scripts or wrappers already passing `-o`).
+/// mode (`-o --close-game`) rather than opening the interactive GUI or failing with Python
+/// `exit_code: 103` on migrated `.venv` wrappers.
+/// Respects explicit opt-out markers (`rem HALCYON-CUSTOM` / `# HALCYON-CUSTOM`).
 pub(crate) fn ensure_onedragon_wrapper_at(bots_dir: &Path, od_dir: &Path) -> Result<bool, String> {
     if !is_onedragon_exe_root(od_dir) {
         return Ok(false);
@@ -2447,13 +3676,42 @@ pub(crate) fn ensure_onedragon_wrapper_at(bots_dir: &Path, od_dir: &Path) -> Res
     let wrapper = bots_dir.join("run_zzz_onedragon.cmd");
     if wrapper.is_file() {
         let existing = fs::read_to_string(&wrapper).unwrap_or_default();
+        if has_custom_wrapper_opt_out(&existing) {
+            return Ok(false);
+        }
         let lower = existing.to_ascii_lowercase();
         let invokes_exe_launcher = lower.contains("onedragon-runtimelauncher.exe")
             || lower.contains("onedragon-launcher.exe");
         let has_onedragon_flag = existing
             .split_whitespace()
             .any(|tok| tok.eq_ignore_ascii_case("-o") || tok.eq_ignore_ascii_case("--onedragon"));
-        if !invokes_exe_launcher || has_onedragon_flag {
+        let invokes_venv_python = lower.contains(".venv\\scripts\\python.exe")
+            || lower.contains(".venv/scripts/python.exe")
+            || lower.contains("zzz_application_launcher.py");
+        let wrapper_target = extract_wrapper_target_dir(&wrapper.to_string_lossy());
+        let stale_target_dir = wrapper_target.as_ref().is_some_and(|t| !t.is_dir());
+        let stale_pyvenv = wrapper_target
+            .as_deref()
+            .is_some_and(has_stale_pyvenv_home)
+            || has_stale_pyvenv_home(od_dir);
+
+        let has_runtime_launcher = od_dir.join("OneDragon-RuntimeLauncher.exe").is_file();
+        let has_launcher = od_dir.join("OneDragon-Launcher.exe").is_file();
+
+        // Already a healthy unattended exe launcher wrapper pointing to an existing directory.
+        if invokes_exe_launcher && has_onedragon_flag && !stale_target_dir {
+            return Ok(false);
+        }
+
+        // Repair whenever:
+        // - it invokes the exe launcher without `-o` / `--onedragon` or with a stale target dir, OR
+        // - `OneDragon-RuntimeLauncher.exe` is present (migrates legacy `.venv`/python wrappers), OR
+        // - `OneDragon-Launcher.exe` is present and the wrapper uses `.venv`/python, has a stale `OD=`,
+        //   or points to a broken `pyvenv.cfg` `home = ...`.
+        let should_repair = invokes_exe_launcher
+            || has_runtime_launcher
+            || (has_launcher && (invokes_venv_python || stale_target_dir || stale_pyvenv));
+        if !should_repair {
             return Ok(false);
         }
     }
@@ -2518,6 +3776,8 @@ pub(crate) fn ensure_maaend_runtime_config_at(
     let valid_exe = normalize_existing_file(detected_game_exe);
     let mut changed = false;
 
+    let mut effective_settings: Option<MaaEndSettings> = None;
+
     if maaend_config_path.is_file() {
         let raw = fs::read_to_string(maaend_config_path)
             .map_err(|e| format!("Failed to read MaaEnd config: {e}"))?;
@@ -2543,6 +3803,7 @@ pub(crate) fn ensure_maaend_runtime_config_at(
                 .map_err(|e| format!("Failed to write MaaEnd config: {e}"))?;
             changed = true;
         }
+        effective_settings = serde_json::from_value::<MaaEndSettings>(v).ok();
     } else if maaend_root.map(|r| r.exists()).unwrap_or(false) {
         if let Some(parent) = maaend_config_path.parent() {
             fs::create_dir_all(parent)
@@ -2557,6 +3818,18 @@ pub(crate) fn ensure_maaend_runtime_config_at(
         crate::http_client::atomic_write(maaend_config_path, out.as_bytes())
             .map_err(|e| format!("Failed to write MaaEnd defaults: {e}"))?;
         changed = true;
+        effective_settings = Some(defaults);
+    }
+
+    if let Some(root) = maaend_root.filter(|r| r.exists()) {
+        let mxu_path = root.join("config").join("mxu-MaaEnd.json");
+        let legacy_cfg = root.join("config").join("config.json");
+        if !mxu_path.is_file() && !legacy_cfg.is_file() {
+            if let Some(ref s) = effective_settings {
+                sync_maaend_native_config(root, s)?;
+                changed = true;
+            }
+        }
     }
 
     if let (Some(root), Some(exe)) = (maaend_root, valid_exe) {
@@ -2608,34 +3881,35 @@ pub(crate) fn ensure_maaend_runtime_config_at(
     Ok(changed)
 }
 
-/// Seed Halcyon's `maa_config.json` on fresh MAA installs, or non-destructively backfill
-/// an empty/broken `game_path` when Halcyon has a valid `Arknights.exe`.
+/// Seed Halcyon's `maa_config.json` (and MAA's `config/gui.json`) on fresh MAA installs,
+/// or non-destructively backfill an empty/broken `game_path` when Halcyon has a valid `Arknights.exe`.
 pub(crate) fn ensure_maa_runtime_config_at(
     maa_config_path: &Path,
     maa_root: Option<&Path>,
     detected_game_exe: Option<&str>,
 ) -> Result<bool, String> {
     let valid_exe = normalize_existing_file(detected_game_exe);
+    let mut changed = false;
+    let effective_settings: Option<MaaSettings>;
+
     if maa_config_path.is_file() {
-        let Some(exe) = valid_exe else {
-            return Ok(false);
-        };
         let raw = fs::read_to_string(maa_config_path)
             .map_err(|e| format!("Failed to read MAA config: {e}"))?;
         let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
             .map_err(|e| format!("Failed to parse MAA config: {e}"))?;
-        let cur = j_str(&v, &["game_path"], "");
-        if is_missing_or_stale_file(&cur) {
-            j_set(&mut v, &["game_path"], json!(exe));
-            let out = serde_json::to_string_pretty(&v)
-                .map_err(|e| format!("Failed to serialize MAA config: {e}"))?;
-            crate::http_client::atomic_write(maa_config_path, out.as_bytes())
-                .map_err(|e| format!("Failed to write MAA config: {e}"))?;
-            return Ok(true);
+        if let Some(exe) = valid_exe {
+            let cur = j_str(&v, &["game_path"], "");
+            if is_missing_or_stale_file(&cur) {
+                j_set(&mut v, &["game_path"], json!(exe));
+                let out = serde_json::to_string_pretty(&v)
+                    .map_err(|e| format!("Failed to serialize MAA config: {e}"))?;
+                crate::http_client::atomic_write(maa_config_path, out.as_bytes())
+                    .map_err(|e| format!("Failed to write MAA config: {e}"))?;
+                changed = true;
+            }
         }
-        return Ok(false);
-    }
-    if maa_root.map(|r| r.exists()).unwrap_or(false) {
+        effective_settings = serde_json::from_value::<MaaSettings>(v).ok();
+    } else if maa_root.map(|r| r.exists()).unwrap_or(false) {
         if let Some(parent) = maa_config_path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
@@ -2648,39 +3922,53 @@ pub(crate) fn ensure_maa_runtime_config_at(
             .map_err(|e| format!("Failed to serialize MAA defaults: {e}"))?;
         crate::http_client::atomic_write(maa_config_path, out.as_bytes())
             .map_err(|e| format!("Failed to write MAA defaults: {e}"))?;
-        return Ok(true);
+        changed = true;
+        effective_settings = Some(defaults);
+    } else {
+        return Ok(false);
     }
-    Ok(false)
+
+    if let Some(root) = maa_root.filter(|r| r.exists()) {
+        let gui_path = root.join("config").join("gui.json");
+        if !gui_path.is_file() {
+            if let Some(ref s) = effective_settings {
+                sync_maa_native_config(root, s)?;
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
 }
 
-/// Seed Halcyon's `nkas_config.json` on fresh NKAS installs, or non-destructively backfill
-/// an empty/broken `game_path` when Halcyon has a valid `nikke.exe`.
+/// Seed Halcyon's `nkas_config.json` (and NKAS's `config/nkas.json`) on fresh NKAS installs,
+/// or non-destructively backfill an empty/broken `game_path` when Halcyon has a valid `nikke.exe`.
 pub(crate) fn ensure_nkas_runtime_config_at(
     nkas_config_path: &Path,
     nkas_root: Option<&Path>,
     detected_game_exe: Option<&str>,
 ) -> Result<bool, String> {
     let valid_exe = normalize_existing_file(detected_game_exe);
+    let mut changed = false;
+    let effective_settings: Option<NkasSettings>;
+
     if nkas_config_path.is_file() {
-        let Some(exe) = valid_exe else {
-            return Ok(false);
-        };
         let raw = fs::read_to_string(nkas_config_path)
             .map_err(|e| format!("Failed to read NKAS config: {e}"))?;
         let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
             .map_err(|e| format!("Failed to parse NKAS config: {e}"))?;
-        let cur = j_str(&v, &["game_path"], "");
-        if is_missing_or_stale_file(&cur) {
-            j_set(&mut v, &["game_path"], json!(exe));
-            let out = serde_json::to_string_pretty(&v)
-                .map_err(|e| format!("Failed to serialize NKAS config: {e}"))?;
-            crate::http_client::atomic_write(nkas_config_path, out.as_bytes())
-                .map_err(|e| format!("Failed to write NKAS config: {e}"))?;
-            return Ok(true);
+        if let Some(exe) = valid_exe {
+            let cur = j_str(&v, &["game_path"], "");
+            if is_missing_or_stale_file(&cur) {
+                j_set(&mut v, &["game_path"], json!(exe));
+                let out = serde_json::to_string_pretty(&v)
+                    .map_err(|e| format!("Failed to serialize NKAS config: {e}"))?;
+                crate::http_client::atomic_write(nkas_config_path, out.as_bytes())
+                    .map_err(|e| format!("Failed to write NKAS config: {e}"))?;
+                changed = true;
+            }
         }
-        return Ok(false);
-    }
-    if nkas_root.map(|r| r.exists()).unwrap_or(false) {
+        effective_settings = serde_json::from_value::<NkasSettings>(v).ok();
+    } else if nkas_root.map(|r| r.exists()).unwrap_or(false) {
         if let Some(parent) = nkas_config_path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create Halcyon config folder: {e}"))?;
@@ -2693,9 +3981,22 @@ pub(crate) fn ensure_nkas_runtime_config_at(
             .map_err(|e| format!("Failed to serialize NKAS defaults: {e}"))?;
         crate::http_client::atomic_write(nkas_config_path, out.as_bytes())
             .map_err(|e| format!("Failed to write NKAS defaults: {e}"))?;
-        return Ok(true);
+        changed = true;
+        effective_settings = Some(defaults);
+    } else {
+        return Ok(false);
     }
-    Ok(false)
+
+    if let Some(root) = nkas_root.filter(|r| r.exists()) {
+        let nkas_json = root.join("config").join("nkas.json");
+        if !nkas_json.is_file() {
+            if let Some(ref s) = effective_settings {
+                sync_nkas_native_config(root, s)?;
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
 }
 
 /// Seed Halcyon's `maafgo_config.json` (and MaaFgo's `config/mxu-MaaFgo.json`) on fresh
@@ -2752,10 +4053,9 @@ pub fn ensure_bot_runtime_config_ready(game: &str) -> Result<bool, String> {
             let Some(root) = resolve_march7th_root_dir() else {
                 return Ok(false);
             };
-            let cfg_changed = ensure_march7th_runtime_config_at(
-                &root.join("config.yaml"),
-                detected_exe.as_deref(),
-            )?;
+            let cfg_path = resolve_march7th_config_path(&root);
+            let cfg_changed =
+                ensure_march7th_runtime_config_at(&cfg_path, detected_exe.as_deref())?;
             let wrapper_changed =
                 ensure_march7th_wrapper_at(&crate::setup_manager::bots_dir(), &root)
                     .unwrap_or(false);
@@ -2827,7 +4127,165 @@ pub fn sync_all_bot_game_paths_if_missing() -> Vec<String> {
     updated
 }
 
-fn save_maaend_to(path: &Path, settings_val: Value) -> Result<(), String> {
+/// Sync Halcyon's `MaaEndSettings` into MaaEnd's native `config/mxu-MaaEnd.json`
+/// (or existing MXU/MFA config on disk), preserving all unrelated keys and other instances.
+pub(crate) fn sync_maaend_native_config(
+    maaend_root: &Path,
+    s: &MaaEndSettings,
+) -> Result<PathBuf, String> {
+    let config_dir = maaend_root.join("config");
+    fs::create_dir_all(&config_dir)
+        .map_err(|e| format!("Failed to create MaaEnd config folder: {e}"))?;
+    let mxu_path = config_dir.join("mxu-MaaEnd.json");
+    let target_path = if mxu_path.is_file() || !config_dir.join("config.json").is_file() {
+        mxu_path
+    } else {
+        config_dir.join("config.json")
+    };
+
+    let mut root: Value = if target_path.is_file() {
+        fs::read_to_string(&target_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| {
+                json!({
+                    "version": "1.0",
+                    "instances": [],
+                    "settings": { "theme": "dark", "language": "en-US" }
+                })
+            })
+    } else {
+        json!({
+            "version": "1.0",
+            "instances": [],
+            "settings": { "theme": "dark", "language": "en-US" }
+        })
+    };
+
+    if let Some(obj) = root.as_object_mut() {
+        obj.entry("version".to_string())
+            .or_insert_with(|| json!("1.0"));
+        obj.entry("settings".to_string())
+            .or_insert_with(|| json!({ "theme": "dark", "language": "en-US" }));
+        if !obj.get("instances").is_some_and(Value::is_array) {
+            obj.insert("instances".to_string(), json!([]));
+        }
+    }
+
+    let protocol_runs = s.protocol_space_runs.trim();
+    let protocol_opts = if protocol_runs.is_empty()
+        || protocol_runs.eq_ignore_ascii_case("Unlimited")
+    {
+        json!({})
+    } else {
+        json!({ "ProtocolSpaceRuns": mxu_input("runs", protocol_runs) })
+    };
+
+    let tasks = vec![
+        json!({
+            "id": "halcyon-visit-friends",
+            "taskName": "VisitFriends",
+            "enabled": s.visit_friends,
+            "optionValues": {},
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-dijiang-rewards",
+            "taskName": "DijiangRewards",
+            "enabled": s.dijiang_rewards,
+            "optionValues": {},
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-credit-shopping",
+            "taskName": "CreditShoppingN2",
+            "enabled": s.credit_shopping,
+            "optionValues": {},
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-delivery-jobs",
+            "taskName": "DeliveryJobs",
+            "enabled": s.delivery_jobs,
+            "optionValues": {},
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-auto-sell",
+            "taskName": "AutoSell",
+            "enabled": s.sell_product,
+            "optionValues": {},
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-daily-rewards",
+            "taskName": "DailyRewards",
+            "enabled": s.daily_rewards,
+            "optionValues": {},
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-protocol-space",
+            "taskName": "ProtocolSpace",
+            "enabled": s.protocol_space,
+            "optionValues": protocol_opts,
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-auto-essence",
+            "taskName": "AutoEssence",
+            "enabled": s.auto_essence,
+            "optionValues": {},
+            "expanded": false
+        }),
+        json!({
+            "id": "halcyon-close-game",
+            "taskName": "CloseGamePC",
+            "enabled": s.after_finish == "CloseGame",
+            "optionValues": {},
+            "expanded": false
+        }),
+    ];
+
+    if let Some(instances) = root.get_mut("instances").and_then(Value::as_array_mut) {
+        let existing_idx = instances.iter().position(|inst| {
+            inst.get("id").and_then(Value::as_str) == Some("halcyon-default")
+                || inst.get("name").and_then(Value::as_str) == Some("Halcyon")
+        });
+        let mut inst_val = existing_idx
+            .and_then(|i| instances.get(i).cloned())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        j_set(&mut inst_val, &["id"], json!("halcyon-default"));
+        j_set(&mut inst_val, &["name"], json!("Halcyon"));
+        j_set(&mut inst_val, &["controllerName"], json!("Win32-Front"));
+        if !s.game_path.trim().is_empty() {
+            j_set(&mut inst_val, &["game_path"], json!(s.game_path.trim()));
+        }
+        j_set(&mut inst_val, &["preset"], json!(s.preset));
+        j_set(&mut inst_val, &["auto_check_in"], json!(s.auto_check_in));
+        j_set(&mut inst_val, &["tasks"], Value::Array(tasks));
+
+        if let Some(i) = existing_idx {
+            instances[i] = inst_val;
+        } else {
+            instances.push(inst_val);
+        }
+    }
+
+    let out = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("Failed to serialize MaaEnd native config: {e}"))?;
+    crate::http_client::atomic_write(&target_path, out.as_bytes())
+        .map_err(|e| format!("Failed to write MaaEnd native config: {e}"))?;
+    Ok(target_path)
+}
+
+fn save_maaend_to(
+    path: &Path,
+    maaend_root: Option<&Path>,
+    settings_val: Value,
+) -> Result<(), String> {
     let mut s: MaaEndSettings = serde_json::from_value(settings_val)
         .map_err(|e| format!("Invalid MaaEnd settings payload: {e}"))?;
     // Locked to Win32-Front (sole working Windows PC controller in MaaEnd).
@@ -2839,12 +4297,20 @@ fn save_maaend_to(path: &Path, settings_val: Value) -> Result<(), String> {
     let out = serde_json::to_string_pretty(&s)
         .map_err(|e| format!("Failed to serialize MaaEnd config: {e}"))?;
     crate::http_client::atomic_write(path, out.as_bytes())
-        .map_err(|e| format!("Failed to write MaaEnd config: {e}"))
+        .map_err(|e| format!("Failed to write MaaEnd config: {e}"))?;
+
+    if let Some(root) = maaend_root.filter(|r| r.exists()) {
+        sync_maaend_native_config(root, &s).map_err(|e| {
+            format!("Saved Halcyon MaaEnd config, but failed to sync MaaEnd native config: {e}")
+        })?;
+    }
+    Ok(())
 }
 
 fn save_maaend_sync(settings_val: Value) -> Result<(), String> {
     let path = resolve_maaend_config_path();
-    save_maaend_to(&path, settings_val)
+    let root = resolve_maaend_root_opt();
+    save_maaend_to(&path, root.as_deref(), settings_val)
 }
 
 /* ===========================
@@ -2981,7 +4447,84 @@ fn read_maa_sync() -> Result<Value, String> {
     read_maa_from(&path, root.as_deref(), detected.as_deref())
 }
 
-fn save_maa_to(path: &Path, settings_val: Value) -> Result<(), String> {
+/// Sync Halcyon's `MaaSettings` into MAA's native `config/gui.json` under the active
+/// configuration profile (`Current`, defaulting to `"Default"`), preserving all unrelated
+/// connection, ADB, and custom base/recruitment keys.
+pub(crate) fn sync_maa_native_config(maa_root: &Path, s: &MaaSettings) -> Result<PathBuf, String> {
+    let gui_path = maa_root.join("config").join("gui.json");
+    if let Some(parent) = gui_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create MAA config folder: {e}"))?;
+    }
+
+    let mut root: Value = if gui_path.is_file() {
+        fs::read_to_string(&gui_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({ "Current": "Default", "Configurations": { "Default": {} } }))
+    } else {
+        json!({ "Current": "Default", "Configurations": { "Default": {} } })
+    };
+
+    let current_profile = root
+        .get("Current")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Default")
+        .to_string();
+    j_set(&mut root, &["Current"], json!(current_profile));
+
+    let b = |v: bool| if v { "True" } else { "False" };
+    let med_qty = s.use_medicine.max(0);
+    let stone_qty = s.use_stone.max(0);
+    let stage = if s.stage.trim().is_empty() {
+        "1-7"
+    } else {
+        s.stage.trim()
+    };
+    let server = if s.server.trim().is_empty() {
+        "YoStarEN"
+    } else {
+        s.server.trim()
+    };
+    let rogue_theme = if s.roguelike_theme.trim().is_empty() {
+        "Sarkaz"
+    } else {
+        s.roguelike_theme.trim()
+    };
+
+    let entries: &[(&str, String)] = &[
+        ("Start.ClientType", server.to_string()),
+        ("MainFunction.Stage1", stage.to_string()),
+        ("MainFunction.UseMedicine", b(med_qty > 0).to_string()),
+        ("MainFunction.UseMedicine.Quantity", med_qty.to_string()),
+        ("MainFunction.UseStone", b(stone_qty > 0).to_string()),
+        ("MainFunction.UseStone.Quantity", stone_qty.to_string()),
+        ("TaskQueue.WakeUp.IsChecked", "True".to_string()),
+        ("TaskQueue.Combat.IsChecked", b(s.startup_auto_fight).to_string()),
+        ("TaskQueue.Recruiting.IsChecked", b(s.auto_recruit).to_string()),
+        ("Recruit.ForceRefresh", b(s.recruit_expedite).to_string()),
+        ("TaskQueue.Base.IsChecked", b(s.infra_auto_shift).to_string()),
+        ("TaskQueue.Mall.IsChecked", b(s.mall_credit_fight).to_string()),
+        ("Mall.CreditShopping", b(s.mall_credit_fight).to_string()),
+        ("TaskQueue.Mission.IsChecked", b(s.award_daily).to_string()),
+        ("TaskQueue.AutoRoguelike.IsChecked", b(s.roguelike_enable).to_string()),
+        ("Roguelike.RoguelikeTheme", rogue_theme.to_string()),
+    ];
+    for (k, val) in entries {
+        j_set(&mut root, &["Configurations", &current_profile, k], json!(val));
+    }
+
+    let out = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("Failed to serialize MAA gui.json: {e}"))?;
+    crate::http_client::atomic_write(&gui_path, out.as_bytes())
+        .map_err(|e| format!("Failed to write MAA gui.json: {e}"))?;
+    Ok(gui_path)
+}
+
+fn save_maa_to(path: &Path, maa_root: Option<&Path>, settings_val: Value) -> Result<(), String> {
     let s: MaaSettings = serde_json::from_value(settings_val)
         .map_err(|e| format!("Invalid MAA settings payload: {e}"))?;
     if let Some(parent) = path.parent() {
@@ -2991,17 +4534,33 @@ fn save_maa_to(path: &Path, settings_val: Value) -> Result<(), String> {
     let out = serde_json::to_string_pretty(&s)
         .map_err(|e| format!("Failed to serialize MAA config: {e}"))?;
     crate::http_client::atomic_write(path, out.as_bytes())
-        .map_err(|e| format!("Failed to write MAA config: {e}"))
+        .map_err(|e| format!("Failed to write MAA config: {e}"))?;
+
+    if let Some(root) = maa_root.filter(|r| r.exists()) {
+        sync_maa_native_config(root, &s).map_err(|e| {
+            format!("Saved Halcyon MAA config, but failed to sync MAA gui.json: {e}")
+        })?;
+    }
+    Ok(())
 }
 
 fn save_maa_sync(settings_val: Value) -> Result<(), String> {
     let path = resolve_maa_config_path();
-    save_maa_to(&path, settings_val)
+    let root = resolve_maa_root_opt();
+    save_maa_to(&path, root.as_deref(), settings_val)
 }
 
 /* ===========================
    NKAS (GODDESS OF VICTORY: NIKKE)
 =========================== */
+
+fn default_nkas_interception_boss() -> String {
+    "Kraken".to_string()
+}
+
+fn default_nkas_sim_room_difficulty() -> String {
+    "Level_1".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -3013,9 +4572,13 @@ pub struct NkasSettings {
     pub shop_arena: bool,
     pub advise: bool,
     pub simulation_room: bool,
+    #[serde(default = "default_nkas_sim_room_difficulty")]
+    pub sim_room_difficulty: String,
     pub tribe_tower: bool,
     pub rookie_arena: bool,
     pub interception: bool,
+    #[serde(default = "default_nkas_interception_boss")]
+    pub interception_boss: String,
     pub daily_missions: bool,
     pub after_finish: String,
     pub game_path: String,
@@ -3031,9 +4594,11 @@ impl Default for NkasSettings {
             shop_arena: true,
             advise: true,
             simulation_room: true,
+            sim_room_difficulty: default_nkas_sim_room_difficulty(),
             tribe_tower: true,
             rookie_arena: true,
             interception: true,
+            interception_boss: default_nkas_interception_boss(),
             daily_missions: true,
             after_finish: "CloseGame".to_string(),
             game_path: r"D:\NIKKE\NIKKE\game\nikke.exe".to_string(),
@@ -3149,7 +4714,93 @@ fn read_nkas_sync() -> Result<Value, String> {
     read_nkas_from(&path, root.as_deref(), detected.as_deref())
 }
 
-fn save_nkas_to(path: &Path, settings_val: Value) -> Result<(), String> {
+/// Sync Halcyon's `NkasSettings` toggles, Interception Boss, and Simulation Room difficulty
+/// into NKAS's native `config/nkas.json`, seeding from `config/template.json` when available
+/// and preserving all unrelated keys.
+pub(crate) fn sync_nkas_native_config(
+    nkas_root: &Path,
+    s: &NkasSettings,
+) -> Result<PathBuf, String> {
+    let cfg_dir = nkas_root.join("config");
+    fs::create_dir_all(&cfg_dir)
+        .map_err(|e| format!("Failed to create NKAS config folder: {e}"))?;
+    let nkas_path = cfg_dir.join("nkas.json");
+    let template_path = cfg_dir.join("template.json");
+
+    let mut root: Value = if nkas_path.is_file() {
+        fs::read_to_string(&nkas_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}))
+    } else if template_path.is_file() {
+        fs::read_to_string(&template_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}))
+    } else {
+        json!({})
+    };
+
+    j_set(&mut root, &["Reward", "Scheduler", "Enable"], json!(s.outpost_reward));
+    j_set(&mut root, &["Commission", "Scheduler", "Enable"], json!(s.outpost_dispatch));
+    j_set(
+        &mut root,
+        &["Shop", "Scheduler", "Enable"],
+        json!(s.shop_general || s.shop_arena),
+    );
+    j_set(&mut root, &["Shop", "GeneralShop", "enable"], json!(s.shop_general));
+    j_set(&mut root, &["Shop", "ArenaShop", "enable"], json!(s.shop_arena));
+    j_set(&mut root, &["Conversation", "Scheduler", "Enable"], json!(s.advise));
+    j_set(
+        &mut root,
+        &["SimulationRoom", "Scheduler", "Enable"],
+        json!(s.simulation_room),
+    );
+    let sim_diff = if s.sim_room_difficulty.trim().is_empty() {
+        default_nkas_sim_room_difficulty()
+    } else {
+        s.sim_room_difficulty.trim().to_string()
+    };
+    j_set(&mut root, &["SimulationRoom", "Area", "Difficulty"], json!(sim_diff));
+    j_set(&mut root, &["TribeTower", "Scheduler", "Enable"], json!(s.tribe_tower));
+    j_set(&mut root, &["RookieArena", "Scheduler", "Enable"], json!(s.rookie_arena));
+    j_set(&mut root, &["Interception", "Scheduler", "Enable"], json!(s.interception));
+    let boss = if s.interception_boss.trim().is_empty() {
+        default_nkas_interception_boss()
+    } else {
+        s.interception_boss.trim().to_string()
+    };
+    j_set(&mut root, &["Interception", "Interception", "Boss"], json!(boss));
+    j_set(&mut root, &["Daily", "Scheduler", "Enable"], json!(s.daily_missions));
+
+    if !s.game_path.trim().is_empty() {
+        j_set(
+            &mut root,
+            &["PCClient", "PCClientInfo", "GamePath"],
+            json!(s.game_path.trim()),
+        );
+    }
+    let client = match s.server.trim().to_ascii_lowercase().as_str() {
+        "tw" | "hmt" | "hk" | "mo" => "hmt",
+        "cn" => "cn",
+        _ => "intl",
+    };
+    j_set(&mut root, &["PCClient", "PCClientInfo", "Client"], json!(client));
+
+    let out = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("Failed to serialize NKAS nkas.json: {e}"))?;
+    crate::http_client::atomic_write(&nkas_path, out.as_bytes())
+        .map_err(|e| format!("Failed to write NKAS nkas.json: {e}"))?;
+    Ok(nkas_path)
+}
+
+fn save_nkas_to(
+    path: &Path,
+    nkas_root: Option<&Path>,
+    settings_val: Value,
+) -> Result<(), String> {
     let s: NkasSettings = serde_json::from_value(settings_val)
         .map_err(|e| format!("Invalid NKAS settings payload: {e}"))?;
     if let Some(parent) = path.parent() {
@@ -3159,12 +4810,20 @@ fn save_nkas_to(path: &Path, settings_val: Value) -> Result<(), String> {
     let out = serde_json::to_string_pretty(&s)
         .map_err(|e| format!("Failed to serialize NKAS config: {e}"))?;
     crate::http_client::atomic_write(path, out.as_bytes())
-        .map_err(|e| format!("Failed to write NKAS config: {e}"))
+        .map_err(|e| format!("Failed to write NKAS config: {e}"))?;
+
+    if let Some(root) = nkas_root.filter(|r| r.exists()) {
+        sync_nkas_native_config(root, &s).map_err(|e| {
+            format!("Saved Halcyon NKAS config, but failed to sync NKAS nkas.json: {e}")
+        })?;
+    }
+    Ok(())
 }
 
 fn save_nkas_sync(settings_val: Value) -> Result<(), String> {
     let path = resolve_nkas_config_path();
-    save_nkas_to(&path, settings_val)
+    let root = resolve_nkas_root_opt();
+    save_nkas_to(&path, root.as_deref(), settings_val)
 }
 
 /* ===========================
@@ -3179,8 +4838,10 @@ pub struct MaaFgoSettings {
     pub resource_pack: String,
     pub battle_mode: String,
     pub chaldea_gate_type: String,
+    pub event_entry_index: String,
     pub run_count: String,
     pub apple_refill: String,
+    pub apple_refill_fallback: bool,
     pub battle_plan: String,
     pub card_strategy: String,
     pub fill_priority: String,
@@ -3207,8 +4868,10 @@ impl Default for MaaFgoSettings {
             resource_pack: "JP".to_string(),
             battle_mode: "Native".to_string(),
             chaldea_gate_type: "Ember".to_string(),
+            event_entry_index: "1".to_string(),
             run_count: "3".to_string(),
             apple_refill: "None".to_string(),
+            apple_refill_fallback: false,
             battle_plan: String::new(),
             card_strategy: "balanced".to_string(),
             fill_priority: "chain".to_string(),
@@ -3389,6 +5052,12 @@ pub(crate) fn sync_mxu_maafgo_config_at(
     );
     battle_opts.insert("原生自动战斗次数".to_string(), mxu_input("battle_count", &battle_count));
     battle_opts.insert("吃苹果".to_string(), mxu_select(apple_case));
+    if apple_case != "none" {
+        battle_opts.insert(
+            "消耗完后吃其他苹果".to_string(),
+            mxu_switch(s.apple_refill_fallback),
+        );
+    }
     battle_opts.insert("原生自动战斗跳过剧情".to_string(), mxu_switch(s.skip_story));
     battle_opts.insert("原生自动战斗羁绊满停止".to_string(), mxu_switch(s.stop_at_max_bond));
     battle_opts.insert("原生自动战斗使用Chaldea队伍".to_string(), mxu_switch(has_plan));
@@ -3431,6 +5100,18 @@ pub(crate) fn sync_mxu_maafgo_config_at(
     let (battle_task_name, battle_enabled) = if !s.daily_battle || s.preset == "BlueAppleOnly" {
         ("迦勒底之门", false)
     } else if s.preset == "EventFarming" {
+        let event_entry_idx = s
+            .event_entry_index
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n >= 1)
+            .unwrap_or(1)
+            .to_string();
+        battle_opts.insert(
+            "活动处于主界面第几个".to_string(),
+            mxu_input("event_entry_index", &event_entry_idx),
+        );
         ("通用大活动", true)
     } else if s.preset == "OrdealCall" || s.chaldea_gate_type == "None" {
         battle_opts.insert("chapter".to_string(), mxu_select("OrdealCall"));
@@ -3573,7 +5254,9 @@ fn save_maafgo_to(
 
     // Also sync directly into MaaFgo's MXU instance config if MaaFgo folder exists
     if let Some(root) = maafgo_root.filter(|r| r.exists()) {
-        let _ = sync_mxu_maafgo_config_at(root, &s);
+        sync_mxu_maafgo_config_at(root, &s).map_err(|e| {
+            format!("Saved Halcyon MaaFgo config, but failed to sync mxu-MaaFgo.json: {e}")
+        })?;
     }
     Ok(())
 }
@@ -4962,7 +6645,8 @@ mod yaml_tests {
                     "autoDisableGenshinHdrEnabled": true
                 },
                 "otherConfig": {
-                    "gameCultureInfoName": "zh-Hans"
+                    "gameCultureInfoName": "zh-Hans",
+                    "restoreFocusOnLostEnabled": true
                 },
                 "captureMode": "BitBlt",
                 "autoFixWin11BitBlt": true,
@@ -5374,11 +7058,43 @@ mod yaml_tests {
         let repaired = fs::read_to_string(&wrapper).unwrap();
         assert!(repaired.contains("\"OneDragon-RuntimeLauncher.exe\" -o --close-game %*"));
 
-        // 4. Preserves custom python source launcher wrapper untouched
-        let custom = "@echo off\r\n\"%OD%\\.venv\\Scripts\\python.exe\" \"%OD%\\src\\zzz_od\\application\\zzz_application_launcher.py\" -c\r\n";
-        fs::write(&wrapper, custom).unwrap();
+        // 4. Auto-migrates legacy `.venv\Scripts\python.exe` / `zzz_application_launcher.py` wrapper
+        //    to `OneDragon-RuntimeLauncher.exe -o --close-game` (fixes exit_code: 103).
+        let legacy_venv = "@echo off\r\nset \"OD=Z:\\StaleWorkspace\\bots\\OneDragon\"\r\ncd /d \"%OD%\" || exit /b 2\r\n\"%OD%\\.venv\\Scripts\\python.exe\" \"%OD%\\src\\zzz_od\\application\\zzz_application_launcher.py\" -c\r\n";
+        fs::write(&wrapper, legacy_venv).unwrap();
+        assert!(ensure_onedragon_wrapper_at(&bots_dir, &od_root).unwrap());
+        let migrated = fs::read_to_string(&wrapper).unwrap();
+        assert!(migrated.contains("\"OneDragon-RuntimeLauncher.exe\" -o --close-game %*"));
+
+        // 5. Preserves explicit opt-out wrappers (`rem HALCYON-CUSTOM` and `# HALCYON-CUSTOM`) untouched.
+        let custom_rem = "@echo off\r\nrem HALCYON-CUSTOM\r\n\"%OD%\\.venv\\Scripts\\python.exe\" \"%OD%\\src\\zzz_od\\application\\zzz_application_launcher.py\" -c\r\n";
+        fs::write(&wrapper, custom_rem).unwrap();
         assert!(!ensure_onedragon_wrapper_at(&bots_dir, &od_root).unwrap());
-        assert_eq!(fs::read_to_string(&wrapper).unwrap(), custom);
+        assert_eq!(fs::read_to_string(&wrapper).unwrap(), custom_rem);
+
+        let custom_hash = "@echo off\r\n# HALCYON-CUSTOM\r\necho custom\r\n";
+        fs::write(&wrapper, custom_hash).unwrap();
+        assert!(!ensure_onedragon_wrapper_at(&bots_dir, &od_root).unwrap());
+        assert_eq!(fs::read_to_string(&wrapper).unwrap(), custom_hash);
+
+        // 6. Repairs stale `pyvenv.cfg` `home = ...` even when only `OneDragon-Launcher.exe` exists.
+        let od_launcher_only = bots_dir.join("OneDragon-LauncherOnly");
+        fs::create_dir_all(od_launcher_only.join(".venv")).unwrap();
+        fs::write(od_launcher_only.join("OneDragon-Launcher.exe"), b"stub").unwrap();
+        fs::write(
+            od_launcher_only.join(".venv").join("pyvenv.cfg"),
+            "home = Z:\\MissingLegacyWorkspace\\bots\\OneDragon-Env\\python\r\nversion = 3.11.9\r\n",
+        )
+        .unwrap();
+        let broken_venv_wrapper = format!(
+            "@echo off\r\nset \"OD={}\"\r\ncd /d \"%OD%\" || exit /b 2\r\n\"%OD%\\.venv\\Scripts\\python.exe\" \"%OD%\\src\\zzz_od\\application\\zzz_application_launcher.py\" -c\r\n",
+            od_launcher_only.display()
+        );
+        fs::write(&wrapper, &broken_venv_wrapper).unwrap();
+        assert!(ensure_onedragon_wrapper_at(&bots_dir, &od_launcher_only).unwrap());
+        let fixed_launcher = fs::read_to_string(&wrapper).unwrap();
+        assert!(fixed_launcher.contains("\"OneDragon-Launcher.exe\" -o --close-game %*"));
+        assert!(!ensure_onedragon_wrapper_at(&bots_dir, &od_launcher_only).unwrap());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -5452,6 +7168,7 @@ mod yaml_tests {
                 .unwrap();
         assert_eq!(healed_bgi["genshinStartConfig"]["autoDisableGenshinHdrEnabled"], true);
         assert_eq!(healed_bgi["otherConfig"]["gameCultureInfoName"], "zh-Hans");
+        assert_eq!(healed_bgi["otherConfig"]["restoreFocusOnLostEnabled"], true);
         assert_eq!(healed_bgi["captureMode"], "BitBlt");
         assert_eq!(healed_bgi["autoFixWin11BitBlt"], true);
         assert!(!ensure_bettergi_runtime_config_at(&bgi_root, Some(&gi_str)).unwrap());
@@ -5466,6 +7183,7 @@ mod yaml_tests {
                 .unwrap();
         assert_eq!(saved_bgi["genshinStartConfig"]["autoDisableGenshinHdrEnabled"], true);
         assert_eq!(saved_bgi["otherConfig"]["gameCultureInfoName"], "zh-Hans");
+        assert_eq!(saved_bgi["otherConfig"]["restoreFocusOnLostEnabled"], true);
         assert_eq!(saved_bgi["captureMode"], "BitBlt");
         assert_eq!(saved_bgi["autoFixWin11BitBlt"], true);
 
@@ -5487,7 +7205,7 @@ mod yaml_tests {
 
         let mut bad_save = drifted_ef;
         bad_save.controller_mode = "Win32-Window".to_string();
-        save_maaend_to(&maaend_cfg, serde_json::to_value(&bad_save).unwrap()).unwrap();
+        save_maaend_to(&maaend_cfg, None, serde_json::to_value(&bad_save).unwrap()).unwrap();
         let saved_ef: MaaEndSettings =
             serde_json::from_str(&fs::read_to_string(&maaend_cfg).unwrap()).unwrap();
         assert_eq!(saved_ef.controller_mode, "Win32-Front");
@@ -5781,7 +7499,7 @@ mod yaml_tests {
         .unwrap();
         ef_s.preset = "QuickDaily".to_string();
         ef_s.protocol_space_runs = "3".to_string();
-        save_maaend_to(&ef_cfg, serde_json::to_value(&ef_s).unwrap()).unwrap();
+        save_maaend_to(&ef_cfg, Some(&ef_root), serde_json::to_value(&ef_s).unwrap()).unwrap();
         let ef_back: MaaEndSettings = serde_json::from_value(
             read_maaend_from(&ef_cfg, Some(&ef_root), None).unwrap()["settings"].clone(),
         )
@@ -5789,8 +7507,9 @@ mod yaml_tests {
         assert_eq!(ef_back.preset, "QuickDaily");
         assert_eq!(ef_back.protocol_space_runs, "3");
         assert_eq!(ef_back.controller_mode, "Win32-Front");
+        assert!(ef_root.join("config").join("mxu-MaaEnd.json").is_file());
 
-        // 4. MAA round-trip
+        // 4. MAA round-trip (+ gui.json sync)
         let maa_cfg = data_dir.join("maa_config.json");
         let maa_root = bots_dir.join("MAA");
         fs::create_dir_all(&maa_root).unwrap();
@@ -5801,15 +7520,16 @@ mod yaml_tests {
         .unwrap();
         maa_s.stage = "CE-6".to_string();
         maa_s.use_medicine = 2;
-        save_maa_to(&maa_cfg, serde_json::to_value(&maa_s).unwrap()).unwrap();
+        save_maa_to(&maa_cfg, Some(&maa_root), serde_json::to_value(&maa_s).unwrap()).unwrap();
         let maa_back: MaaSettings = serde_json::from_value(
             read_maa_from(&maa_cfg, Some(&maa_root), None).unwrap()["settings"].clone(),
         )
         .unwrap();
         assert_eq!(maa_back.stage, "CE-6");
         assert_eq!(maa_back.use_medicine, 2);
+        assert!(maa_root.join("config").join("gui.json").is_file());
 
-        // 5. NKAS round-trip
+        // 5. NKAS round-trip (+ nkas.json sync)
         let nkas_cfg = data_dir.join("nkas_config.json");
         let nkas_root = bots_dir.join("NKAS");
         fs::create_dir_all(&nkas_root).unwrap();
@@ -5820,13 +7540,18 @@ mod yaml_tests {
         .unwrap();
         nkas_s.server = "jp".to_string();
         nkas_s.simulation_room = false;
-        save_nkas_to(&nkas_cfg, serde_json::to_value(&nkas_s).unwrap()).unwrap();
+        nkas_s.interception_boss = "Ultra".to_string();
+        nkas_s.sim_room_difficulty = "Level_5".to_string();
+        save_nkas_to(&nkas_cfg, Some(&nkas_root), serde_json::to_value(&nkas_s).unwrap()).unwrap();
         let nkas_back: NkasSettings = serde_json::from_value(
             read_nkas_from(&nkas_cfg, Some(&nkas_root), None).unwrap()["settings"].clone(),
         )
         .unwrap();
         assert_eq!(nkas_back.server, "jp");
         assert!(!nkas_back.simulation_room);
+        assert_eq!(nkas_back.interception_boss, "Ultra");
+        assert_eq!(nkas_back.sim_room_difficulty, "Level_5");
+        assert!(nkas_root.join("config").join("nkas.json").is_file());
 
         // 6. MaaFgo round-trip (+ MXU sync)
         let fgo_cfg = data_dir.join("maafgo_config.json");
@@ -5847,6 +7572,617 @@ mod yaml_tests {
         assert_eq!(fgo_back.run_count, "5");
         assert_eq!(fgo_back.apple_refill, "Gold");
         assert!(fgo_root.join("config").join("mxu-MaaFgo.json").is_file());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bettergi_enables_restore_focus_on_lost_for_fresh_and_existing_configs() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_bgi_focus_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let gi_exe = dir.join("GenshinImpact.exe");
+        fs::write(&gi_exe, b"stub").unwrap();
+        let gi_str = gi_exe.to_string_lossy().to_string();
+
+        // 1. Fresh seed sets restoreFocusOnLostEnabled = true
+        let fresh_root = dir.join("FreshBGI");
+        assert!(ensure_bettergi_runtime_config_at(&fresh_root, Some(&gi_str)).unwrap());
+        let fresh_cfg: Value = serde_json::from_str(
+            &fs::read_to_string(fresh_root.join("User").join("config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fresh_cfg["otherConfig"]["restoreFocusOnLostEnabled"], true);
+        assert!(!ensure_bettergi_runtime_config_at(&fresh_root, Some(&gi_str)).unwrap());
+
+        // 2. Existing config with restoreFocusOnLostEnabled = false is healed without clobbering other fields
+        let existing_root = dir.join("ExistingBGI");
+        let existing_user = existing_root.join("User");
+        fs::create_dir_all(&existing_user).unwrap();
+        let seed = json!({
+            "genshinStartConfig": {
+                "installPath": gi_str,
+                "linkedStartEnabled": true,
+                "autoDisableGenshinHdrEnabled": true
+            },
+            "otherConfig": {
+                "gameCultureInfoName": "zh-Hans",
+                "restoreFocusOnLostEnabled": false,
+                "serverTimeZoneOffset": "08:00:00"
+            },
+            "captureMode": "BitBlt",
+            "autoFixWin11BitBlt": true,
+            "selectedOneDragonFlowConfigName": "默认配置"
+        });
+        fs::write(
+            existing_user.join("config.json"),
+            serde_json::to_string_pretty(&seed).unwrap(),
+        )
+        .unwrap();
+
+        assert!(ensure_bettergi_runtime_config_at(&existing_root, Some(&gi_str)).unwrap());
+        let healed: Value = serde_json::from_str(
+            &fs::read_to_string(existing_user.join("config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(healed["otherConfig"]["restoreFocusOnLostEnabled"], true);
+        assert_eq!(healed["otherConfig"]["serverTimeZoneOffset"], "08:00:00");
+        assert!(!ensure_bettergi_runtime_config_at(&existing_root, Some(&gi_str)).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bettergi_prunes_stale_battle_pass_task_unless_script_group_exists() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_bgi_prune_bp_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let make_profile = |name: &str| {
+            json!({
+                "Name": name,
+                "NextTaskId": "c64d82b5-5a7f-4b1c-9e66-0f8d3a5b9c04",
+                "CraftingBenchCountry": "蒙德",
+                "AdventurersGuildCountry": "璃月",
+                "CompletionAction": "关闭游戏和软件",
+                "TaskEnabledList": {
+                    "dad289ad-be02-43ef-ae72-3bde02b17cd3": true,
+                    "203d5e76-7d44-4464-a434-f6eceedbbfff": true,
+                    "c64d82b5-5a7f-4b1c-9e66-0f8d3a5b9c04": true
+                },
+                "TaskOrder": [
+                    "dad289ad-be02-43ef-ae72-3bde02b17cd3",
+                    "203d5e76-7d44-4464-a434-f6eceedbbfff",
+                    "c64d82b5-5a7f-4b1c-9e66-0f8d3a5b9c04"
+                ],
+                "TaskDefinitions": {
+                    "dad289ad-be02-43ef-ae72-3bde02b17cd3": "领取邮件",
+                    "203d5e76-7d44-4464-a434-f6eceedbbfff": "领取每日奖励",
+                    "c64d82b5-5a7f-4b1c-9e66-0f8d3a5b9c04": "领取纪行奖励"
+                }
+            })
+        };
+
+        // Case 1: ScriptGroup\领取纪行奖励.json is absent -> prune across all User\OneDragon\*.json profiles
+        let prune_root = dir.join("PruneBGI");
+        let prune_od = prune_root.join("User").join("OneDragon");
+        fs::create_dir_all(&prune_od).unwrap();
+        fs::write(
+            prune_od.join("默认配置.json"),
+            serde_json::to_string_pretty(&make_profile("默认配置")).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            prune_od.join("AltProfile.json"),
+            serde_json::to_string_pretty(&make_profile("AltProfile")).unwrap(),
+        )
+        .unwrap();
+
+        assert!(ensure_bettergi_one_dragon_defaults(&prune_root).unwrap());
+        for fname in ["默认配置.json", "AltProfile.json"] {
+            let healed: Value =
+                serde_json::from_str(&fs::read_to_string(prune_od.join(fname)).unwrap()).unwrap();
+            assert_eq!(healed["CraftingBenchCountry"], "蒙德");
+            assert_eq!(healed["AdventurersGuildCountry"], "璃月");
+            assert_eq!(healed["NextTaskId"], "");
+            assert!(healed["TaskDefinitions"]
+                .get("c64d82b5-5a7f-4b1c-9e66-0f8d3a5b9c04")
+                .is_none());
+            assert!(healed["TaskEnabledList"]
+                .get("c64d82b5-5a7f-4b1c-9e66-0f8d3a5b9c04")
+                .is_none());
+            let order: Vec<&str> = healed["TaskOrder"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            assert_eq!(
+                order,
+                vec![
+                    "dad289ad-be02-43ef-ae72-3bde02b17cd3",
+                    "203d5e76-7d44-4464-a434-f6eceedbbfff"
+                ]
+            );
+        }
+        // Idempotent second pass
+        assert!(!ensure_bettergi_one_dragon_defaults(&prune_root).unwrap());
+
+        // Case 2: Genuine user-created User\ScriptGroup\领取纪行奖励.json exists -> preserve task intact!
+        let keep_root = dir.join("KeepBGI");
+        let keep_user = keep_root.join("User");
+        let keep_od = keep_user.join("OneDragon");
+        let keep_sg = keep_user.join("ScriptGroup");
+        fs::create_dir_all(&keep_od).unwrap();
+        fs::create_dir_all(&keep_sg).unwrap();
+        fs::write(keep_sg.join("领取纪行奖励.json"), r#"{"name":"领取纪行奖励"}"#).unwrap();
+        fs::write(
+            keep_od.join("默认配置.json"),
+            serde_json::to_string_pretty(&make_profile("默认配置")).unwrap(),
+        )
+        .unwrap();
+
+        assert!(!ensure_bettergi_one_dragon_defaults(&keep_root).unwrap());
+        let kept: Value =
+            serde_json::from_str(&fs::read_to_string(keep_od.join("默认配置.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            kept["TaskDefinitions"]["c64d82b5-5a7f-4b1c-9e66-0f8d3a5b9c04"],
+            "领取纪行奖励"
+        );
+        assert_eq!(
+            kept["TaskEnabledList"]["c64d82b5-5a7f-4b1c-9e66-0f8d3a5b9c04"],
+            true
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn march7th_userdata_config_migration_and_new_farming_fields_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_m7a_userdata_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let bots_dir = dir.join("bots");
+        let m7a_root = bots_dir
+            .join("March7thAssistant")
+            .join("March7thAssistant_full");
+        let userdata = m7a_root.join("userdata");
+        fs::create_dir_all(&userdata).unwrap();
+
+        // 1. Recognizes root even when ONLY userdata/config.yaml exists (no root config.yaml or exe).
+        let userdata_cfg = userdata.join("config.yaml");
+        fs::write(
+            &userdata_cfg,
+            "power_enable: true\ninstance_type: 侵蚀隧洞\ninstance_names:\n  侵蚀隧洞: 密伶之径\n  历战余响: 毁灭的开端\nweekly_divergent_enable: true\nweekly_divergent_type: normal\nweekly_divergent_level: 6\ncurrencywars_enable: true\ncurrencywars_type: normal\n",
+        )
+        .unwrap();
+        // Legacy root config.yaml should be ignored when userdata/ exists.
+        fs::write(m7a_root.join("config.yaml"), "power_enable: false\n").unwrap();
+
+        assert!(is_march7th_root_dir(&m7a_root));
+        assert_eq!(resolve_march7th_config_path(&m7a_root), userdata_cfg);
+        assert_eq!(resolve_march7th_root_from(None, &bots_dir), Some(m7a_root.clone()));
+
+        let read = read_march7th_from(None, &bots_dir, None).unwrap();
+        assert_eq!(read["path"], userdata_cfg.to_string_lossy().to_string());
+        let mut s: March7thSettings = serde_json::from_value(read["settings"].clone()).unwrap();
+        assert!(s.power_enable);
+        assert_eq!(s.echo_of_war_name, "毁灭的开端");
+        assert_eq!(s.weekly_divergent_type, "normal");
+        assert_eq!(s.weekly_divergent_level, 6);
+        assert_eq!(s.currencywars_type, "normal");
+
+        // 2. Save writes back into userdata/config.yaml without touching legacy root config.yaml.
+        s.echo_of_war_name = "贪欢的月亮".to_string();
+        s.weekly_divergent_type = "cycle".to_string();
+        s.weekly_divergent_level = 4;
+        s.currencywars_type = "overclock".to_string();
+        save_march7th_to(None, &bots_dir, serde_json::to_value(&s).unwrap()).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(m7a_root.join("config.yaml")).unwrap(),
+            "power_enable: false\n"
+        );
+        let back: March7thSettings = serde_json::from_value(
+            read_march7th_from(None, &bots_dir, None).unwrap()["settings"].clone(),
+        )
+        .unwrap();
+        assert_eq!(back.echo_of_war_name, "贪欢的月亮");
+        assert_eq!(back.weekly_divergent_type, "cycle");
+        assert_eq!(back.weekly_divergent_level, 4);
+        assert_eq!(back.currencywars_type, "overclock");
+
+        // 3. Legacy pre-migration root (no userdata/ dir) falls back to root/config.yaml.
+        let legacy_root = dir.join("LegacyM7A");
+        fs::create_dir_all(&legacy_root).unwrap();
+        assert_eq!(
+            resolve_march7th_config_path(&legacy_root),
+            legacy_root.join("config.yaml")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bettergi_leyline_boss_stygian_and_combat_strategy_roundtrip_and_guards() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_bgi_combat_full_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let bgi_root = dir.join("BetterGI");
+        let user_dir = bgi_root.join("User");
+        let od_dir = user_dir.join("OneDragon");
+        let af_dir = user_dir.join("AutoFight");
+        let shared_dir = af_dir.join("群友分享");
+        let avatar_dir = bgi_root.join("GameTask").join("AutoFight").join("Assets");
+        let boss_dir = bgi_root.join("GameTask").join("AutoBoss").join("Assets").join("Pathing");
+        for d in [&od_dir, &shared_dir, &avatar_dir, &boss_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+
+        // Seed combat_avatar.json & AutoBoss pathing files
+        fs::write(
+            avatar_dir.join("combat_avatar.json"),
+            r#"[
+              { "id": "99999999", "name": "未知角色", "nameEn": "Unknown", "alias": ["未知"] },
+              { "id": "10000002", "name": "神里绫华", "nameEn": "Ayaka", "alias": ["绫华", "Ayaka"], "elementalType": "Cryo", "skillCD": 10, "burstCD": 20 },
+              { "id": "10000030", "name": "钟离", "nameEn": "Zhongli", "alias": ["帝君"], "elementalType": "Geo", "skillCD": 4, "skillHoldCD": 12, "burstCD": 12 }
+            ]"#,
+        )
+        .unwrap();
+        for fname in [
+            "纯水精灵前往.json",
+            "纯水精灵战斗后快速前往.json",
+            "蕴光月守宫强制传送.json",
+            "蕴光月守宫键鼠前往.json",
+            "无相之雷前往.json",
+        ] {
+            fs::write(boss_dir.join(fname), "{}").unwrap();
+        }
+
+        let avatars = list_bettergi_avatars_from_root(&bgi_root).unwrap();
+        assert_eq!(avatars.len(), 2);
+        assert_eq!(avatars[0].name, "神里绫华");
+        assert_eq!(avatars[0].elemental_type, "Cryo");
+        assert_eq!(avatars[1].skill_hold_cd, 12.0);
+
+        let bosses = list_bettergi_bosses_from_root(&bgi_root).unwrap();
+        assert_eq!(bosses, vec!["无相之雷", "纯水精灵", "蕴光月守宫"]);
+
+        // Seed User/config.json & OneDragon profile and verify full Leyline/Boss/Stygian/Utility round-trip
+        fs::write(
+            user_dir.join("config.json"),
+            r#"{ "selectedOneDragonFlowConfigName": "默认配置", "extraKey": "keep" }"#,
+        )
+        .unwrap();
+        fs::write(
+            od_dir.join("默认配置.json"),
+            serde_json::to_string_pretty(&default_one_dragon_profile_json("默认配置", "山风的荆冕", "主队"))
+                .unwrap(),
+        )
+        .unwrap();
+
+        let mut s: BetterGiSettings = serde_json::from_value(
+            read_bettergi_from_user_dir(&user_dir).unwrap()["settings"].clone(),
+        )
+        .unwrap();
+        s.fight_strategy_name = "我的队伍".to_string();
+        s.guardian_avatar = "钟离".to_string();
+        s.guardian_avatar_hold = true;
+        s.action_scheduler_by_cd = "钟离".to_string();
+        s.leyline_type = "藏金之花".to_string();
+        s.leyline_country = "纳塔".to_string();
+        s.leyline_count = 4;
+        s.leyline_resin_exhaustion = true;
+        s.leyline_use_transient_resin = true;
+        s.leyline_use_fragile_resin = true;
+        s.leyline_team = "地脉队".to_string();
+        s.leyline_friendship_team = "好感队".to_string();
+        s.leyline_strategy_name = "地脉策略".to_string();
+        s.boss_name = "纯水精灵".to_string();
+        s.boss_strategy_name = "Boss策略".to_string();
+        s.boss_team_name = "Boss队".to_string();
+        s.boss_specify_run_count = true;
+        s.boss_run_count = 3;
+        s.boss_use_transient_resin = true;
+        s.boss_use_fragile_resin = true;
+        s.boss_return_to_statue = true;
+        s.boss_timeout = 180;
+        s.stygian_boss_num = 3;
+        s.stygian_fight_team_name = "幽境队".to_string();
+        s.stygian_strategy_name = "幽境策略".to_string();
+        s.stygian_auto_artifact_salvage = true;
+        s.stygian_specify_resin_use = true;
+        s.crafting_bench_country = "璃月".to_string();
+        s.adventurers_guild_country = "蒙德".to_string();
+        s.daily_reward_party_name = "好感队".to_string();
+        s.min_resin_to_keep = 40;
+        s.serenitea_pot_tp_type = "尘歌壶".to_string();
+
+        save_bettergi_to_user_dir(&user_dir, serde_json::to_value(&s).unwrap()).unwrap();
+
+        // Check both config.json and active OneDragon profile were synced cleanly
+        let cfg_val: Value =
+            serde_json::from_str(&fs::read_to_string(user_dir.join("config.json")).unwrap()).unwrap();
+        let od_val: Value =
+            serde_json::from_str(&fs::read_to_string(od_dir.join("默认配置.json")).unwrap()).unwrap();
+        assert_eq!(cfg_val["extraKey"], "keep");
+        assert_eq!(cfg_val["autoLeyLineOutcropConfig"]["count"], 4);
+        assert_eq!(od_val["LeyLineRunCount"], 4);
+        assert_eq!(od_val["LeyLineResinExhaustionMode"], true);
+        assert_eq!(cfg_val["autoBossConfig"]["bossName"], "纯水精灵");
+        assert_eq!(od_val["AutoBossName"], "纯水精灵");
+        assert_eq!(od_val["AutoBossRunCount"], 3);
+        assert_eq!(od_val["AutoBossTimeout"], 180);
+        assert_eq!(cfg_val["autoStygianOnslaughtConfig"]["bossNum"], 3);
+        assert_eq!(od_val["MinResinToKeep"], 40);
+
+        let back: BetterGiSettings = serde_json::from_value(
+            read_bettergi_from_user_dir(&user_dir).unwrap()["settings"].clone(),
+        )
+        .unwrap();
+        assert_eq!(back.fight_strategy_name, "我的队伍");
+        assert_eq!(back.guardian_avatar, "钟离");
+        assert!(back.guardian_avatar_hold);
+        assert_eq!(back.leyline_type, "藏金之花");
+        assert_eq!(back.leyline_country, "纳塔");
+        assert_eq!(back.leyline_count, 4);
+        assert!(back.leyline_resin_exhaustion);
+        assert_eq!(back.leyline_strategy_name, "地脉策略");
+        assert_eq!(back.boss_name, "纯水精灵");
+        assert_eq!(back.boss_run_count, 3);
+        assert!(back.boss_return_to_statue);
+        assert_eq!(back.stygian_boss_num, 3);
+        assert!(back.stygian_auto_artifact_salvage);
+        assert_eq!(back.crafting_bench_country, "璃月");
+        assert_eq!(back.adventurers_guild_country, "蒙德");
+        assert_eq!(back.daily_reward_party_name, "好感队");
+        assert_eq!(back.min_resin_to_keep, 40);
+        assert_eq!(back.serenitea_pot_tp_type, "尘歌壶");
+
+        // Combat strategy list/load/save/delete + security guards
+        fs::write(af_dir.join("万能战斗策略.txt"), "// built-in\n钟离 e(hold), q\n").unwrap();
+        fs::write(shared_dir.join("萌新队.txt"), "神里绫华 e, q\n万叶 e, q\n").unwrap();
+
+        let saved_sum = save_bettergi_combat_strategy_to_user_dir(
+            &user_dir,
+            "深渊队",
+            "\u{feff}// Custom\n钟离 e(hold), wait(0.3)\n神里绫华 e, q\n",
+            true,
+        )
+        .unwrap();
+        assert_eq!(saved_sum.name, "深渊队");
+        assert_eq!(saved_sum.characters, vec!["钟离", "神里绫华"]);
+        assert_eq!(saved_sum.line_count, 3);
+        assert!(!saved_sum.is_readonly);
+        // Must be written UTF-8 without BOM
+        let raw_bytes = fs::read(af_dir.join("深渊队.txt")).unwrap();
+        assert!(!raw_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        // set_active updated autoFightConfig.strategyName
+        let cfg_after: Value =
+            serde_json::from_str(&fs::read_to_string(user_dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(cfg_after["autoFightConfig"]["strategyName"], "深渊队");
+
+        let list = list_bettergi_combat_strategies_from_user_dir(&user_dir).unwrap();
+        assert!(list.iter().any(|x| x.name == "深渊队" && !x.is_readonly));
+        assert!(list.iter().any(|x| x.name == "群友分享/萌新队" && x.is_readonly));
+
+        let loaded_shared =
+            load_bettergi_combat_strategy_from_user_dir(&user_dir, "群友分享/萌新队").unwrap();
+        assert!(loaded_shared.is_readonly);
+        assert!(loaded_shared.raw_text.contains("神里绫华"));
+
+        // Path traversal & readonly guards
+        assert!(load_bettergi_combat_strategy_from_user_dir(&user_dir, "../config").is_err());
+        assert!(save_bettergi_combat_strategy_to_user_dir(&user_dir, "..\\evil", "x", false).is_err());
+        assert!(save_bettergi_combat_strategy_to_user_dir(&user_dir, "群友分享/萌新队", "x", false).is_err());
+        assert!(delete_bettergi_combat_strategy_from_user_dir(&user_dir, "万能战斗策略").is_err());
+        assert!(delete_bettergi_combat_strategy_from_user_dir(&user_dir, "群友分享/萌新队").is_err());
+        assert!(delete_bettergi_combat_strategy_from_user_dir(&user_dir, "深渊队").is_ok());
+        assert!(!af_dir.join("深渊队.txt").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn onedragon_extra_farming_yamls_and_sibling_native_syncers_preserve_unknown_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_od_and_native_sync_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let bots_dir = dir.join("bots");
+        let od_root = bots_dir.join("OneDragon");
+        let od_cfg = od_root.join("config").join("01").join("one_dragon");
+        fs::create_dir_all(&od_cfg).unwrap();
+        fs::write(od_root.join("OneDragon-Launcher.exe"), b"stub").unwrap();
+        fs::write(
+            od_cfg.join("lost_void.yml"),
+            "daily_plan_times: 5\nextra_task: 完成悬赏委托 # keep comment\n",
+        )
+        .unwrap();
+
+        // Read when drive_disc_dismantle.yml and notorious_hunt.yml don't exist yet -> defaults
+        let mut od_s: OneDragonSettings = serde_json::from_value(
+            read_onedragon_from(None, &bots_dir, None).unwrap()["settings"].clone(),
+        )
+        .unwrap();
+        assert_eq!(od_s.charge_plan_auto_battle, "全配队通用");
+        assert_eq!(od_s.drive_disc_dismantle_level, "A及以下");
+        assert!(!od_s.drive_disc_dismantle_abandon);
+        assert_eq!(od_s.lost_void_extra_task, "完成悬赏委托");
+        assert_eq!(od_s.notorious_hunt_start_weekday, 1);
+
+        od_s.charge_plan_auto_battle = "速切模板-雅".to_string();
+        od_s.drive_disc_dismantle_level = "S及以下".to_string();
+        od_s.drive_disc_dismantle_abandon = true;
+        od_s.lost_void_extra_task = "刷满业绩点".to_string();
+        od_s.notorious_hunt_start_weekday = 5;
+        save_onedragon_to(None, &bots_dir, serde_json::to_value(&od_s).unwrap()).unwrap();
+
+        let lv_raw = fs::read_to_string(od_cfg.join("lost_void.yml")).unwrap();
+        assert!(lv_raw.contains("daily_plan_times: 5"), "unknown key preserved: {lv_raw}");
+        assert!(lv_raw.contains("# keep comment"), "comment preserved: {lv_raw}");
+
+        let od_back: OneDragonSettings = serde_json::from_value(
+            read_onedragon_from(None, &bots_dir, None).unwrap()["settings"].clone(),
+        )
+        .unwrap();
+        assert_eq!(od_back.charge_plan_auto_battle, "速切模板-雅");
+        assert_eq!(od_back.drive_disc_dismantle_level, "S及以下");
+        assert!(od_back.drive_disc_dismantle_abandon);
+        assert_eq!(od_back.lost_void_extra_task, "刷满业绩点");
+        assert_eq!(od_back.notorious_hunt_start_weekday, 5);
+
+        // Native syncers preserve unrelated keys in MaaEnd, MAA, and NKAS
+        let maa_root = bots_dir.join("MAA");
+        fs::create_dir_all(maa_root.join("config")).unwrap();
+        fs::write(
+            maa_root.join("config").join("gui.json"),
+            r#"{ "Current": "MyProf", "Configurations": { "MyProf": { "Connect.Address": "127.0.0.1:16384" } } }"#,
+        )
+        .unwrap();
+        let mut maa_s = MaaSettings::default();
+        maa_s.stage = "1-7".to_string();
+        maa_s.use_medicine = 3;
+        maa_s.roguelike_enable = true;
+        sync_maa_native_config(&maa_root, &maa_s).unwrap();
+        let gui: Value = serde_json::from_str(
+            &fs::read_to_string(maa_root.join("config").join("gui.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(gui["Configurations"]["MyProf"]["Connect.Address"], "127.0.0.1:16384");
+        assert_eq!(gui["Configurations"]["MyProf"]["MainFunction.UseMedicine"], "True");
+        assert_eq!(gui["Configurations"]["MyProf"]["MainFunction.UseMedicine.Quantity"], "3");
+        assert_eq!(gui["Configurations"]["MyProf"]["TaskQueue.AutoRoguelike.IsChecked"], "True");
+
+        let nkas_root = bots_dir.join("NKAS");
+        fs::create_dir_all(nkas_root.join("config")).unwrap();
+        fs::write(
+            nkas_root.join("config").join("nkas.json"),
+            r#"{ "CustomUserSection": { "keep": true }, "Interception": { "Interception": { "AchieveLevel": 7 } } }"#,
+        )
+        .unwrap();
+        let mut nkas_s = NkasSettings::default();
+        nkas_s.interception_boss = "Indivilia".to_string();
+        nkas_s.sim_room_difficulty = "Level_5".to_string();
+        sync_nkas_native_config(&nkas_root, &nkas_s).unwrap();
+        let nkas_json: Value = serde_json::from_str(
+            &fs::read_to_string(nkas_root.join("config").join("nkas.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(nkas_json["CustomUserSection"]["keep"], true);
+        assert_eq!(nkas_json["Interception"]["Interception"]["AchieveLevel"], 7);
+        assert_eq!(nkas_json["Interception"]["Interception"]["Boss"], "Indivilia");
+        assert_eq!(nkas_json["SimulationRoom"]["Area"]["Difficulty"], "Level_5");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maafgo_legacy_config_defaults_new_v2048_fields() {
+        let legacy_json = json!({
+            "preset": "EventFarming",
+            "resource_pack": "JP",
+            "battle_mode": "Native",
+            "chaldea_gate_type": "Ember",
+            "run_count": "5",
+            "apple_refill": "Gold",
+            "daily_battle": true
+        });
+        let parsed: MaaFgoSettings = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(parsed.preset, "EventFarming");
+        assert_eq!(parsed.apple_refill, "Gold");
+        assert!(!parsed.apple_refill_fallback);
+        assert_eq!(parsed.event_entry_index, "1");
+    }
+
+    #[test]
+    fn maafgo_mxu_sync_apple_fallback_and_event_entry_index() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maafgo_v2048_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let read_battle_task = |root: &Path| -> Value {
+            let raw = fs::read_to_string(root.join("config").join("mxu-MaaFgo.json")).unwrap();
+            let doc: Value = serde_json::from_str(&raw).unwrap();
+            doc["instances"][0]["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == "halcyon-battle")
+                .unwrap()
+                .clone()
+        };
+
+        // 1. apple_refill == "None" omits fallback even if true; non-EventFarming omits event banner index
+        let mut s = MaaFgoSettings::default();
+        s.preset = "DailyFull".to_string();
+        s.apple_refill = "None".to_string();
+        s.apple_refill_fallback = true;
+        s.event_entry_index = "4".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let task = read_battle_task(&dir);
+        assert_eq!(task["optionValues"]["吃苹果"], json!({ "type": "select", "caseName": "none" }));
+        assert!(task["optionValues"].get("消耗完后吃其他苹果").is_none());
+        assert!(task["optionValues"].get("活动处于主界面第几个").is_none());
+
+        // 2. EventFarming + Gold apple + fallback=true + banner index "3"
+        s.preset = "EventFarming".to_string();
+        s.apple_refill = "Gold".to_string();
+        s.apple_refill_fallback = true;
+        s.event_entry_index = " 3 ".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let task = read_battle_task(&dir);
+        assert_eq!(task["taskName"], "通用大活动");
+        assert_eq!(task["enabled"], true);
+        assert_eq!(task["optionValues"]["吃苹果"], json!({ "type": "select", "caseName": "gold" }));
+        assert_eq!(
+            task["optionValues"]["消耗完后吃其他苹果"],
+            json!({ "type": "switch", "value": true })
+        );
+        assert_eq!(
+            task["optionValues"]["活动处于主界面第几个"],
+            json!({ "type": "input", "values": { "event_entry_index": "3" } })
+        );
+
+        // 3. Invalid or zero event_entry_index falls back to "1"; fallback=false still written when apple != None
+        s.apple_refill = "Cobalt".to_string();
+        s.apple_refill_fallback = false;
+        s.event_entry_index = "0".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let task = read_battle_task(&dir);
+        assert_eq!(task["optionValues"]["吃苹果"], json!({ "type": "select", "caseName": "blue" }));
+        assert_eq!(
+            task["optionValues"]["消耗完后吃其他苹果"],
+            json!({ "type": "switch", "value": false })
+        );
+        assert_eq!(
+            task["optionValues"]["活动处于主界面第几个"],
+            json!({ "type": "input", "values": { "event_entry_index": "1" } })
+        );
+
+        s.event_entry_index = "invalid".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let task = read_battle_task(&dir);
+        assert_eq!(
+            task["optionValues"]["活动处于主界面第几个"],
+            json!({ "type": "input", "values": { "event_entry_index": "1" } })
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -66,6 +66,21 @@ fn default_selected_uids(accounts: &[HoyolabAccount]) -> HashMap<String, String>
         .collect()
 }
 
+fn merge_selected_uids(
+    accounts: &[HoyolabAccount],
+    prior: Option<&HashMap<String, String>>,
+) -> HashMap<String, String> {
+    let mut selected = default_selected_uids(accounts);
+    if let Some(prev) = prior {
+        for (game, uid) in prev {
+            if accounts.iter().any(|a| &a.game == game && &a.uid == uid) {
+                selected.insert(game.clone(), uid.clone());
+            }
+        }
+    }
+    selected
+}
+
 pub(crate) fn resolve_account<'a>(
     stored: &'a StoredHoyolab,
     game: &str,
@@ -433,8 +448,9 @@ pub fn save_hoyolab_cookie_sync(cookie: String) -> Result<HoyolabStatus, String>
     if cleaned.is_empty() {
         return Err("Please paste a valid HoYoLAB cookie string.".to_string());
     }
+    let prior_selected = load_json_file::<StoredHoyolab>(&storage_path()).map(|s| s.selected_uids);
     let accounts = fetch_roles(&cleaned)?;
-    let selected_uids = default_selected_uids(&accounts);
+    let selected_uids = merge_selected_uids(&accounts, prior_selected.as_ref());
     let stored = StoredHoyolab {
         cookie: cleaned,
         accounts: accounts.clone(),
@@ -1418,6 +1434,38 @@ pub fn fetch_active_redeem_codes_sync() -> Vec<RedeemCodeEntry> {
     all
 }
 
+fn percent_encode_query_value(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if unreserved {
+            out.push(*byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+fn build_redeem_url(game: &str, uid: &str, region: &str, clean_code: &str) -> Result<String, String> {
+    let encoded_code = percent_encode_query_value(clean_code);
+    match game {
+        "GenshinImpact" => Ok(format!(
+            "https://sg-hk4e-api.hoyolab.com/common/apicdkey/api/webExchangeCdkey?uid={uid}&region={region}&lang=en&cdkey={encoded_code}&game_biz=hk4e_global"
+        )),
+        "StarRail" => Ok(format!(
+            "https://sg-hkrpg-api.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={uid}&region={region}&lang=en&cdkey={encoded_code}&game_biz=hkrpg_global"
+        )),
+        "ZenlessZoneZero" => Ok(format!(
+            "https://public-operation-nap.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={uid}&region={region}&lang=en&cdkey={encoded_code}&game_biz=nap_global"
+        )),
+        _ => Err(format!("Code redemption is not supported for {game}")),
+    }
+}
+
 pub fn redeem_hoyolab_code_sync(game: String, code: String) -> Result<RedeemCodeResult, String> {
     let clean_code = code.trim().to_string();
     if clean_code.is_empty() {
@@ -1427,21 +1475,7 @@ pub fn redeem_hoyolab_code_sync(game: String, code: String) -> Result<RedeemCode
     let acc = resolve_account(&stored, &game)
         .ok_or_else(|| format!("No {game} account found on your HoYoLAB login."))?;
 
-    let url = match game.as_str() {
-        "GenshinImpact" => format!(
-            "https://sg-hk4e-api.hoyolab.com/common/apicdkey/api/webExchangeCdkey?uid={}&region={}&lang=en&cdkey={}&game_biz=hk4e_global",
-            acc.uid, acc.region, clean_code
-        ),
-        "StarRail" => format!(
-            "https://sg-hkrpg-api.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={}&region={}&lang=en&cdkey={}&game_biz=hkrpg_global",
-            acc.uid, acc.region, clean_code
-        ),
-        "ZenlessZoneZero" => format!(
-            "https://public-operation-nap.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={}&region={}&lang=en&cdkey={}&game_biz=nap_global",
-            acc.uid, acc.region, clean_code
-        ),
-        _ => return Err(format!("Code redemption is not supported for {game}")),
-    };
+    let url = build_redeem_url(game.as_str(), &acc.uid, &acc.region, &clean_code)?;
 
     let _permit = crate::http_client::acquire_hoyolab_slot();
     let resp = crate::http_client::get(
@@ -1455,6 +1489,13 @@ pub fn redeem_hoyolab_code_sync(game: String, code: String) -> Result<RedeemCode
         10,
     )
     .map_err(|e| format!("Failed to reach HoYoLAB redeem API: {e}"))?;
+
+    if !resp.is_success() {
+        return Err(format!(
+            "HoYoLAB redeem API request failed (HTTP {})",
+            resp.status
+        ));
+    }
 
     let parsed: Value = serde_json::from_slice(&resp.body)
         .map_err(|e| format!("Unexpected response from HoYoLAB redeem API: {e}"))?;
@@ -1693,5 +1734,46 @@ mod tests {
         assert_eq!(hit.data.fetched_at, "2026-12-04T09:00:00");
         assert_eq!(hit.data.modes.len(), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_selected_uids_preserves_still_valid_selections_and_falls_back_otherwise() {
+        let accounts = vec![
+            account("GenshinImpact", "600000001", 60),
+            account("GenshinImpact", "600000002", 20),
+            account("StarRail", "700000001", 70),
+            account("StarRail", "700000002", 45),
+            account("ZenlessZoneZero", "100000001", 55),
+        ];
+
+        let mut prior = HashMap::new();
+        // Still valid lower-level alt: must be preserved instead of reset to level-60 main.
+        prior.insert("GenshinImpact".to_string(), "600000002".to_string());
+        // No longer present on the new cookie: must fall back to highest-level HSR account.
+        prior.insert("StarRail".to_string(), "799999999".to_string());
+        // Removed game not in accounts: must not linger in selected_uids.
+        prior.insert("RemovedGame".to_string(), "999".to_string());
+
+        let merged = merge_selected_uids(&accounts, Some(&prior));
+        assert_eq!(merged.get("GenshinImpact").map(String::as_str), Some("600000002"));
+        assert_eq!(merged.get("StarRail").map(String::as_str), Some("700000001"));
+        assert_eq!(merged.get("ZenlessZoneZero").map(String::as_str), Some("100000001"));
+        assert!(!merged.contains_key("RemovedGame"));
+
+        // With no prior state, falls back purely to default_selected_uids.
+        let fresh = merge_selected_uids(&accounts, None);
+        assert_eq!(fresh, default_selected_uids(&accounts));
+    }
+
+    #[test]
+    fn redeem_url_percent_encodes_cdkey_query_metacharacters() {
+        assert_eq!(percent_encode_query_value("GENSHINGIFT"), "GENSHINGIFT");
+        assert_eq!(
+            percent_encode_query_value("CODE&uid=1#frag +/="),
+            "CODE%26uid%3D1%23frag%20%2B%2F%3D"
+        );
+        let url = build_redeem_url("GenshinImpact", "600000001", "os_usa", "A&B=C#D").unwrap();
+        assert!(url.contains("&cdkey=A%26B%3DC%23D&game_biz=hk4e_global"), "{url}");
+        assert!(build_redeem_url("UnknownGame", "1", "r", "ABC").is_err());
     }
 }

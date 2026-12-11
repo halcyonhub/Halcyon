@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import {
   ReactFlow,
@@ -74,7 +75,7 @@ import { halcyonToast } from "../lib/halcyonToast";
 import { DomainPickerField, HalcyonSelect } from "./HalcyonSelect";
 import { PixelLoader } from "./PixelLoader";
 import { SegmentedControl } from "./SegmentedControl";
-import { ScheduleView } from "./SystemViews";
+import { ScheduleView, type ServerRegion } from "./SystemViews";
 import { gentleEase, instantTransition, snappySpring } from "../lib/motion";
 import { useVisualPrefs } from "../lib/preferences";
 import {
@@ -84,18 +85,36 @@ import {
   type RoutineIconId,
 } from "../lib/routineIcons";
 import {
+  ARKNIGHTS_IS_THEMES,
   ARKNIGHTS_STAGES,
   ENDFIELD_PRESETS,
+  ENDFIELD_PROTOCOL_RUNS,
+  FGO_APPLE_REFILLS,
   FGO_CHALDEA_GATE_TYPES,
+  FGO_EVENT_ENTRY_INDICES,
   FGO_PRESETS,
+  FGO_RUN_COUNTS,
+  FGO_SUPPORT_MODES,
   GENSHIN_DOMAINS,
+  GENSHIN_LEYLINE_TYPES,
+  GENSHIN_NATIONS,
+  GENSHIN_STYGIAN_BATTLEFIELDS,
+  GENSHIN_WORLD_BOSSES,
+  HSR_CURRENCYWARS_TYPES,
+  HSR_DIVERGENT_TYPES,
+  HSR_ECHO_OF_WAR_BOSSES,
   HSR_INSTANCE_TYPES,
   HSR_STAGES_BY_TYPE,
+  NKAS_INTERCEPTION_BOSSES,
+  NKAS_SIM_ROOM_DIFFICULTIES,
   ZZZ_CHARGE_CATEGORIES,
+  ZZZ_DRIVE_DISC_DISMANTLE_LEVELS,
+  ZZZ_LOST_VOID_EXTRA_TASKS,
   ZZZ_RESTORE_OPTIONS,
   ZZZ_STAGES_BY_CATEGORY,
   decodeZzzStageValue,
   encodeZzzStageValue,
+  formatGenshinBossLabel,
   lookupZzzCategoryLabel,
   lookupZzzStageLabel,
 } from "../lib/gameOptions";
@@ -104,9 +123,11 @@ import {
   dryRunRoutine,
   getBotConfig,
   getRoutineSchedule,
+  listFgoBattlePlans,
   saveRoutine,
   syncRoutineSchedule,
   type BetterGiSettings,
+  type FgoBattlePlanSummary,
   type MaaEndSettings,
   type MaaFgoSettings,
   type MaaSettings,
@@ -125,6 +146,84 @@ import { AUTOMATED_GAME_LIST, GAMES, cn, type GameId } from "../lib/utils";
 import { useLiveNodeStates } from "../lib/liveStores";
 
 const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+// Matches Rust `fetch_stamina_for_game_sync` — only games with a live stamina/sanity API.
+const STAMINA_CONDITION_GAMES: readonly GameId[] = [
+  "GenshinImpact",
+  "StarRail",
+  "ZenlessZoneZero",
+  "Endfield",
+  "Arknights",
+];
+
+function isStaminaConditionGame(gameId: string): boolean {
+  return (STAMINA_CONDITION_GAMES as readonly string[]).includes(gameId);
+}
+
+function staminaResourceLabel(gameId: GameId): string | null {
+  switch (gameId) {
+    case "GenshinImpact":
+      return "Resin";
+    case "StarRail":
+      return "TB Power";
+    case "ZenlessZoneZero":
+      return "Battery";
+    case "Endfield":
+    case "Arknights":
+      return "Sanity";
+    default:
+      return null;
+  }
+}
+
+const EDGE_STROKE_DEFAULT = "rgba(186, 214, 245, 0.34)";
+const EDGE_STROKE_HOVER = "rgba(186, 214, 245, 0.72)";
+const EDGE_MARKER_DEFAULT = "rgba(186, 214, 245, 0.36)";
+
+interface GenshinOdTaskDef {
+  key: string;
+  taskType: string;
+  label: string;
+  defaultEnabled: boolean;
+}
+
+const GENSHIN_OD_TASKS: readonly GenshinOdTaskDef[] = [
+  { key: "od_auto_domain", taskType: "自动秘境", label: "Domain", defaultEnabled: true },
+  { key: "od_auto_leyline", taskType: "自动地脉花", label: "Ley Line", defaultEnabled: false },
+  { key: "od_auto_boss", taskType: "自动首领讨伐", label: "Boss", defaultEnabled: false },
+  { key: "od_auto_stygian", taskType: "自动幽境危战", label: "Stygian", defaultEnabled: false },
+  { key: "od_craft_resin", taskType: "合成树脂", label: "Condensed Resin", defaultEnabled: true },
+  { key: "od_claim_mail", taskType: "领取邮件", label: "Mail", defaultEnabled: true },
+  { key: "od_claim_daily", taskType: "领取每日奖励", label: "Dailies", defaultEnabled: true },
+  { key: "od_serenitea_pot", taskType: "领取尘歌壶奖励", label: "Teapot", defaultEnabled: false },
+];
+
+function readCfgString(cfg: unknown, key: string, fallback = ""): string {
+  if (!cfg || typeof cfg !== "object") return fallback;
+  const v = (cfg as Record<string, unknown>)[key];
+  return typeof v === "string" ? v : fallback;
+}
+
+function readCfgNumber(cfg: unknown, key: string, fallback: number): number {
+  if (!cfg || typeof cfg !== "object") return fallback;
+  const v = (cfg as Record<string, unknown>)[key];
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+}
+
+function readCfgBool(cfg: unknown, key: string, fallback: boolean): boolean {
+  if (!cfg || typeof cfg !== "object") return fallback;
+  const v = (cfg as Record<string, unknown>)[key];
+  return typeof v === "boolean" ? v : fallback;
+}
+
+function lookupGenshinOdDefault(
+  cfg: BetterGiSettings | null,
+  taskType: string,
+  fallback: boolean
+): boolean {
+  const found = cfg?.one_dragon_tasks?.find((t) => t.task_type === taskType);
+  return found ? found.enabled : fallback;
+}
 
 const ACTION_LABELS: Record<string, { label: string; short: string }> = {
   close_all: { label: "Close all games & bots", short: "Close all" },
@@ -165,6 +264,7 @@ interface RoutineRuntimeContextValue {
   isThisRoutineRunning: boolean;
   selectedRoutineId: string | null;
   botConfigs: LoadedBotConfigs;
+  fgoBattlePlans: FgoBattlePlanSummary[];
   connectedSources: Set<string>;
   openAppendMenu: AppendMenuAnchor | null;
   setOpenAppendMenu: (next: AppendMenuAnchor | null) => void;
@@ -187,6 +287,7 @@ const RoutineRuntimeContext = createContext<RoutineRuntimeContextValue>({
   isThisRoutineRunning: false,
   selectedRoutineId: null,
   botConfigs: EMPTY_BOT_CONFIGS,
+  fgoBattlePlans: [],
   connectedSources: EMPTY_CONNECTED_SOURCES,
   openAppendMenu: null,
   setOpenAppendMenu: NOOP,
@@ -221,7 +322,7 @@ const FLOW_DEFAULT_EDGE_OPTIONS = {
     type: MarkerType.ArrowClosed,
     width: 14,
     height: 14,
-    color: "rgba(236, 231, 223, 0.36)",
+    color: EDGE_MARKER_DEFAULT,
   },
 };
 const FLOW_PRO_OPTIONS = { hideAttribution: true } as const;
@@ -525,7 +626,8 @@ function lookupHsrStageLabel(instType: string, instName: string): string {
 function computeEffectiveGameSummary(
   gameId: GameId,
   overrides: Record<string, unknown>,
-  configs: LoadedBotConfigs
+  configs: LoadedBotConfigs,
+  fgoBattlePlans: FgoBattlePlanSummary[] = []
 ): EffectiveStepSummary {
   const tasks: EffectiveStepTask[] = [];
 
@@ -535,7 +637,169 @@ function computeEffectiveGameSummary(
       "domain_name" in overrides
         ? String(overrides.domain_name ?? "")
         : cfg?.domain_name ?? "";
-    const primaryTarget = `Domain: ${lookupGenshinDomainLabel(rawDomain)}`;
+    const domainOn =
+      "od_auto_domain" in overrides
+        ? Boolean(overrides.od_auto_domain)
+        : lookupGenshinOdDefault(cfg, "自动秘境", true);
+    const leylineOn =
+      "od_auto_leyline" in overrides
+        ? Boolean(overrides.od_auto_leyline)
+        : lookupGenshinOdDefault(cfg, "自动地脉花", false);
+    const bossOn =
+      "od_auto_boss" in overrides
+        ? Boolean(overrides.od_auto_boss)
+        : lookupGenshinOdDefault(cfg, "自动首领讨伐", false);
+    const stygianOn =
+      "od_auto_stygian" in overrides
+        ? Boolean(overrides.od_auto_stygian)
+        : lookupGenshinOdDefault(cfg, "自动幽境危战", false);
+
+    const bossRaw =
+      "boss_name" in overrides
+        ? String(overrides.boss_name ?? "")
+        : readCfgString(cfg, "boss_name", "");
+    const bossLabel = formatGenshinBossLabel(bossRaw);
+    const leylineTypeRaw =
+      "leyline_type" in overrides
+        ? String(overrides.leyline_type ?? "")
+        : readCfgString(cfg, "leyline_type", "启示之花");
+    const leylineTypeShort =
+      leylineTypeRaw === "藏金之花" ? "Mora" : "EXP";
+    const leylineCountryRaw =
+      "leyline_country" in overrides
+        ? String(overrides.leyline_country ?? "")
+        : readCfgString(cfg, "leyline_country", "蒙德");
+    const leylineNationLabel =
+      GENSHIN_NATIONS.find((n) => n.value === leylineCountryRaw)?.label ??
+      leylineCountryRaw;
+    const stygianNum =
+      "stygian_boss_num" in overrides
+        ? Number(overrides.stygian_boss_num ?? 1)
+        : readCfgNumber(cfg, "stygian_boss_num", 1);
+
+    const hasLeylineOverride =
+      "od_auto_leyline" in overrides ||
+      "leyline_type" in overrides ||
+      "leyline_country" in overrides ||
+      "leyline_count" in overrides ||
+      "leyline_resin_exhaustion" in overrides ||
+      "leyline_team" in overrides;
+    const hasBossOverride =
+      "od_auto_boss" in overrides ||
+      "boss_name" in overrides ||
+      "boss_team_name" in overrides ||
+      "boss_specify_run_count" in overrides ||
+      "boss_run_count" in overrides;
+    const hasStygianOverride =
+      "od_auto_stygian" in overrides ||
+      "stygian_boss_num" in overrides ||
+      "stygian_fight_team_name" in overrides;
+
+    let primaryTarget = `Domain: ${lookupGenshinDomainLabel(rawDomain)}`;
+    let targetOverridden = "domain_name" in overrides;
+    let primarySublabel: string | undefined;
+
+    if (!domainOn && bossOn) {
+      primaryTarget = `Boss: ${bossLabel || "Bot default boss"}`;
+      targetOverridden = hasBossOverride || "od_auto_domain" in overrides;
+    } else if (!domainOn && leylineOn) {
+      primaryTarget = `Ley Line: ${leylineTypeShort} · ${leylineNationLabel}`;
+      targetOverridden = hasLeylineOverride || "od_auto_domain" in overrides;
+    } else if (!domainOn && stygianOn) {
+      primaryTarget = `Stygian: Battlefield ${stygianNum}`;
+      targetOverridden = hasStygianOverride || "od_auto_domain" in overrides;
+    }
+
+    if ("party_name" in overrides && String(overrides.party_name ?? "").trim()) {
+      primarySublabel = `Party: ${String(overrides.party_name).trim()}`;
+    } else if (
+      "fight_strategy_name" in overrides &&
+      String(overrides.fight_strategy_name ?? "").trim()
+    ) {
+      primarySublabel = `Strategy: ${String(overrides.fight_strategy_name).trim()}`;
+    }
+
+    if (hasBossOverride && (domainOn || !bossOn)) {
+      tasks.push({
+        label: bossOn
+          ? `+ Boss${bossLabel ? `: ${bossLabel}` : ""}`
+          : "Skip Boss",
+        overridden: true,
+        tone: bossOn ? "on" : "off",
+      });
+    } else if (bossOn && domainOn) {
+      tasks.push({
+        label: bossLabel ? `Boss: ${bossLabel}` : "Boss Hunt",
+        overridden: false,
+        tone: "on",
+      });
+    }
+
+    if (hasLeylineOverride && (domainOn || !leylineOn)) {
+      tasks.push({
+        label: leylineOn
+          ? `+ Ley Line (${leylineTypeShort} · ${leylineNationLabel})`
+          : "Skip Ley Line",
+        overridden: true,
+        tone: leylineOn ? "on" : "off",
+      });
+    } else if (leylineOn && domainOn) {
+      tasks.push({
+        label: `Ley Line (${leylineTypeShort})`,
+        overridden: false,
+        tone: "on",
+      });
+    }
+
+    if (hasStygianOverride && (domainOn || !stygianOn)) {
+      tasks.push({
+        label: stygianOn ? `+ Stygian BF ${stygianNum}` : "Skip Stygian",
+        overridden: true,
+        tone: stygianOn ? "on" : "off",
+      });
+    } else if (stygianOn && domainOn) {
+      tasks.push({
+        label: `Stygian BF ${stygianNum}`,
+        overridden: false,
+        tone: "on",
+      });
+    }
+
+    if ("od_auto_domain" in overrides && !domainOn) {
+      tasks.push({ label: "Skip Domain", overridden: true, tone: "off" });
+    }
+    if ("od_craft_resin" in overrides) {
+      const on = Boolean(overrides.od_craft_resin);
+      tasks.push({
+        label: on ? "+ Craft Resin" : "Skip Craft Resin",
+        overridden: true,
+        tone: on ? "on" : "off",
+      });
+    }
+    if ("od_claim_mail" in overrides) {
+      const on = Boolean(overrides.od_claim_mail);
+      tasks.push({
+        label: on ? "+ Mail" : "Skip Mail",
+        overridden: true,
+        tone: on ? "on" : "off",
+      });
+    }
+    if ("od_claim_daily" in overrides) {
+      const on = Boolean(overrides.od_claim_daily);
+      tasks.push({
+        label: on ? "+ One-Dragon Dailies" : "Skip OD Dailies",
+        overridden: true,
+        tone: on ? "on" : "off",
+      });
+    }
+    if ("od_serenitea_pot" in overrides) {
+      const on = Boolean(overrides.od_serenitea_pot);
+      tasks.push({
+        label: on ? "+ Teapot" : "Skip Teapot",
+        overridden: true,
+        tone: on ? "on" : "off",
+      });
+    }
 
     const dailyOverridden = "auto_claim_daily_rewards" in overrides;
     const dailyOn = dailyOverridden
@@ -597,7 +861,8 @@ function computeEffectiveGameSummary(
 
     return {
       primaryTarget,
-      targetOverridden: "domain_name" in overrides,
+      primarySublabel,
+      targetOverridden,
       tasks,
     };
   }
@@ -622,18 +887,15 @@ function computeEffectiveGameSummary(
         ? typeLabel
         : undefined;
 
-    if (cfg?.daily_enable ?? true) {
-      tasks.push({ label: "Daily training", overridden: false, tone: "on" });
-    }
-
     const pushBoolTask = (
       key: string,
       cfgVal: boolean | undefined,
       onLabel: string,
-      offLabel: string
+      offLabel: string,
+      fallback = false
     ) => {
       const overridden = key in overrides;
-      const val = overridden ? Boolean(overrides[key]) : cfgVal ?? false;
+      const val = overridden ? Boolean(overrides[key]) : cfgVal ?? fallback;
       if (val) {
         tasks.push({ label: onLabel, overridden, tone: "on" });
       } else if (overridden) {
@@ -641,29 +903,109 @@ function computeEffectiveGameSummary(
       }
     };
 
-    pushBoolTask(
-      "weekly_divergent_enable",
-      cfg?.weekly_divergent_enable,
-      "+ Divergent Univ.",
-      "Skip Divergent Univ."
-    );
-    pushBoolTask(
-      "echo_of_war_enable",
-      cfg?.echo_of_war_enable,
-      "+ Echo of War",
-      "Skip Echo of War"
-    );
-    pushBoolTask(
-      "currencywars_enable",
-      cfg?.currencywars_enable,
-      "+ Currency Wars",
-      "Skip Currency Wars"
-    );
+    pushBoolTask("daily_enable", cfg?.daily_enable, "Daily training", "Skip Dailies", true);
+    if ("power_enable" in overrides) {
+      const on = Boolean(overrides.power_enable);
+      tasks.push({
+        label: on ? "Spend TB Power" : "Skip TB Power",
+        overridden: true,
+        tone: on ? "on" : "off",
+      });
+    }
+
+    const duOverridden =
+      "weekly_divergent_enable" in overrides ||
+      "weekly_divergent_type" in overrides ||
+      "weekly_divergent_level" in overrides;
+    const duOn =
+      "weekly_divergent_enable" in overrides
+        ? Boolean(overrides.weekly_divergent_enable)
+        : cfg?.weekly_divergent_enable ?? false;
+    if (duOn) {
+      const duType =
+        "weekly_divergent_type" in overrides
+          ? String(overrides.weekly_divergent_type ?? "cycle")
+          : readCfgString(cfg, "weekly_divergent_type", "cycle");
+      const duLvl =
+        "weekly_divergent_level" in overrides
+          ? Number(overrides.weekly_divergent_level ?? 5)
+          : readCfgNumber(cfg, "weekly_divergent_level", 5);
+      const duSuffix =
+        "weekly_divergent_type" in overrides || "weekly_divergent_level" in overrides
+          ? ` (${duType === "normal" ? "Conv." : "Cycle"} V${duLvl})`
+          : "";
+      tasks.push({
+        label: `+ Divergent Univ.${duSuffix}`,
+        overridden: duOverridden,
+        tone: "on",
+      });
+    } else if ("weekly_divergent_enable" in overrides) {
+      tasks.push({ label: "Skip Divergent Univ.", overridden: true, tone: "off" });
+    }
+
+    const eowOverridden =
+      "echo_of_war_enable" in overrides || "echo_of_war_name" in overrides;
+    const eowOn =
+      "echo_of_war_enable" in overrides
+        ? Boolean(overrides.echo_of_war_enable)
+        : cfg?.echo_of_war_enable ?? false;
+    const eowBossRaw =
+      "echo_of_war_name" in overrides
+        ? String(overrides.echo_of_war_name ?? "")
+        : readCfgString(cfg, "echo_of_war_name", "");
+    const eowBossLabel =
+      HSR_ECHO_OF_WAR_BOSSES.find((b) => b.value === eowBossRaw)?.label ?? eowBossRaw;
+    if (eowOn) {
+      tasks.push({
+        label:
+          "echo_of_war_name" in overrides && eowBossLabel
+            ? `+ EoW: ${eowBossLabel}`
+            : "+ Echo of War",
+        overridden: eowOverridden,
+        tone: "on",
+      });
+    } else if ("echo_of_war_enable" in overrides) {
+      tasks.push({ label: "Skip Echo of War", overridden: true, tone: "off" });
+    }
+
+    const cwOverridden =
+      "currencywars_enable" in overrides || "currencywars_type" in overrides;
+    const cwOn =
+      "currencywars_enable" in overrides
+        ? Boolean(overrides.currencywars_enable)
+        : cfg?.currencywars_enable ?? false;
+    if (cwOn) {
+      const cwType =
+        "currencywars_type" in overrides
+          ? String(overrides.currencywars_type ?? "overclock")
+          : readCfgString(cfg, "currencywars_type", "overclock");
+      tasks.push({
+        label:
+          "currencywars_type" in overrides
+            ? `+ Currency Wars (${cwType === "normal" ? "Std" : "OC"})`
+            : "+ Currency Wars",
+        overridden: cwOverridden,
+        tone: "on",
+      });
+    } else if ("currencywars_enable" in overrides) {
+      tasks.push({ label: "Skip Currency Wars", overridden: true, tone: "off" });
+    }
+
     pushBoolTask(
       "use_reserved_trailblaze_power",
       cfg?.use_reserved_trailblaze_power,
       "+ Reserved Power",
       "No Reserved Power"
+    );
+    pushBoolTask("use_fuel", cfg?.use_fuel, "+ Use Fuel", "No Fuel");
+    pushBoolTask("forgottenhall_enable", cfg?.forgottenhall_enable, "+ MoC", "Skip MoC");
+    pushBoolTask("purefiction_enable", cfg?.purefiction_enable, "+ Pure Fiction", "Skip PF");
+    pushBoolTask("apocalyptic_enable", cfg?.apocalyptic_enable, "+ Apocalyptic", "Skip AS");
+    pushBoolTask(
+      "relic_bag_cleanup_enable",
+      cfg?.relic_bag_cleanup_enable,
+      "+ Relic Cleanup",
+      "Skip Relic Cleanup"
     );
 
     tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
@@ -697,8 +1039,21 @@ function computeEffectiveGameSummary(
     const del = boolFor("delivery_jobs", true);
     const chk = boolFor("auto_check_in", true);
 
-    if (ps.val) tasks.push({ label: "Protocol Space", overridden: ps.ov, tone: "on" });
-    else if (ps.ov) tasks.push({ label: "Skip Protocol Space", overridden: true, tone: "off" });
+    const psRunsOverridden = "protocol_space_runs" in overrides;
+    const psRuns = psRunsOverridden
+      ? String(overrides.protocol_space_runs ?? "Unlimited")
+      : cfg?.protocol_space_runs ?? "Unlimited";
+    if (ps.val) {
+      tasks.push({
+        label: psRunsOverridden
+          ? `Protocol (${psRuns === "Unlimited" ? "All" : `${psRuns}x`})`
+          : "Protocol Space",
+        overridden: ps.ov || psRunsOverridden,
+        tone: "on",
+      });
+    } else if (ps.ov) {
+      tasks.push({ label: "Skip Protocol Space", overridden: true, tone: "off" });
+    }
 
     if (ess.val) tasks.push({ label: "+ Auto Essence", overridden: ess.ov, tone: "on" });
     else if (ess.ov) tasks.push({ label: "Skip Essence", overridden: true, tone: "off" });
@@ -711,6 +1066,18 @@ function computeEffectiveGameSummary(
 
     if (chk.val) tasks.push({ label: "SKPort Check-in", overridden: chk.ov, tone: "on" });
     else if (chk.ov) tasks.push({ label: "Skip Check-in", overridden: true, tone: "off" });
+
+    for (const [key, onLbl, offLbl] of [
+      ["visit_friends", "+ Visit Friends", "Skip Friends"],
+      ["credit_shopping", "+ Credit Shop", "Skip Shop"],
+      ["sell_product", "+ Sell Product", "Skip Selling"],
+      ["daily_rewards", "+ Daily Rewards", "Skip Rewards"],
+    ] as const) {
+      if (key in overrides) {
+        const on = Boolean(overrides[key]);
+        tasks.push({ label: on ? onLbl : offLbl, overridden: true, tone: on ? "on" : "off" });
+      }
+    }
 
     tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
 
@@ -755,8 +1122,44 @@ function computeEffectiveGameSummary(
     if (mall.val) tasks.push({ label: "Credit Store", overridden: mall.ov, tone: "on" });
     else if (mall.ov) tasks.push({ label: "Skip Store", overridden: true, tone: "off" });
 
-    if (rogue.val) tasks.push({ label: "+ Integrated Strat.", overridden: rogue.ov, tone: "on" });
-    else if (rogue.ov) tasks.push({ label: "Skip IS", overridden: true, tone: "off" });
+    const isThemeOverridden = "roguelike_theme" in overrides;
+    const isTheme = isThemeOverridden
+      ? String(overrides.roguelike_theme ?? "Sarkaz")
+      : cfg?.roguelike_theme ?? "Sarkaz";
+    if (rogue.val) {
+      tasks.push({
+        label: isThemeOverridden ? `+ IS: ${isTheme}` : "+ Integrated Strat.",
+        overridden: rogue.ov || isThemeOverridden,
+        tone: "on",
+      });
+    } else if (rogue.ov) {
+      tasks.push({ label: "Skip IS", overridden: true, tone: "off" });
+    }
+
+    if ("use_medicine" in overrides) {
+      const n = Number(overrides.use_medicine ?? 0);
+      tasks.push({
+        label: n > 0 ? `+${n} Potions` : "No Potions",
+        overridden: true,
+        tone: n > 0 ? "on" : "off",
+      });
+    }
+    if ("use_stone" in overrides) {
+      const n = Number(overrides.use_stone ?? 0);
+      tasks.push({
+        label: n > 0 ? `+${n} OP Refills` : "No OP Refills",
+        overridden: true,
+        tone: n > 0 ? "on" : "off",
+      });
+    }
+    if ("award_daily" in overrides) {
+      const on = Boolean(overrides.award_daily);
+      tasks.push({
+        label: on ? "+ Daily Missions" : "Skip Missions",
+        overridden: true,
+        tone: on ? "on" : "off",
+      });
+    }
 
     tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
 
@@ -782,14 +1185,41 @@ function computeEffectiveGameSummary(
     const arena = boolFor("rookie_arena", true);
     const advise = boolFor("advise", true);
 
+    const bossOverridden = "interception_boss" in overrides;
+    const bossVal = bossOverridden
+      ? String(overrides.interception_boss ?? "Kraken")
+      : readCfgString(cfg, "interception_boss", "Kraken");
+    const bossLabel =
+      NKAS_INTERCEPTION_BOSSES.find((b) => b.value === bossVal)?.label ?? bossVal;
+
+    const simDiffOverridden = "sim_room_difficulty" in overrides;
+    const simDiffVal = simDiffOverridden
+      ? String(overrides.sim_room_difficulty ?? "Level_1")
+      : readCfgString(cfg, "sim_room_difficulty", "Level_1");
+    const simLevelNum = simDiffVal.replace("Level_", "Lv");
+
     if (outpost.val) tasks.push({ label: "Outpost", overridden: outpost.ov, tone: "on" });
     else if (outpost.ov) tasks.push({ label: "Skip Outpost", overridden: true, tone: "off" });
 
-    if (sim.val) tasks.push({ label: "Sim Room", overridden: sim.ov, tone: "on" });
-    else if (sim.ov) tasks.push({ label: "Skip Sim Room", overridden: true, tone: "off" });
+    if (sim.val) {
+      tasks.push({
+        label: simDiffOverridden ? `Sim Room (${simLevelNum})` : "Sim Room",
+        overridden: sim.ov || simDiffOverridden,
+        tone: "on",
+      });
+    } else if (sim.ov) {
+      tasks.push({ label: "Skip Sim Room", overridden: true, tone: "off" });
+    }
 
-    if (inter.val) tasks.push({ label: "Interception", overridden: inter.ov, tone: "on" });
-    else if (inter.ov) tasks.push({ label: "Skip Interception", overridden: true, tone: "off" });
+    if (inter.val) {
+      tasks.push({
+        label: bossOverridden ? `Interception: ${bossLabel}` : "Interception",
+        overridden: inter.ov || bossOverridden,
+        tone: "on",
+      });
+    } else if (inter.ov) {
+      tasks.push({ label: "Skip Interception", overridden: true, tone: "off" });
+    }
 
     if (arena.val) tasks.push({ label: "Arena", overridden: arena.ov, tone: "on" });
     else if (arena.ov) tasks.push({ label: "Skip Arena", overridden: true, tone: "off" });
@@ -797,11 +1227,27 @@ function computeEffectiveGameSummary(
     if (advise.val) tasks.push({ label: "Advise", overridden: advise.ov, tone: "on" });
     else if (advise.ov) tasks.push({ label: "Skip Advise", overridden: true, tone: "off" });
 
+    for (const [key, onLbl, offLbl] of [
+      ["outpost_dispatch", "+ Dispatch", "Skip Dispatch"],
+      ["shop_general", "+ General Shop", "Skip Gen. Shop"],
+      ["shop_arena", "+ Arena Shop", "Skip Arena Shop"],
+      ["tribe_tower", "+ Tribe Tower", "Skip Tower"],
+      ["daily_missions", "+ Daily Missions", "Skip Missions"],
+    ] as const) {
+      if (key in overrides) {
+        const on = Boolean(overrides[key]);
+        tasks.push({ label: on ? onLbl : offLbl, overridden: true, tone: on ? "on" : "off" });
+      }
+    }
+
     tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
 
     return {
-      primaryTarget: "Daily Ark & Outpost",
-      targetOverridden: false,
+      primaryTarget:
+        bossOverridden && inter.val
+          ? `Interception: ${bossLabel}`
+          : "Daily Ark & Outpost",
+      targetOverridden: bossOverridden && inter.val,
       tasks,
     };
   }
@@ -825,6 +1271,70 @@ function computeEffectiveGameSummary(
     const blueApples = boolFor("craft_blue_apples", true);
     const fp = boolFor("free_fp_summon", true);
     const box = boolFor("claim_present_box", false);
+
+    if ("battle_plan" in overrides) {
+      const rawPlan = String(overrides.battle_plan ?? "");
+      const planLabel =
+        fgoBattlePlans.find((p) => p.file_name === rawPlan)?.name ??
+        (rawPlan ? rawPlan.replace(/\.json$/i, "") : "Auto-cards");
+      tasks.push({
+        label: `Plan: ${planLabel}`,
+        overridden: true,
+        tone: "on",
+      });
+    }
+    if ("chaldea_gate_type" in overrides) {
+      const gateVal = String(overrides.chaldea_gate_type ?? "");
+      const gateLabel =
+        FGO_CHALDEA_GATE_TYPES.find((g) => g.value === gateVal)?.label ?? gateVal;
+      tasks.push({ label: gateLabel, overridden: true, tone: "on" });
+    }
+    if ("event_entry_index" in overrides) {
+      const idx = String(overrides.event_entry_index ?? "1");
+      const bannerLabel =
+        FGO_EVENT_ENTRY_INDICES.find((b) => b.value === idx)?.label ?? `Banner #${idx}`;
+      tasks.push({ label: bannerLabel, overridden: true, tone: "on" });
+    }
+    if ("run_count" in overrides) {
+      const rc = String(overrides.run_count ?? "Unlimited");
+      tasks.push({
+        label: rc === "Unlimited" ? "Until AP Empty" : `${rc} runs`,
+        overridden: true,
+        tone: "on",
+      });
+    }
+    if ("apple_refill" in overrides) {
+      const ap = String(overrides.apple_refill ?? "None");
+      tasks.push({
+        label: ap === "None" ? "No Apples" : `${ap} Apple`,
+        overridden: true,
+        tone: ap === "None" ? "off" : "on",
+      });
+    }
+    if ("apple_refill_fallback" in overrides) {
+      const on = Boolean(overrides.apple_refill_fallback);
+      tasks.push({
+        label: on ? "Apple Fallback" : "No Apple Fallback",
+        overridden: true,
+        tone: on ? "on" : "off",
+      });
+    }
+    if ("support_mode" in overrides) {
+      const sm = String(overrides.support_mode ?? "first");
+      tasks.push({
+        label: sm === "plan" ? "Plan Support" : "First Support",
+        overridden: true,
+        tone: "on",
+      });
+    }
+    if ("stop_at_max_bond" in overrides) {
+      const on = Boolean(overrides.stop_at_max_bond);
+      tasks.push({
+        label: on ? "Stop @ Max Bond" : "Ignore Max Bond",
+        overridden: true,
+        tone: on ? "on" : "off",
+      });
+    }
 
     if (battle.val) tasks.push({ label: "Daily Battle", overridden: battle.ov, tone: "on" });
     else if (battle.ov) tasks.push({ label: "Skip Battle", overridden: true, tone: "off" });
@@ -882,6 +1392,7 @@ function computeEffectiveGameSummary(
   const loopOn = loopOverridden
     ? Boolean(overrides.charge_plan_loop)
     : cfg?.charge_plan_loop ?? true;
+  const chargePlanOn = appEnabled("charge_plan", true);
   const restoreOverridden = "restore_charge" in overrides;
   const restore = restoreOverridden
     ? String(overrides.restore_charge ?? "不使用")
@@ -889,17 +1400,25 @@ function computeEffectiveGameSummary(
   const restoreLabel =
     ZZZ_RESTORE_OPTIONS.find((o) => o.value === restore)?.label ?? "Natural Battery";
 
-  const primaryTarget = loopOn
-    ? `Farm: ${zzzStageLabel}`
-    : "Daily errands (No charge loop)";
+  const primaryTarget =
+    chargePlanOn && loopOn
+      ? `Farm: ${zzzStageLabel}`
+      : "Daily errands (No charge loop)";
   const primarySublabel =
     stageOverridden && zzzCatLabel && zzzCatLabel !== zzzStageLabel
       ? zzzCatLabel
       : undefined;
 
+  if ("charge_plan" in overrides) {
+    tasks.push({
+      label: chargePlanOn ? "Battery Farm ON" : "Skip Battery Farm",
+      overridden: true,
+      tone: chargePlanOn ? "on" : "off",
+    });
+  }
   if (loopOverridden) {
     tasks.push({
-      label: loopOn ? "Charge Plan ON" : "Skip Charge Plan",
+      label: loopOn ? "Charge Loop ON" : "Skip Charge Loop",
       overridden: true,
       tone: loopOn ? "on" : "off",
     });
@@ -915,29 +1434,74 @@ function computeEffectiveGameSummary(
     });
   }
 
-  if (appEnabled("coffee", true)) tasks.push({ label: "Coffee", overridden: false, tone: "on" });
-  if (appEnabled("scratch_card", true)) tasks.push({ label: "Scratch", overridden: false, tone: "on" });
-
-  const hzOverridden = "hollow_zero" in overrides;
+  const hzOverridden = "hollow_zero" in overrides || "lost_void_extra_task" in overrides;
   if (appEnabled("hollow_zero", false)) {
+    const lvTask =
+      "lost_void_extra_task" in overrides
+        ? String(overrides.lost_void_extra_task ?? "")
+        : "";
+    const lvLabel =
+      ZZZ_LOST_VOID_EXTRA_TASKS.find((t) => t.value === lvTask)?.label ?? lvTask;
     tasks.push({
-      label: "+ Hollow Zero",
+      label:
+        "lost_void_extra_task" in overrides && lvLabel
+          ? `+ Lost Void: ${lvLabel}`
+          : "+ Hollow Zero",
       overridden: hzOverridden,
       tone: "on",
     });
-  } else if (hzOverridden) {
+  } else if ("hollow_zero" in overrides) {
     tasks.push({ label: "Skip Hollow Zero", overridden: true, tone: "off" });
+  }
+
+  const nhOverridden = "notorious_hunt" in overrides;
+  if (appEnabled("notorious_hunt", false)) {
+    tasks.push({ label: "+ Notorious Hunt", overridden: nhOverridden, tone: "on" });
+  } else if (nhOverridden) {
+    tasks.push({ label: "Skip Notorious Hunt", overridden: true, tone: "off" });
   }
 
   const riduOverridden = "ridu_weekly" in overrides;
   if (appEnabled("ridu_weekly", false)) {
-    tasks.push({
-      label: "+ Ridu Weekly",
-      overridden: riduOverridden,
-      tone: "on",
-    });
+    tasks.push({ label: "+ Ridu Weekly", overridden: riduOverridden, tone: "on" });
   } else if (riduOverridden) {
     tasks.push({ label: "Skip Ridu Weekly", overridden: true, tone: "off" });
+  }
+
+  const discOverridden =
+    "drive_disc_dismantle" in overrides || "drive_disc_dismantle_level" in overrides;
+  if (discOverridden) {
+    const discOn = appEnabled("drive_disc_dismantle", false);
+    const lvlRaw =
+      "drive_disc_dismantle_level" in overrides
+        ? String(overrides.drive_disc_dismantle_level ?? "A及以下")
+        : readCfgString(cfg, "drive_disc_dismantle_level", "A及以下");
+    const lvlShort =
+      lvlRaw === "B" ? "B" : lvlRaw === "S及以下" ? "≤S" : "≤A";
+    tasks.push({
+      label: discOn ? `+ Dismantle (${lvlShort})` : "Skip Dismantle",
+      overridden: true,
+      tone: discOn ? "on" : "off",
+    });
+  }
+
+  for (const [key, onLbl, offLbl] of [
+    ["suibian_temple", "+ Suibian Temple", "Skip Temple"],
+    ["coffee", "+ Coffee", "Skip Coffee"],
+    ["random_play", "+ Random Play", "Skip Store"],
+    ["redemption_code", "+ Promo Codes", "Skip Codes"],
+  ] as const) {
+    if (key in overrides) {
+      const on = Boolean(overrides[key]);
+      tasks.push({ label: on ? onLbl : offLbl, overridden: true, tone: on ? "on" : "off" });
+    }
+  }
+
+  if (!("coffee" in overrides) && appEnabled("coffee", true)) {
+    tasks.push({ label: "Coffee", overridden: false, tone: "on" });
+  }
+  if (appEnabled("scratch_card", true) || appEnabled("daily_signin", true)) {
+    tasks.push({ label: "Sign-in", overridden: false, tone: "on" });
   }
 
   tasks.sort((a, b) => Number(b.overridden) - Number(a.overridden));
@@ -945,7 +1509,7 @@ function computeEffectiveGameSummary(
   return {
     primaryTarget,
     primarySublabel,
-    targetOverridden: stageOverridden || loopOverridden || restoreOverridden,
+    targetOverridden: stageOverridden || loopOverridden || restoreOverridden || "charge_plan" in overrides,
     tasks,
   };
 }
@@ -1135,13 +1699,13 @@ const RoutineEdgePath = memo(function RoutineEdgePath({
   const baseStroke =
     typeof style?.stroke === "string"
       ? style.stroke
-      : "rgba(236, 231, 223, 0.34)";
+      : EDGE_STROKE_DEFAULT;
   const baseWidth =
     typeof style?.strokeWidth === "number" ? style.strokeWidth : 1.75;
   const computedStroke = selected
     ? "var(--text-primary)"
     : hovered
-    ? "rgba(236, 231, 223, 0.72)"
+    ? EDGE_STROKE_HOVER
     : baseStroke;
   const computedOpacity = selected || hovered ? 1 : isWrapAround ? 0.78 : 0.92;
 
@@ -1554,20 +2118,15 @@ const ConditionNodeCard = memo(function ConditionNodeCard({ id, data, selected }
 
   const opSym =
     operator === "gt" ? ">" : operator === "lte" ? "≤" : operator === "lt" ? "<" : "≥";
-  const staminaName =
-    gameId === "GenshinImpact"
-      ? "Resin"
-      : gameId === "StarRail"
-      ? "TB Power"
-      : gameId === "Endfield" || gameId === "Arknights"
-      ? "Sanity"
-      : "Battery";
+  const staminaName = staminaResourceLabel(gameId);
 
   const summary =
     condType === "day_of_week"
       ? `Day: ${weekdays.map((d) => WEEKDAY_LABELS[d]).join(", ") || "None"}`
       : condType === "stamina"
-      ? `${GAMES[gameId]?.shortName ?? gameId} ${staminaName} ${opSym} ${threshold}`
+      ? staminaName
+        ? `${GAMES[gameId]?.shortName ?? gameId} ${staminaName} ${opSym} ${threshold}`
+        : `${GAMES[gameId]?.shortName ?? gameId} · Unsupported stamina`
       : `${GAMES[gameId]?.shortName ?? gameId} bot ready`;
 
   return (
@@ -1650,19 +2209,24 @@ const GameNodeCard = memo(function GameNodeCard({ id, data, selected }: NodeProp
   const overrideCount = countLogicalOverrides(gameId, overrides);
   const cleanup = (data.cleanup as string) || "close";
   const { liveStatus, liveDetail } = useRoutineNodeRuntime(id);
-  const { botConfigs, connectedSources } = useContext(RoutineRuntimeContext);
+  const { botConfigs, fgoBattlePlans, connectedSources } = useContext(RoutineRuntimeContext);
   const isSuccessConnected =
     connectedSources.has(`${id}:success`) ||
     connectedSources.has(`${id}:default`);
   const summary = useMemo(
-    () => computeEffectiveGameSummary(gameId, overrides, botConfigs),
-    [gameId, overrides, botConfigs]
+    () => computeEffectiveGameSummary(gameId, overrides, botConfigs, fgoBattlePlans),
+    [gameId, overrides, botConfigs, fgoBattlePlans]
   );
 
   const overriddenTasks = useMemo(
     () => summary.tasks.filter((t) => t.overridden),
     [summary]
   );
+  const visibleOverriddenTasks = useMemo(
+    () => overriddenTasks.slice(0, 5),
+    [overriddenTasks]
+  );
+  const hiddenOverriddenCount = Math.max(0, overriddenTasks.length - 5);
   const inheritedTasks = useMemo(
     () => summary.tasks.filter((t) => !t.overridden).slice(0, 3),
     [summary]
@@ -1757,9 +2321,9 @@ const GameNodeCard = memo(function GameNodeCard({ id, data, selected }: NodeProp
 
               {(overriddenTasks.length > 0 || inheritedTasks.length > 0) && (
                 <div className="space-y-1">
-                  {overriddenTasks.length > 0 && (
+                  {visibleOverriddenTasks.length > 0 && (
                     <div className="flex flex-wrap gap-1">
-                      {overriddenTasks.map((t) => {
+                      {visibleOverriddenTasks.map((t) => {
                         const isOff = t.tone === "off";
                         return (
                           <span
@@ -1781,6 +2345,11 @@ const GameNodeCard = memo(function GameNodeCard({ id, data, selected }: NodeProp
                           </span>
                         );
                       })}
+                      {hiddenOverriddenCount > 0 && (
+                        <span className="tabular-nums-ui rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-medium leading-tight text-[var(--text-muted)]">
+                          +{hiddenOverriddenCount} more
+                        </span>
+                      )}
                     </div>
                   )}
                   {inheritedTasks.length > 0 && (
@@ -2028,6 +2597,153 @@ function DirectToggleRow({
   );
 }
 
+function InspectorSection({
+  title,
+  customCount = 0,
+  accent,
+  defaultOpen = false,
+  divided = false,
+  children,
+}: {
+  title: string;
+  customCount?: number;
+  accent: string;
+  defaultOpen?: boolean;
+  divided?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen || customCount > 0);
+
+  return (
+    <div className="surface-card rounded-xl overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]/50"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-[11.5px] font-medium text-[var(--text-primary)] truncate">
+            {title}
+          </span>
+          {customCount > 0 && (
+            <span
+              className="tabular-nums-ui inline-flex shrink-0 items-center gap-1 text-[10px] font-medium"
+              style={{ color: accent }}
+            >
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: accent }}
+              />
+              <span>{customCount}</span>
+            </span>
+          )}
+        </div>
+        <ChevronDown
+          className={cn(
+            "h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)] transition-transform duration-150",
+            open && "rotate-180"
+          )}
+        />
+      </button>
+      {open && (
+        <div
+          className={cn(
+            "border-t border-[var(--border-subtle)]",
+            divided ? "divide-y divide-[var(--border-subtle)]" : "p-3 space-y-2.5"
+          )}
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DirectTextField({
+  label,
+  value,
+  placeholder,
+  isCustom,
+  accent,
+  onChange,
+  onReset,
+}: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  isCustom: boolean;
+  accent: string;
+  onChange: (next: string) => void;
+  onReset: () => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <CustomBadgeRow
+        label={label}
+        isCustom={isCustom}
+        accent={accent}
+        onReset={onReset}
+      />
+      <input
+        type="text"
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-subtle)] outline-none focus:border-[var(--border-strong)]"
+      />
+    </div>
+  );
+}
+
+function DirectNumberField({
+  label,
+  value,
+  min = 0,
+  max = 99,
+  isCustom,
+  accent,
+  onChange,
+  onReset,
+}: {
+  label: string;
+  value: number;
+  min?: number;
+  max?: number;
+  isCustom: boolean;
+  accent: string;
+  onChange: (next: number) => void;
+  onReset: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <div className="min-w-0 flex-1">
+        <CustomBadgeRow
+          label={label}
+          isCustom={isCustom}
+          accent={accent}
+          onReset={onReset}
+        />
+      </div>
+      <input
+        type="number"
+        min={min}
+        max={max}
+        value={value}
+        onChange={(e) => {
+          const parsed = Number.parseInt(e.target.value, 10);
+          const clamped = Number.isFinite(parsed)
+            ? Math.max(min, Math.min(max, parsed))
+            : min;
+          onChange(clamped);
+        }}
+        className="tabular-nums-ui h-7 w-[68px] shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-right text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+      />
+    </div>
+  );
+}
+
 /* ===========================
    MAIN ROUTINES EDITOR INNER
 =========================== */
@@ -2044,6 +2760,8 @@ interface RoutinesViewProps {
   onStopRun: () => void;
   schedule: ScheduleInfo | null;
   onScheduleUpdated: (next: ScheduleInfo) => void;
+  serverRegion?: ServerRegion;
+  onServerRegionChange?: (r: ServerRegion) => void;
 }
 
 function RoutinesEditorInner({
@@ -2058,6 +2776,8 @@ function RoutinesEditorInner({
   onStopRun,
   schedule,
   onScheduleUpdated,
+  serverRegion,
+  onServerRegionChange,
 }: RoutinesViewProps) {
   const storeLiveNodeStates = useLiveNodeStates();
   const liveNodeStates = liveNodeStatesProp ?? storeLiveNodeStates;
@@ -2077,6 +2797,7 @@ function RoutinesEditorInner({
   const [compactCanvasDock, setCompactCanvasDock] = useState(false);
   const lastFittedRoutineIdRef = useRef<string | null>(null);
   const [botConfigs, setBotConfigs] = useState<LoadedBotConfigs>(EMPTY_BOT_CONFIGS);
+  const [fgoBattlePlans, setFgoBattlePlans] = useState<FgoBattlePlanSummary[]>([]);
 
   useEffect(() => {
     return () => {
@@ -2161,14 +2882,16 @@ function RoutinesEditorInner({
     [setViewport, enableAnimations]
   );
 
-  // Measure live canvas & outer builder row with ResizeObserver
+  // Measure live canvas & outer builder row with ResizeObserver (rAF-coalesced)
   useEffect(() => {
     if (activeSubTab !== "builder") return;
     const canvasEl = canvasWrapRef.current;
     const rowEl = builderRowRef.current;
     if (!canvasEl && !rowEl) return;
 
-    const ro = new ResizeObserver(() => {
+    let rafId: number | null = null;
+    const measure = () => {
+      rafId = null;
       if (canvasEl) {
         const rect = canvasEl.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
@@ -2194,14 +2917,26 @@ function RoutinesEditorInner({
       if (rowEl) {
         const r = rowEl.getBoundingClientRect();
         if (r.width > 0) {
-          setBuilderRowWidth(Math.round(r.width));
+          const nextW = Math.round(r.width);
+          setBuilderRowWidth((prev) => (prev === nextW ? prev : nextW));
         }
       }
+    };
+
+    const ro = new ResizeObserver(() => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(measure);
     });
 
     if (canvasEl) ro.observe(canvasEl);
     if (rowEl) ro.observe(rowEl);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
   }, [activeSubTab, selectedRoutineId, fitGraphToViewport]);
 
   // Load saved bot configs so Game nodes display actual farming domain & enabled tasks
@@ -2215,7 +2950,8 @@ function RoutinesEditorInner({
       getBotConfig<MaaSettings>("Arknights").catch(() => null),
       getBotConfig<NkasSettings>("Nikke").catch(() => null),
       getBotConfig<MaaFgoSettings>("FateGrandOrder").catch(() => null),
-    ]).then(([gi, hsr, zzz, ef, ak, nk, fgo]) => {
+      listFgoBattlePlans().catch(() => [] as FgoBattlePlanSummary[]),
+    ]).then(([gi, hsr, zzz, ef, ak, nk, fgo, plans]) => {
       if (!active) return;
       setBotConfigs({
         GenshinImpact: gi?.settings ?? null,
@@ -2226,6 +2962,7 @@ function RoutinesEditorInner({
         Nikke: nk?.settings ?? null,
         FateGrandOrder: fgo?.settings ?? null,
       });
+      setFgoBattlePlans(plans);
     });
     return () => {
       active = false;
@@ -2292,7 +3029,7 @@ function RoutinesEditorInner({
         type: MarkerType.ArrowClosed,
         width: 14,
         height: 14,
-        color: "rgba(236, 231, 223, 0.36)",
+        color: EDGE_MARKER_DEFAULT,
       },
     }));
     setNodes(loadedNodes);
@@ -2441,6 +3178,9 @@ function RoutinesEditorInner({
       }
 
       const id = `${nextType}-${Date.now().toString(36).slice(-4)}`;
+      const initialCondGame: GameId = isStaminaConditionGame(nextSuggestedGame)
+        ? nextSuggestedGame
+        : "GenshinImpact";
       const data =
         nextType === "game"
           ? { gameId: nextSuggestedGame, cleanup: "close", overrides: {} }
@@ -2448,7 +3188,7 @@ function RoutinesEditorInner({
           ? {
               conditionType: "day_of_week",
               weekdays: [0],
-              gameId: nextSuggestedGame,
+              gameId: initialCondGame,
               operator: "gte",
               threshold: 160,
             }
@@ -2471,7 +3211,7 @@ function RoutinesEditorInner({
           type: MarkerType.ArrowClosed,
           width: 14,
           height: 14,
-          color: "rgba(236, 231, 223, 0.36)",
+          color: EDGE_MARKER_DEFAULT,
         },
       };
 
@@ -2499,6 +3239,7 @@ function RoutinesEditorInner({
       isThisRoutineRunning,
       selectedRoutineId: selectedRoutine?.id ?? null,
       botConfigs,
+      fgoBattlePlans,
       connectedSources,
       openAppendMenu,
       setOpenAppendMenu,
@@ -2513,6 +3254,7 @@ function RoutinesEditorInner({
       isThisRoutineRunning,
       selectedRoutine?.id,
       botConfigs,
+      fgoBattlePlans,
       connectedSources,
       openAppendMenu,
       handleQuickAppend,
@@ -2561,7 +3303,7 @@ function RoutinesEditorInner({
         ? "#82be90"
         : isFalseWire
         ? "#d6b46a"
-        : "rgba(236, 231, 223, 0.34)";
+        : EDGE_STROKE_DEFAULT;
 
       return {
         ...e,
@@ -2571,7 +3313,7 @@ function RoutinesEditorInner({
           type: MarkerType.ArrowClosed,
           width: 14,
           height: 14,
-          color: e.selected ? "#ece7df" : strokeColor,
+          color: e.selected ? "var(--text-primary)" : strokeColor,
         },
         style: {
           stroke: strokeColor,
@@ -2599,7 +3341,7 @@ function RoutinesEditorInner({
               type: MarkerType.ArrowClosed,
               width: 14,
               height: 14,
-              color: "rgba(236, 231, 223, 0.36)",
+              color: EDGE_MARKER_DEFAULT,
             },
           },
           eds
@@ -2973,6 +3715,9 @@ function RoutinesEditorInner({
     }
 
     const id = `${type}-${Date.now().toString(36).slice(-4)}`;
+    const initialCondGame: GameId = isStaminaConditionGame(nextSuggestedGame)
+      ? nextSuggestedGame
+      : "GenshinImpact";
     const data =
       type === "game"
         ? { gameId: nextSuggestedGame, cleanup: "close", overrides: {} }
@@ -2980,7 +3725,7 @@ function RoutinesEditorInner({
         ? {
             conditionType: "day_of_week",
             weekdays: [0],
-            gameId: nextSuggestedGame,
+            gameId: initialCondGame,
             operator: "gte",
             threshold: 160,
           }
@@ -3556,6 +4301,8 @@ function RoutinesEditorInner({
         <ScheduleView
           schedule={schedule}
           onScheduleUpdated={onScheduleUpdated}
+          serverRegion={serverRegion}
+          onServerRegionChange={onServerRegionChange}
         />
       ) : (
       /* Graph Canvas + Responsive Docked/Overlay Side Inspector */
@@ -3939,9 +4686,16 @@ function RoutinesEditorInner({
                       <HalcyonSelect
                         className="sm:w-full"
                         value={condType}
-                        onChange={(v) =>
-                          updateNodeData(selectedNode.id, { conditionType: v })
-                        }
+                        onChange={(v) => {
+                          if (v === "stamina" && !isStaminaConditionGame(gameId)) {
+                            updateNodeData(selectedNode.id, {
+                              conditionType: v,
+                              gameId: "GenshinImpact",
+                            });
+                          } else {
+                            updateNodeData(selectedNode.id, { conditionType: v });
+                          }
+                        }}
                         options={[
                           { value: "day_of_week", label: "Day of week", sublabel: "Match current local weekday" },
                           { value: "stamina", label: "Stamina / Sanity", sublabel: "Check live Resin, Power, Battery, or Sanity" },
@@ -3985,16 +4739,16 @@ function RoutinesEditorInner({
                         </label>
                         <HalcyonSelect
                           className="sm:w-full"
-                          value={gameId}
+                          value={
+                            condType === "stamina" && !isStaminaConditionGame(gameId)
+                              ? ""
+                              : gameId
+                          }
+                          placeholder="Select supported game"
                           onChange={(v) => updateNodeData(selectedNode.id, { gameId: v })}
                           options={(condType === "stamina"
-                            ? AUTOMATED_GAME_LIST.filter(
-                                (g) =>
-                                  g.id === "GenshinImpact" ||
-                                  g.id === "StarRail" ||
-                                  g.id === "ZenlessZoneZero" ||
-                                  g.id === "Endfield" ||
-                                  g.id === "Arknights"
+                            ? AUTOMATED_GAME_LIST.filter((g) =>
+                                isStaminaConditionGame(g.id)
                               )
                             : AUTOMATED_GAME_LIST
                           ).map((g) => ({
@@ -4010,10 +4764,28 @@ function RoutinesEditorInner({
                                   ? "HoYoLAB · Battery Charge"
                                   : g.id === "Endfield"
                                   ? "SKPort · Sanity"
-                                  : "Yostar Passport · Sanity"
+                                  : g.id === "Arknights"
+                                  ? "Yostar Passport · Sanity"
+                                  : undefined
                                 : g.botName,
                           }))}
                         />
+                        {condType === "stamina" && !isStaminaConditionGame(gameId) && (
+                          <div className="flex items-center justify-between gap-2 rounded-lg border border-[#d6b46a]/30 bg-[#d6b46a]/10 px-2.5 py-1.5 text-[11px] text-[#d6b46a]">
+                            <span>{GAMES[gameId]?.shortName ?? gameId} has no live stamina API.</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateNodeData(selectedNode.id, {
+                                  gameId: "GenshinImpact",
+                                })
+                              }
+                              className="btn-press shrink-0 font-medium underline underline-offset-2 hover:text-[var(--text-primary)]"
+                            >
+                              Use Genshin
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -4185,39 +4957,554 @@ function RoutinesEditorInner({
                         const effectiveDomain = has("domain_name")
                           ? String(overrides.domain_name ?? "")
                           : cfgDomain;
+                        const cfgParty = giCfg?.party_name ?? "";
+                        const effectiveParty = has("party_name")
+                          ? String(overrides.party_name ?? "")
+                          : cfgParty;
+                        const cfgStrategy = readCfgString(
+                          giCfg,
+                          "fight_strategy_name",
+                          "根据队伍自动选择"
+                        );
+                        const effectiveStrategy = has("fight_strategy_name")
+                          ? String(overrides.fight_strategy_name ?? "")
+                          : cfgStrategy;
+
+                        const cfgLeyType = readCfgString(giCfg, "leyline_type", "启示之花");
+                        const effectiveLeyType = has("leyline_type")
+                          ? String(overrides.leyline_type ?? cfgLeyType)
+                          : cfgLeyType;
+                        const cfgLeyCountry = readCfgString(giCfg, "leyline_country", "蒙德");
+                        const effectiveLeyCountry = has("leyline_country")
+                          ? String(overrides.leyline_country ?? cfgLeyCountry)
+                          : cfgLeyCountry;
+                        const cfgLeyExhaust = readCfgBool(giCfg, "leyline_resin_exhaustion", false);
+                        const effectiveLeyExhaust = has("leyline_resin_exhaustion")
+                          ? Boolean(overrides.leyline_resin_exhaustion)
+                          : cfgLeyExhaust;
+                        const cfgLeyCount = readCfgNumber(giCfg, "leyline_count", 6);
+                        const effectiveLeyCount = has("leyline_count")
+                          ? Number(overrides.leyline_count ?? cfgLeyCount)
+                          : cfgLeyCount;
+                        const cfgLeyTeam = readCfgString(giCfg, "leyline_team", "");
+                        const effectiveLeyTeam = has("leyline_team")
+                          ? String(overrides.leyline_team ?? "")
+                          : cfgLeyTeam;
+
+                        const cfgBossName = readCfgString(giCfg, "boss_name", "");
+                        const effectiveBossName = has("boss_name")
+                          ? String(overrides.boss_name ?? "")
+                          : cfgBossName;
+                        const cfgBossTeam = readCfgString(giCfg, "boss_team_name", "");
+                        const effectiveBossTeam = has("boss_team_name")
+                          ? String(overrides.boss_team_name ?? "")
+                          : cfgBossTeam;
+                        const cfgBossSpecCount = readCfgBool(
+                          giCfg,
+                          "boss_specify_run_count",
+                          false
+                        );
+                        const effectiveBossSpecCount = has("boss_specify_run_count")
+                          ? Boolean(overrides.boss_specify_run_count)
+                          : cfgBossSpecCount;
+                        const cfgBossCount = readCfgNumber(giCfg, "boss_run_count", 1);
+                        const effectiveBossCount = has("boss_run_count")
+                          ? Number(overrides.boss_run_count ?? cfgBossCount)
+                          : cfgBossCount;
+
+                        const cfgStygianNum = readCfgNumber(giCfg, "stygian_boss_num", 1);
+                        const effectiveStygianNum = has("stygian_boss_num")
+                          ? Number(overrides.stygian_boss_num ?? cfgStygianNum)
+                          : cfgStygianNum;
+                        const cfgStygianTeam = readCfgString(
+                          giCfg,
+                          "stygian_fight_team_name",
+                          ""
+                        );
+                        const effectiveStygianTeam = has("stygian_fight_team_name")
+                          ? String(overrides.stygian_fight_team_name ?? "")
+                          : cfgStygianTeam;
+
                         const cfgGuide = giCfg?.training_guide_calc_runs ?? true;
                         const cfgDaily = giCfg?.auto_claim_daily_rewards ?? true;
                         const cfgExp = giCfg?.auto_re_explore ?? true;
                         const cfgResin = giCfg?.specify_resin_use ?? false;
 
+                        const odCustomKeys = GENSHIN_OD_TASKS.filter((t) => has(t.key));
+                        const domainSectionCustom = [
+                          "domain_name",
+                          "party_name",
+                          "fight_strategy_name",
+                        ].filter((k) => has(k)).length;
+                        const leylineSectionCustom = [
+                          "leyline_type",
+                          "leyline_country",
+                          "leyline_resin_exhaustion",
+                          "leyline_count",
+                          "leyline_team",
+                        ].filter((k) => has(k)).length;
+                        const bossSectionCustom = [
+                          "boss_name",
+                          "boss_team_name",
+                          "boss_specify_run_count",
+                          "boss_run_count",
+                        ].filter((k) => has(k)).length;
+                        const stygianSectionCustom = [
+                          "stygian_boss_num",
+                          "stygian_fight_team_name",
+                        ].filter((k) => has(k)).length;
+                        const dailySectionCustom = [
+                          "training_guide_calc_runs",
+                          "auto_claim_daily_rewards",
+                          "auto_re_explore",
+                          "specify_resin_use",
+                        ].filter((k) => has(k)).length;
+
+                        const leylineTaskOn = has("od_auto_leyline")
+                          ? Boolean(overrides.od_auto_leyline)
+                          : lookupGenshinOdDefault(giCfg, "自动地脉花", false);
+                        const bossTaskOn = has("od_auto_boss")
+                          ? Boolean(overrides.od_auto_boss)
+                          : lookupGenshinOdDefault(giCfg, "自动首领讨伐", false);
+                        const stygianTaskOn = has("od_auto_stygian")
+                          ? Boolean(overrides.od_auto_stygian)
+                          : lookupGenshinOdDefault(giCfg, "自动幽境危战", false);
+
+                        const resetOdTasks = () => {
+                          const next = { ...overrides };
+                          for (const t of GENSHIN_OD_TASKS) delete next[t.key];
+                          updateNodeData(selectedNode.id, { overrides: next });
+                        };
+
                         return (
-                          <div className="space-y-3">
-                            <div className="space-y-1.5">
+                          <div className="space-y-2.5">
+                            {/* Compact One-Dragon Task Override Pills */}
+                            <div className="surface-card rounded-xl p-2.5 space-y-2">
                               <CustomBadgeRow
-                                label="Target domain"
-                                isCustom={has("domain_name")}
+                                label="One-Dragon tasks"
+                                isCustom={odCustomKeys.length > 0}
                                 accent={meta.accent}
-                                onReset={() =>
-                                  setOverrideKey(selectedNode.id, "domain_name", undefined)
-                                }
+                                onReset={resetOdTasks}
                               />
-                              <DomainPickerField
-                                className="sm:w-full"
-                                value={effectiveDomain}
+                              <div className="grid grid-cols-2 gap-1.5">
+                                {GENSHIN_OD_TASKS.map((t) => {
+                                  const cfgOn = lookupGenshinOdDefault(
+                                    giCfg,
+                                    t.taskType,
+                                    t.defaultEnabled
+                                  );
+                                  const isOv = has(t.key);
+                                  const checked = isOv
+                                    ? Boolean(overrides[t.key])
+                                    : cfgOn;
+                                  return (
+                                    <button
+                                      key={t.key}
+                                      type="button"
+                                      aria-pressed={checked}
+                                      onClick={() =>
+                                        setBoolDirect(t.key, cfgOn, !checked)
+                                      }
+                                      style={
+                                        isOv && checked
+                                          ? {
+                                              borderColor: `${meta.accent}66`,
+                                              backgroundColor: `${meta.accent}18`,
+                                              color: meta.accent,
+                                            }
+                                          : undefined
+                                      }
+                                      className={cn(
+                                        "btn-press flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-left text-[11px] font-medium transition-colors",
+                                        isOv && !checked
+                                          ? "border-[#eba5ad]/35 bg-[#eba5ad]/10 text-[#eba5ad]"
+                                          : !isOv && checked
+                                          ? "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                                          : !isOv && !checked
+                                          ? "border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--text-subtle)] hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)]"
+                                          : ""
+                                      )}
+                                    >
+                                      <span className="truncate">{t.label}</span>
+                                      <span
+                                        aria-hidden="true"
+                                        style={
+                                          isOv && checked
+                                            ? { backgroundColor: meta.accent }
+                                            : undefined
+                                        }
+                                        className={cn(
+                                          "h-1.5 w-1.5 shrink-0 rounded-full",
+                                          isOv && !checked
+                                            ? "bg-[#eba5ad]"
+                                            : !isOv && checked
+                                            ? "bg-[#82be90]"
+                                            : !isOv && !checked
+                                            ? "bg-[var(--text-subtle)]/40"
+                                            : ""
+                                        )}
+                                      />
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {/* Domain & Combat */}
+                            <InspectorSection
+                              title="Domain & Combat"
+                              customCount={domainSectionCustom}
+                              accent={meta.accent}
+                              defaultOpen
+                            >
+                              <div className="space-y-1.5">
+                                <CustomBadgeRow
+                                  label="Target domain"
+                                  isCustom={has("domain_name")}
+                                  accent={meta.accent}
+                                  onReset={() =>
+                                    setOverrideKey(selectedNode.id, "domain_name", undefined)
+                                  }
+                                />
+                                <DomainPickerField
+                                  className="sm:w-full"
+                                  value={effectiveDomain}
+                                  accent={meta.accent}
+                                  title="Choose Genshin Domain"
+                                  options={GENSHIN_DOMAINS}
+                                  onChange={(v) =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "domain_name",
+                                      v === cfgDomain ? undefined : v
+                                    )
+                                  }
+                                />
+                              </div>
+                              <DirectTextField
+                                label="Party name"
+                                value={effectiveParty}
+                                placeholder="Use BetterGI default party"
+                                isCustom={has("party_name")}
                                 accent={meta.accent}
-                                title="Choose Genshin Domain"
-                                options={GENSHIN_DOMAINS}
                                 onChange={(v) =>
                                   setOverrideKey(
                                     selectedNode.id,
-                                    "domain_name",
-                                    v === cfgDomain ? undefined : v
+                                    "party_name",
+                                    v === cfgParty ? undefined : v
+                                  )
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "party_name", undefined)
+                                }
+                              />
+                              <DirectTextField
+                                label="Combat rotation strategy"
+                                value={effectiveStrategy}
+                                placeholder="根据队伍自动选择"
+                                isCustom={has("fight_strategy_name")}
+                                accent={meta.accent}
+                                onChange={(v) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "fight_strategy_name",
+                                    v === cfgStrategy ? undefined : v
+                                  )
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "fight_strategy_name",
+                                    undefined
                                   )
                                 }
                               />
-                            </div>
+                            </InspectorSection>
 
-                            <div className="surface-card rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+                            {/* Ley Line Blossom */}
+                            <InspectorSection
+                              title="Ley Line Blossom"
+                              customCount={leylineSectionCustom}
+                              accent={meta.accent}
+                              defaultOpen={leylineTaskOn}
+                            >
+                              <div className="space-y-1.5">
+                                <CustomBadgeRow
+                                  label="Blossom type"
+                                  isCustom={has("leyline_type")}
+                                  accent={meta.accent}
+                                  onReset={() =>
+                                    setOverrideKey(selectedNode.id, "leyline_type", undefined)
+                                  }
+                                />
+                                <HalcyonSelect
+                                  className="sm:w-full"
+                                  value={effectiveLeyType}
+                                  options={GENSHIN_LEYLINE_TYPES}
+                                  onChange={(v) =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "leyline_type",
+                                      v === cfgLeyType ? undefined : v
+                                    )
+                                  }
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <CustomBadgeRow
+                                  label="Region"
+                                  isCustom={has("leyline_country")}
+                                  accent={meta.accent}
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "leyline_country",
+                                      undefined
+                                    )
+                                  }
+                                />
+                                <HalcyonSelect
+                                  className="sm:w-full"
+                                  value={effectiveLeyCountry}
+                                  options={GENSHIN_NATIONS}
+                                  onChange={(v) =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "leyline_country",
+                                      v === cfgLeyCountry ? undefined : v
+                                    )
+                                  }
+                                />
+                              </div>
+                              <div className="-mx-3 border-y border-[var(--border-subtle)]">
+                                <DirectToggleRow
+                                  label="Run until Resin depleted"
+                                  checked={effectiveLeyExhaust}
+                                  isCustom={has("leyline_resin_exhaustion")}
+                                  accent={meta.accent}
+                                  onChange={(next) =>
+                                    setBoolDirect(
+                                      "leyline_resin_exhaustion",
+                                      cfgLeyExhaust,
+                                      next
+                                    )
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "leyline_resin_exhaustion",
+                                      undefined
+                                    )
+                                  }
+                                />
+                              </div>
+                              {(!effectiveLeyExhaust || has("leyline_count")) && (
+                                <DirectNumberField
+                                  label="Run count"
+                                  value={effectiveLeyCount}
+                                  min={1}
+                                  max={30}
+                                  isCustom={has("leyline_count")}
+                                  accent={meta.accent}
+                                  onChange={(n) =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "leyline_count",
+                                      n === cfgLeyCount ? undefined : n
+                                    )
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "leyline_count",
+                                      undefined
+                                    )
+                                  }
+                                />
+                              )}
+                              <DirectTextField
+                                label="Ley Line team"
+                                value={effectiveLeyTeam}
+                                placeholder="Use default party"
+                                isCustom={has("leyline_team")}
+                                accent={meta.accent}
+                                onChange={(v) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "leyline_team",
+                                    v === cfgLeyTeam ? undefined : v
+                                  )
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "leyline_team", undefined)
+                                }
+                              />
+                            </InspectorSection>
+
+                            {/* World Boss Hunt */}
+                            <InspectorSection
+                              title="World Boss Hunt"
+                              customCount={bossSectionCustom}
+                              accent={meta.accent}
+                              defaultOpen={bossTaskOn}
+                            >
+                              <div className="space-y-1.5">
+                                <CustomBadgeRow
+                                  label="Target boss"
+                                  isCustom={has("boss_name")}
+                                  accent={meta.accent}
+                                  onReset={() =>
+                                    setOverrideKey(selectedNode.id, "boss_name", undefined)
+                                  }
+                                />
+                                <HalcyonSelect
+                                  className="sm:w-full"
+                                  searchable
+                                  placeholder="Choose world boss"
+                                  value={effectiveBossName}
+                                  options={GENSHIN_WORLD_BOSSES}
+                                  onChange={(v) =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "boss_name",
+                                      v === cfgBossName ? undefined : v
+                                    )
+                                  }
+                                />
+                              </div>
+                              <DirectTextField
+                                label="Boss party"
+                                value={effectiveBossTeam}
+                                placeholder="Use default party"
+                                isCustom={has("boss_team_name")}
+                                accent={meta.accent}
+                                onChange={(v) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "boss_team_name",
+                                    v === cfgBossTeam ? undefined : v
+                                  )
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "boss_team_name",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <div className="-mx-3 border-y border-[var(--border-subtle)]">
+                                <DirectToggleRow
+                                  label="Limit boss run count"
+                                  checked={effectiveBossSpecCount}
+                                  isCustom={has("boss_specify_run_count")}
+                                  accent={meta.accent}
+                                  onChange={(next) =>
+                                    setBoolDirect(
+                                      "boss_specify_run_count",
+                                      cfgBossSpecCount,
+                                      next
+                                    )
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "boss_specify_run_count",
+                                      undefined
+                                    )
+                                  }
+                                />
+                              </div>
+                              {(effectiveBossSpecCount || has("boss_run_count")) && (
+                                <DirectNumberField
+                                  label="Boss runs"
+                                  value={effectiveBossCount}
+                                  min={1}
+                                  max={20}
+                                  isCustom={has("boss_run_count")}
+                                  accent={meta.accent}
+                                  onChange={(n) =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "boss_run_count",
+                                      n === cfgBossCount ? undefined : n
+                                    )
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "boss_run_count",
+                                      undefined
+                                    )
+                                  }
+                                />
+                              )}
+                            </InspectorSection>
+
+                            {/* Stygian Onslaught */}
+                            <InspectorSection
+                              title="Stygian Onslaught"
+                              customCount={stygianSectionCustom}
+                              accent={meta.accent}
+                              defaultOpen={stygianTaskOn}
+                            >
+                              <div className="space-y-1.5">
+                                <CustomBadgeRow
+                                  label="Battlefield"
+                                  isCustom={has("stygian_boss_num")}
+                                  accent={meta.accent}
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "stygian_boss_num",
+                                      undefined
+                                    )
+                                  }
+                                />
+                                <HalcyonSelect
+                                  className="sm:w-full"
+                                  value={String(effectiveStygianNum)}
+                                  options={GENSHIN_STYGIAN_BATTLEFIELDS}
+                                  onChange={(v) => {
+                                    const num = Number.parseInt(v, 10) || 1;
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "stygian_boss_num",
+                                      num === cfgStygianNum ? undefined : num
+                                    );
+                                  }}
+                                />
+                              </div>
+                              <DirectTextField
+                                label="Stygian party"
+                                value={effectiveStygianTeam}
+                                placeholder="Use default party"
+                                isCustom={has("stygian_fight_team_name")}
+                                accent={meta.accent}
+                                onChange={(v) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "stygian_fight_team_name",
+                                    v === cfgStygianTeam ? undefined : v
+                                  )
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "stygian_fight_team_name",
+                                    undefined
+                                  )
+                                }
+                              />
+                            </InspectorSection>
+
+                            {/* Dailies & Resin */}
+                            <InspectorSection
+                              title="Dailies & Resin"
+                              customCount={dailySectionCustom}
+                              accent={meta.accent}
+                              divided
+                            >
                               <DirectToggleRow
                                 label="Training Guide auto-runs"
                                 checked={
@@ -4298,7 +5585,7 @@ function RoutinesEditorInner({
                                   )
                                 }
                               />
-                            </div>
+                            </InspectorSection>
                           </div>
                         );
                       })()}
@@ -4319,10 +5606,72 @@ function RoutinesEditorInner({
                           : HSR_STAGES_BY_TYPE[effectiveType]?.[0]?.value ?? "";
                         const stages = HSR_STAGES_BY_TYPE[effectiveType] ?? [];
 
-                        const cfgDu = hsrCfg?.weekly_divergent_enable ?? false;
-                        const cfgEow = hsrCfg?.echo_of_war_enable ?? false;
-                        const cfgCw = hsrCfg?.currencywars_enable ?? false;
+                        const cfgPower = hsrCfg?.power_enable ?? true;
+                        const cfgDaily = hsrCfg?.daily_enable ?? true;
                         const cfgRes = hsrCfg?.use_reserved_trailblaze_power ?? false;
+                        const cfgFuel = hsrCfg?.use_fuel ?? false;
+                        const cfgRelicClean = hsrCfg?.relic_bag_cleanup_enable ?? false;
+
+                        const cfgDu = hsrCfg?.weekly_divergent_enable ?? false;
+                        const effectiveDu = has("weekly_divergent_enable")
+                          ? Boolean(overrides.weekly_divergent_enable)
+                          : cfgDu;
+                        const cfgDuType = readCfgString(hsrCfg, "weekly_divergent_type", "cycle");
+                        const effectiveDuType = has("weekly_divergent_type")
+                          ? String(overrides.weekly_divergent_type ?? cfgDuType)
+                          : cfgDuType;
+                        const cfgDuLevel = readCfgNumber(hsrCfg, "weekly_divergent_level", 5);
+                        const effectiveDuLevel = has("weekly_divergent_level")
+                          ? Number(overrides.weekly_divergent_level ?? cfgDuLevel)
+                          : cfgDuLevel;
+
+                        const cfgEow = hsrCfg?.echo_of_war_enable ?? false;
+                        const effectiveEow = has("echo_of_war_enable")
+                          ? Boolean(overrides.echo_of_war_enable)
+                          : cfgEow;
+                        const cfgEowBoss = readCfgString(
+                          hsrCfg,
+                          "echo_of_war_name",
+                          HSR_ECHO_OF_WAR_BOSSES[0]?.value ?? ""
+                        );
+                        const effectiveEowBoss = has("echo_of_war_name")
+                          ? String(overrides.echo_of_war_name ?? cfgEowBoss)
+                          : cfgEowBoss;
+
+                        const cfgCw = hsrCfg?.currencywars_enable ?? false;
+                        const effectiveCw = has("currencywars_enable")
+                          ? Boolean(overrides.currencywars_enable)
+                          : cfgCw;
+                        const cfgCwType = readCfgString(hsrCfg, "currencywars_type", "overclock");
+                        const effectiveCwType = has("currencywars_type")
+                          ? String(overrides.currencywars_type ?? cfgCwType)
+                          : cfgCwType;
+
+                        const cfgMoc = hsrCfg?.forgottenhall_enable ?? false;
+                        const cfgPf = hsrCfg?.purefiction_enable ?? false;
+                        const cfgAs = hsrCfg?.apocalyptic_enable ?? false;
+
+                        const weeklyCustom = [
+                          "echo_of_war_enable",
+                          "echo_of_war_name",
+                          "weekly_divergent_enable",
+                          "weekly_divergent_type",
+                          "weekly_divergent_level",
+                          "currencywars_enable",
+                          "currencywars_type",
+                        ].filter((k) => has(k)).length;
+                        const dailiesCustom = [
+                          "power_enable",
+                          "daily_enable",
+                          "use_reserved_trailblaze_power",
+                          "use_fuel",
+                          "relic_bag_cleanup_enable",
+                        ].filter((k) => has(k)).length;
+                        const endgameCustom = [
+                          "forgottenhall_enable",
+                          "purefiction_enable",
+                          "apocalyptic_enable",
+                        ].filter((k) => has(k)).length;
 
                         const resetHsrStage = () => {
                           const next = { ...overrides };
@@ -4346,7 +5695,7 @@ function RoutinesEditorInner({
                         };
 
                         return (
-                          <div className="space-y-3">
+                          <div className="space-y-2.5">
                             <div className="space-y-1.5">
                               <CustomBadgeRow
                                 label="Target stage"
@@ -4380,65 +5729,218 @@ function RoutinesEditorInner({
                               </div>
                             </div>
 
-                            <div className="surface-card rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
+                            <InspectorSection
+                              title="Weekly Modes"
+                              customCount={weeklyCustom}
+                              accent={meta.accent}
+                              defaultOpen
+                              divided
+                            >
+                              <div>
+                                <DirectToggleRow
+                                  label="Echo of War (weekly)"
+                                  checked={effectiveEow}
+                                  isCustom={has("echo_of_war_enable")}
+                                  accent={meta.accent}
+                                  onChange={(next) =>
+                                    setBoolDirect("echo_of_war_enable", cfgEow, next)
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "echo_of_war_enable",
+                                      undefined
+                                    )
+                                  }
+                                />
+                                {(effectiveEow || has("echo_of_war_name")) && (
+                                  <div className="px-3 pb-2.5 space-y-1.5">
+                                    <CustomBadgeRow
+                                      label="Echo of War boss"
+                                      isCustom={has("echo_of_war_name")}
+                                      accent={meta.accent}
+                                      onReset={() =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "echo_of_war_name",
+                                          undefined
+                                        )
+                                      }
+                                    />
+                                    <HalcyonSelect
+                                      className="sm:w-full"
+                                      searchable
+                                      value={effectiveEowBoss}
+                                      options={HSR_ECHO_OF_WAR_BOSSES}
+                                      onChange={(v) =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "echo_of_war_name",
+                                          v === cfgEowBoss ? undefined : v
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
+
+                              <div>
+                                <DirectToggleRow
+                                  label="Divergent Universe (weekly)"
+                                  checked={effectiveDu}
+                                  isCustom={has("weekly_divergent_enable")}
+                                  accent={meta.accent}
+                                  onChange={(next) =>
+                                    setBoolDirect("weekly_divergent_enable", cfgDu, next)
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "weekly_divergent_enable",
+                                      undefined
+                                    )
+                                  }
+                                />
+                                {(effectiveDu ||
+                                  has("weekly_divergent_type") ||
+                                  has("weekly_divergent_level")) && (
+                                  <div className="px-3 pb-2.5 space-y-2">
+                                    <div className="space-y-1.5">
+                                      <CustomBadgeRow
+                                        label="Extrapolation mode"
+                                        isCustom={has("weekly_divergent_type")}
+                                        accent={meta.accent}
+                                        onReset={() =>
+                                          setOverrideKey(
+                                            selectedNode.id,
+                                            "weekly_divergent_type",
+                                            undefined
+                                          )
+                                        }
+                                      />
+                                      <HalcyonSelect
+                                        className="sm:w-full"
+                                        value={effectiveDuType}
+                                        options={HSR_DIVERGENT_TYPES}
+                                        onChange={(v) =>
+                                          setOverrideKey(
+                                            selectedNode.id,
+                                            "weekly_divergent_type",
+                                            v === cfgDuType ? undefined : v
+                                          )
+                                        }
+                                      />
+                                    </div>
+                                    <DirectNumberField
+                                      label="Difficulty level"
+                                      value={effectiveDuLevel}
+                                      min={0}
+                                      max={8}
+                                      isCustom={has("weekly_divergent_level")}
+                                      accent={meta.accent}
+                                      onChange={(n) =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "weekly_divergent_level",
+                                          n === cfgDuLevel ? undefined : n
+                                        )
+                                      }
+                                      onReset={() =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "weekly_divergent_level",
+                                          undefined
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
+
+                              <div>
+                                <DirectToggleRow
+                                  label="Currency Wars"
+                                  checked={effectiveCw}
+                                  isCustom={has("currencywars_enable")}
+                                  accent={meta.accent}
+                                  onChange={(next) =>
+                                    setBoolDirect("currencywars_enable", cfgCw, next)
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "currencywars_enable",
+                                      undefined
+                                    )
+                                  }
+                                />
+                                {(effectiveCw || has("currencywars_type")) && (
+                                  <div className="px-3 pb-2.5 space-y-1.5">
+                                    <CustomBadgeRow
+                                      label="Currency Wars mode"
+                                      isCustom={has("currencywars_type")}
+                                      accent={meta.accent}
+                                      onReset={() =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "currencywars_type",
+                                          undefined
+                                        )
+                                      }
+                                    />
+                                    <HalcyonSelect
+                                      className="sm:w-full"
+                                      value={effectiveCwType}
+                                      options={HSR_CURRENCYWARS_TYPES}
+                                      onChange={(v) =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "currencywars_type",
+                                          v === cfgCwType ? undefined : v
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            </InspectorSection>
+
+                            <InspectorSection
+                              title="Dailies & Power"
+                              customCount={dailiesCustom}
+                              accent={meta.accent}
+                              divided
+                            >
                               <DirectToggleRow
-                                label="Divergent Universe (weekly)"
+                                label="Spend Trailblaze Power"
                                 checked={
-                                  has("weekly_divergent_enable")
-                                    ? Boolean(overrides.weekly_divergent_enable)
-                                    : cfgDu
+                                  has("power_enable")
+                                    ? Boolean(overrides.power_enable)
+                                    : cfgPower
                                 }
-                                isCustom={has("weekly_divergent_enable")}
+                                isCustom={has("power_enable")}
                                 accent={meta.accent}
                                 onChange={(next) =>
-                                  setBoolDirect("weekly_divergent_enable", cfgDu, next)
+                                  setBoolDirect("power_enable", cfgPower, next)
                                 }
                                 onReset={() =>
-                                  setOverrideKey(
-                                    selectedNode.id,
-                                    "weekly_divergent_enable",
-                                    undefined
-                                  )
+                                  setOverrideKey(selectedNode.id, "power_enable", undefined)
                                 }
                               />
                               <DirectToggleRow
-                                label="Echo of War (weekly)"
+                                label="Daily Training & rewards"
                                 checked={
-                                  has("echo_of_war_enable")
-                                    ? Boolean(overrides.echo_of_war_enable)
-                                    : cfgEow
+                                  has("daily_enable")
+                                    ? Boolean(overrides.daily_enable)
+                                    : cfgDaily
                                 }
-                                isCustom={has("echo_of_war_enable")}
+                                isCustom={has("daily_enable")}
                                 accent={meta.accent}
                                 onChange={(next) =>
-                                  setBoolDirect("echo_of_war_enable", cfgEow, next)
+                                  setBoolDirect("daily_enable", cfgDaily, next)
                                 }
                                 onReset={() =>
-                                  setOverrideKey(
-                                    selectedNode.id,
-                                    "echo_of_war_enable",
-                                    undefined
-                                  )
-                                }
-                              />
-                              <DirectToggleRow
-                                label="Currency Wars"
-                                checked={
-                                  has("currencywars_enable")
-                                    ? Boolean(overrides.currencywars_enable)
-                                    : cfgCw
-                                }
-                                isCustom={has("currencywars_enable")}
-                                accent={meta.accent}
-                                onChange={(next) =>
-                                  setBoolDirect("currencywars_enable", cfgCw, next)
-                                }
-                                onReset={() =>
-                                  setOverrideKey(
-                                    selectedNode.id,
-                                    "currencywars_enable",
-                                    undefined
-                                  )
+                                  setOverrideKey(selectedNode.id, "daily_enable", undefined)
                                 }
                               />
                               <DirectToggleRow
@@ -4465,7 +5967,115 @@ function RoutinesEditorInner({
                                   )
                                 }
                               />
-                            </div>
+                              <DirectToggleRow
+                                label="Use Fuel refills"
+                                checked={
+                                  has("use_fuel")
+                                    ? Boolean(overrides.use_fuel)
+                                    : cfgFuel
+                                }
+                                isCustom={has("use_fuel")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("use_fuel", cfgFuel, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "use_fuel", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Relic bag cleanup"
+                                checked={
+                                  has("relic_bag_cleanup_enable")
+                                    ? Boolean(overrides.relic_bag_cleanup_enable)
+                                    : cfgRelicClean
+                                }
+                                isCustom={has("relic_bag_cleanup_enable")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect(
+                                    "relic_bag_cleanup_enable",
+                                    cfgRelicClean,
+                                    next
+                                  )
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "relic_bag_cleanup_enable",
+                                    undefined
+                                  )
+                                }
+                              />
+                            </InspectorSection>
+
+                            <InspectorSection
+                              title="Endgame Modes"
+                              customCount={endgameCustom}
+                              accent={meta.accent}
+                              divided
+                            >
+                              <DirectToggleRow
+                                label="Memory of Chaos (Forgotten Hall)"
+                                checked={
+                                  has("forgottenhall_enable")
+                                    ? Boolean(overrides.forgottenhall_enable)
+                                    : cfgMoc
+                                }
+                                isCustom={has("forgottenhall_enable")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("forgottenhall_enable", cfgMoc, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "forgottenhall_enable",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Pure Fiction"
+                                checked={
+                                  has("purefiction_enable")
+                                    ? Boolean(overrides.purefiction_enable)
+                                    : cfgPf
+                                }
+                                isCustom={has("purefiction_enable")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("purefiction_enable", cfgPf, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "purefiction_enable",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Apocalyptic Shadow"
+                                checked={
+                                  has("apocalyptic_enable")
+                                    ? Boolean(overrides.apocalyptic_enable)
+                                    : cfgAs
+                                }
+                                isCustom={has("apocalyptic_enable")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("apocalyptic_enable", cfgAs, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "apocalyptic_enable",
+                                    undefined
+                                  )
+                                }
+                              />
+                            </InspectorSection>
                           </div>
                         );
                       })()}
@@ -4502,12 +6112,60 @@ function RoutinesEditorInner({
                         const cfgHz =
                           zzzAppVal("hollow_zero", false) ||
                           zzzAppVal("lost_void", false);
+                        const effectiveHz = has("hollow_zero")
+                          ? Boolean(overrides.hollow_zero)
+                          : cfgHz;
+                        const cfgLvTask = readCfgString(
+                          zzzCfg,
+                          "lost_void_extra_task",
+                          "完成悬赏委托"
+                        );
+                        const effectiveLvTask = has("lost_void_extra_task")
+                          ? String(overrides.lost_void_extra_task ?? cfgLvTask)
+                          : cfgLvTask;
+
+                        const cfgNh = zzzAppVal("notorious_hunt", false);
                         const cfgRidu = zzzAppVal("ridu_weekly", false);
+                        const cfgChargePlan = zzzAppVal("charge_plan", true);
                         const cfgLoop = zzzCfg?.charge_plan_loop ?? true;
+                        const cfgCoffee = zzzAppVal("coffee", true);
+                        const cfgRandomPlay = zzzAppVal("random_play", true);
+                        const cfgTemple = zzzAppVal("suibian_temple", false);
+                        const cfgRedeem = zzzAppVal("redemption_code", false);
+                        const cfgDiscDismantle = zzzAppVal("drive_disc_dismantle", false);
+                        const effectiveDiscDismantle = has("drive_disc_dismantle")
+                          ? Boolean(overrides.drive_disc_dismantle)
+                          : cfgDiscDismantle;
+                        const cfgDiscLevel = readCfgString(
+                          zzzCfg,
+                          "drive_disc_dismantle_level",
+                          "A及以下"
+                        );
+                        const effectiveDiscLevel = has("drive_disc_dismantle_level")
+                          ? String(overrides.drive_disc_dismantle_level ?? cfgDiscLevel)
+                          : cfgDiscLevel;
+
                         const cfgRestore = zzzCfg?.restore_charge || "不使用";
                         const effectiveRestore = has("restore_charge")
                           ? String(overrides.restore_charge ?? cfgRestore)
                           : cfgRestore;
+
+                        const weeklyCustom = [
+                          "hollow_zero",
+                          "lost_void_extra_task",
+                          "notorious_hunt",
+                          "ridu_weekly",
+                        ].filter((k) => has(k)).length;
+                        const errandsCustom = [
+                          "charge_plan",
+                          "charge_plan_loop",
+                          "coffee",
+                          "random_play",
+                          "suibian_temple",
+                          "redemption_code",
+                          "drive_disc_dismantle",
+                          "drive_disc_dismantle_level",
+                        ].filter((k) => has(k)).length;
 
                         const resetZzzStage = () => {
                           const next = { ...overrides };
@@ -4541,7 +6199,7 @@ function RoutinesEditorInner({
                         };
 
                         return (
-                          <div className="space-y-3">
+                          <div className="space-y-2.5">
                             <div className="space-y-1.5">
                               <CustomBadgeRow
                                 label="Target stage"
@@ -4584,61 +6242,6 @@ function RoutinesEditorInner({
                               </div>
                             </div>
 
-                            <div className="surface-card rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
-                              <DirectToggleRow
-                                label="Hollow Zero / Lost Void"
-                                checked={
-                                  has("hollow_zero")
-                                    ? Boolean(overrides.hollow_zero)
-                                    : cfgHz
-                                }
-                                isCustom={has("hollow_zero")}
-                                accent={meta.accent}
-                                onChange={(next) =>
-                                  setBoolDirect("hollow_zero", cfgHz, next)
-                                }
-                                onReset={() =>
-                                  setOverrideKey(selectedNode.id, "hollow_zero", undefined)
-                                }
-                              />
-                              <DirectToggleRow
-                                label="Ridu Weekly rewards"
-                                checked={
-                                  has("ridu_weekly")
-                                    ? Boolean(overrides.ridu_weekly)
-                                    : cfgRidu
-                                }
-                                isCustom={has("ridu_weekly")}
-                                accent={meta.accent}
-                                onChange={(next) =>
-                                  setBoolDirect("ridu_weekly", cfgRidu, next)
-                                }
-                                onReset={() =>
-                                  setOverrideKey(selectedNode.id, "ridu_weekly", undefined)
-                                }
-                              />
-                              <DirectToggleRow
-                                label="Loop charge plan"
-                                checked={
-                                  has("charge_plan_loop")
-                                    ? Boolean(overrides.charge_plan_loop)
-                                    : cfgLoop
-                                }
-                                isCustom={has("charge_plan_loop")}
-                                accent={meta.accent}
-                                onChange={(next) =>
-                                  setBoolDirect("charge_plan_loop", cfgLoop, next)
-                                }
-                                onReset={() =>
-                                  setOverrideKey(
-                                    selectedNode.id,
-                                    "charge_plan_loop",
-                                    undefined
-                                  )
-                                }
-                              />
-                            </div>
-
                             <div className="space-y-1.5">
                               <CustomBadgeRow
                                 label="Restore Battery Charge"
@@ -4665,6 +6268,260 @@ function RoutinesEditorInner({
                                 }
                               />
                             </div>
+
+                            <InspectorSection
+                              title="Weekly & Hollow Zero"
+                              customCount={weeklyCustom}
+                              accent={meta.accent}
+                              defaultOpen
+                              divided
+                            >
+                              <div>
+                                <DirectToggleRow
+                                  label="Hollow Zero / Lost Void"
+                                  checked={effectiveHz}
+                                  isCustom={has("hollow_zero")}
+                                  accent={meta.accent}
+                                  onChange={(next) =>
+                                    setBoolDirect("hollow_zero", cfgHz, next)
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(selectedNode.id, "hollow_zero", undefined)
+                                  }
+                                />
+                                {(effectiveHz || has("lost_void_extra_task")) && (
+                                  <div className="px-3 pb-2.5 space-y-1.5">
+                                    <CustomBadgeRow
+                                      label="Lost Void goal"
+                                      isCustom={has("lost_void_extra_task")}
+                                      accent={meta.accent}
+                                      onReset={() =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "lost_void_extra_task",
+                                          undefined
+                                        )
+                                      }
+                                    />
+                                    <HalcyonSelect
+                                      className="sm:w-full"
+                                      value={effectiveLvTask}
+                                      options={ZZZ_LOST_VOID_EXTRA_TASKS}
+                                      onChange={(v) =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "lost_void_extra_task",
+                                          v === cfgLvTask ? undefined : v
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                              <DirectToggleRow
+                                label="Notorious Hunt (weekly)"
+                                checked={
+                                  has("notorious_hunt")
+                                    ? Boolean(overrides.notorious_hunt)
+                                    : cfgNh
+                                }
+                                isCustom={has("notorious_hunt")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("notorious_hunt", cfgNh, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "notorious_hunt",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Ridu Weekly rewards"
+                                checked={
+                                  has("ridu_weekly")
+                                    ? Boolean(overrides.ridu_weekly)
+                                    : cfgRidu
+                                }
+                                isCustom={has("ridu_weekly")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("ridu_weekly", cfgRidu, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "ridu_weekly", undefined)
+                                }
+                              />
+                            </InspectorSection>
+
+                            <InspectorSection
+                              title="Daily Errands & Discs"
+                              customCount={errandsCustom}
+                              accent={meta.accent}
+                              divided
+                            >
+                              <DirectToggleRow
+                                label="Battery charge farming"
+                                checked={
+                                  has("charge_plan")
+                                    ? Boolean(overrides.charge_plan)
+                                    : cfgChargePlan
+                                }
+                                isCustom={has("charge_plan")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("charge_plan", cfgChargePlan, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "charge_plan", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Loop charge plan"
+                                checked={
+                                  has("charge_plan_loop")
+                                    ? Boolean(overrides.charge_plan_loop)
+                                    : cfgLoop
+                                }
+                                isCustom={has("charge_plan_loop")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("charge_plan_loop", cfgLoop, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "charge_plan_loop",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Coffee shop (+60 Battery)"
+                                checked={
+                                  has("coffee")
+                                    ? Boolean(overrides.coffee)
+                                    : cfgCoffee
+                                }
+                                isCustom={has("coffee")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("coffee", cfgCoffee, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "coffee", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Video store (Random Play)"
+                                checked={
+                                  has("random_play")
+                                    ? Boolean(overrides.random_play)
+                                    : cfgRandomPlay
+                                }
+                                isCustom={has("random_play")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("random_play", cfgRandomPlay, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "random_play", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Suibian Temple"
+                                checked={
+                                  has("suibian_temple")
+                                    ? Boolean(overrides.suibian_temple)
+                                    : cfgTemple
+                                }
+                                isCustom={has("suibian_temple")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("suibian_temple", cfgTemple, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "suibian_temple",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Auto-redeem promo codes"
+                                checked={
+                                  has("redemption_code")
+                                    ? Boolean(overrides.redemption_code)
+                                    : cfgRedeem
+                                }
+                                isCustom={has("redemption_code")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("redemption_code", cfgRedeem, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "redemption_code",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <div>
+                                <DirectToggleRow
+                                  label="Drive Disc dismantle"
+                                  checked={effectiveDiscDismantle}
+                                  isCustom={has("drive_disc_dismantle")}
+                                  accent={meta.accent}
+                                  onChange={(next) =>
+                                    setBoolDirect(
+                                      "drive_disc_dismantle",
+                                      cfgDiscDismantle,
+                                      next
+                                    )
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "drive_disc_dismantle",
+                                      undefined
+                                    )
+                                  }
+                                />
+                                {(effectiveDiscDismantle ||
+                                  has("drive_disc_dismantle_level")) && (
+                                  <div className="px-3 pb-2.5 space-y-1.5">
+                                    <CustomBadgeRow
+                                      label="Dismantle rarity"
+                                      isCustom={has("drive_disc_dismantle_level")}
+                                      accent={meta.accent}
+                                      onReset={() =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "drive_disc_dismantle_level",
+                                          undefined
+                                        )
+                                      }
+                                    />
+                                    <HalcyonSelect
+                                      className="sm:w-full"
+                                      value={effectiveDiscLevel}
+                                      options={ZZZ_DRIVE_DISC_DISMANTLE_LEVELS}
+                                      onChange={(v) =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "drive_disc_dismantle_level",
+                                          v === cfgDiscLevel ? undefined : v
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            </InspectorSection>
                           </div>
                         );
                       })()}
@@ -4676,13 +6533,39 @@ function RoutinesEditorInner({
                           ? String(overrides.preset ?? cfgPreset)
                           : cfgPreset;
                         const cfgPs = efCfg?.protocol_space ?? true;
+                        const effectivePs = has("protocol_space")
+                          ? Boolean(overrides.protocol_space)
+                          : cfgPs;
+                        const cfgPsRuns = efCfg?.protocol_space_runs || "Unlimited";
+                        const effectivePsRuns = has("protocol_space_runs")
+                          ? String(overrides.protocol_space_runs ?? cfgPsRuns)
+                          : cfgPsRuns;
                         const cfgEss = efCfg?.auto_essence ?? false;
                         const cfgDij = efCfg?.dijiang_rewards ?? true;
                         const cfgDel = efCfg?.delivery_jobs ?? true;
                         const cfgChk = efCfg?.auto_check_in ?? true;
+                        const cfgFriends = efCfg?.visit_friends ?? true;
+                        const cfgShop = efCfg?.credit_shopping ?? true;
+                        const cfgSell = efCfg?.sell_product ?? true;
+                        const cfgDailyRew = efCfg?.daily_rewards ?? true;
+
+                        const dailyModCustom = [
+                          "protocol_space",
+                          "protocol_space_runs",
+                          "auto_essence",
+                          "dijiang_rewards",
+                          "delivery_jobs",
+                          "auto_check_in",
+                        ].filter((k) => has(k)).length;
+                        const baseModCustom = [
+                          "visit_friends",
+                          "credit_shopping",
+                          "sell_product",
+                          "daily_rewards",
+                        ].filter((k) => has(k)).length;
 
                         return (
-                          <div className="space-y-3">
+                          <div className="space-y-2.5">
                             <div className="space-y-1.5">
                               <CustomBadgeRow
                                 label="MaaEnd preset"
@@ -4706,23 +6589,59 @@ function RoutinesEditorInner({
                               />
                             </div>
 
-                            <div className="space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
-                              <DirectToggleRow
-                                label="Protocol Space (Sanity)"
-                                checked={
-                                  has("protocol_space")
-                                    ? Boolean(overrides.protocol_space)
-                                    : cfgPs
-                                }
-                                isCustom={has("protocol_space")}
-                                accent={meta.accent}
-                                onChange={(next) =>
-                                  setBoolDirect("protocol_space", cfgPs, next)
-                                }
-                                onReset={() =>
-                                  setOverrideKey(selectedNode.id, "protocol_space", undefined)
-                                }
-                              />
+                            <InspectorSection
+                              title="Daily Modules"
+                              customCount={dailyModCustom}
+                              accent={meta.accent}
+                              defaultOpen
+                              divided
+                            >
+                              <div>
+                                <DirectToggleRow
+                                  label="Protocol Space (Sanity)"
+                                  checked={effectivePs}
+                                  isCustom={has("protocol_space")}
+                                  accent={meta.accent}
+                                  onChange={(next) =>
+                                    setBoolDirect("protocol_space", cfgPs, next)
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "protocol_space",
+                                      undefined
+                                    )
+                                  }
+                                />
+                                {(effectivePs || has("protocol_space_runs")) && (
+                                  <div className="px-3 pb-2.5 space-y-1.5">
+                                    <CustomBadgeRow
+                                      label="Protocol Space runs"
+                                      isCustom={has("protocol_space_runs")}
+                                      accent={meta.accent}
+                                      onReset={() =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "protocol_space_runs",
+                                          undefined
+                                        )
+                                      }
+                                    />
+                                    <HalcyonSelect
+                                      className="sm:w-full"
+                                      value={effectivePsRuns}
+                                      options={ENDFIELD_PROTOCOL_RUNS}
+                                      onChange={(v) =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "protocol_space_runs",
+                                          v === cfgPsRuns ? undefined : v
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
                               <DirectToggleRow
                                 label="Auto Essence farming"
                                 checked={
@@ -4752,7 +6671,11 @@ function RoutinesEditorInner({
                                   setBoolDirect("dijiang_rewards", cfgDij, next)
                                 }
                                 onReset={() =>
-                                  setOverrideKey(selectedNode.id, "dijiang_rewards", undefined)
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "dijiang_rewards",
+                                    undefined
+                                  )
                                 }
                               />
                               <DirectToggleRow
@@ -4787,7 +6710,83 @@ function RoutinesEditorInner({
                                   setOverrideKey(selectedNode.id, "auto_check_in", undefined)
                                 }
                               />
-                            </div>
+                            </InspectorSection>
+
+                            <InspectorSection
+                              title="Base & Commerce"
+                              customCount={baseModCustom}
+                              accent={meta.accent}
+                              divided
+                            >
+                              <DirectToggleRow
+                                label="Visit friends' bases"
+                                checked={
+                                  has("visit_friends")
+                                    ? Boolean(overrides.visit_friends)
+                                    : cfgFriends
+                                }
+                                isCustom={has("visit_friends")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("visit_friends", cfgFriends, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "visit_friends", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Credit shopping"
+                                checked={
+                                  has("credit_shopping")
+                                    ? Boolean(overrides.credit_shopping)
+                                    : cfgShop
+                                }
+                                isCustom={has("credit_shopping")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("credit_shopping", cfgShop, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "credit_shopping",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Sell outpost products"
+                                checked={
+                                  has("sell_product")
+                                    ? Boolean(overrides.sell_product)
+                                    : cfgSell
+                                }
+                                isCustom={has("sell_product")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("sell_product", cfgSell, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "sell_product", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Claim daily rewards"
+                                checked={
+                                  has("daily_rewards")
+                                    ? Boolean(overrides.daily_rewards)
+                                    : cfgDailyRew
+                                }
+                                isCustom={has("daily_rewards")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("daily_rewards", cfgDailyRew, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "daily_rewards", undefined)
+                                }
+                              />
+                            </InspectorSection>
                           </div>
                         );
                       })()}
@@ -4798,14 +6797,43 @@ function RoutinesEditorInner({
                         const effectiveStage = has("stage")
                           ? String(overrides.stage ?? cfgStage)
                           : cfgStage;
+                        const cfgMed = akCfg?.use_medicine ?? 0;
+                        const effectiveMed = has("use_medicine")
+                          ? Number(overrides.use_medicine ?? cfgMed)
+                          : cfgMed;
+                        const cfgStone = akCfg?.use_stone ?? 0;
+                        const effectiveStone = has("use_stone")
+                          ? Number(overrides.use_stone ?? cfgStone)
+                          : cfgStone;
                         const cfgFight = akCfg?.startup_auto_fight ?? true;
                         const cfgRecruit = akCfg?.auto_recruit ?? true;
                         const cfgInfra = akCfg?.infra_auto_shift ?? true;
                         const cfgMall = akCfg?.mall_credit_fight ?? true;
+                        const cfgAward = akCfg?.award_daily ?? true;
                         const cfgRogue = akCfg?.roguelike_enable ?? false;
+                        const effectiveRogue = has("roguelike_enable")
+                          ? Boolean(overrides.roguelike_enable)
+                          : cfgRogue;
+                        const cfgTheme = akCfg?.roguelike_theme || "Sarkaz";
+                        const effectiveTheme = has("roguelike_theme")
+                          ? String(overrides.roguelike_theme ?? cfgTheme)
+                          : cfgTheme;
+
+                        const refillCustom = ["use_medicine", "use_stone"].filter((k) =>
+                          has(k)
+                        ).length;
+                        const tasksCustom = [
+                          "startup_auto_fight",
+                          "auto_recruit",
+                          "infra_auto_shift",
+                          "mall_credit_fight",
+                          "award_daily",
+                          "roguelike_enable",
+                          "roguelike_theme",
+                        ].filter((k) => has(k)).length;
 
                         return (
-                          <div className="space-y-3">
+                          <div className="space-y-2.5">
                             <div className="space-y-1.5">
                               <CustomBadgeRow
                                 label="Farming stage"
@@ -4829,7 +6857,13 @@ function RoutinesEditorInner({
                               />
                             </div>
 
-                            <div className="space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
+                            <InspectorSection
+                              title="Daily & Roguelike Tasks"
+                              customCount={tasksCustom}
+                              accent={meta.accent}
+                              defaultOpen
+                              divided
+                            >
                               <DirectToggleRow
                                 label="Auto-fight (Sanity)"
                                 checked={
@@ -4843,7 +6877,11 @@ function RoutinesEditorInner({
                                   setBoolDirect("startup_auto_fight", cfgFight, next)
                                 }
                                 onReset={() =>
-                                  setOverrideKey(selectedNode.id, "startup_auto_fight", undefined)
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "startup_auto_fight",
+                                    undefined
+                                  )
                                 }
                               />
                               <DirectToggleRow
@@ -4875,7 +6913,11 @@ function RoutinesEditorInner({
                                   setBoolDirect("infra_auto_shift", cfgInfra, next)
                                 }
                                 onReset={() =>
-                                  setOverrideKey(selectedNode.id, "infra_auto_shift", undefined)
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "infra_auto_shift",
+                                    undefined
+                                  )
                                 }
                               />
                               <DirectToggleRow
@@ -4891,26 +6933,119 @@ function RoutinesEditorInner({
                                   setBoolDirect("mall_credit_fight", cfgMall, next)
                                 }
                                 onReset={() =>
-                                  setOverrideKey(selectedNode.id, "mall_credit_fight", undefined)
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "mall_credit_fight",
+                                    undefined
+                                  )
                                 }
                               />
                               <DirectToggleRow
-                                label="Integrated Strategies"
+                                label="Claim daily & weekly missions"
                                 checked={
-                                  has("roguelike_enable")
-                                    ? Boolean(overrides.roguelike_enable)
-                                    : cfgRogue
+                                  has("award_daily")
+                                    ? Boolean(overrides.award_daily)
+                                    : cfgAward
                                 }
-                                isCustom={has("roguelike_enable")}
+                                isCustom={has("award_daily")}
                                 accent={meta.accent}
                                 onChange={(next) =>
-                                  setBoolDirect("roguelike_enable", cfgRogue, next)
+                                  setBoolDirect("award_daily", cfgAward, next)
                                 }
                                 onReset={() =>
-                                  setOverrideKey(selectedNode.id, "roguelike_enable", undefined)
+                                  setOverrideKey(selectedNode.id, "award_daily", undefined)
                                 }
                               />
-                            </div>
+                              <div>
+                                <DirectToggleRow
+                                  label="Integrated Strategies"
+                                  checked={effectiveRogue}
+                                  isCustom={has("roguelike_enable")}
+                                  accent={meta.accent}
+                                  onChange={(next) =>
+                                    setBoolDirect("roguelike_enable", cfgRogue, next)
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "roguelike_enable",
+                                      undefined
+                                    )
+                                  }
+                                />
+                                {(effectiveRogue || has("roguelike_theme")) && (
+                                  <div className="px-3 pb-2.5 space-y-1.5">
+                                    <CustomBadgeRow
+                                      label="IS theme"
+                                      isCustom={has("roguelike_theme")}
+                                      accent={meta.accent}
+                                      onReset={() =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "roguelike_theme",
+                                          undefined
+                                        )
+                                      }
+                                    />
+                                    <HalcyonSelect
+                                      className="sm:w-full"
+                                      value={effectiveTheme}
+                                      options={ARKNIGHTS_IS_THEMES}
+                                      onChange={(v) =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "roguelike_theme",
+                                          v === cfgTheme ? undefined : v
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            </InspectorSection>
+
+                            <InspectorSection
+                              title="Sanity Refills"
+                              customCount={refillCustom}
+                              accent={meta.accent}
+                            >
+                              <DirectNumberField
+                                label="Sanity Potions"
+                                value={effectiveMed}
+                                min={0}
+                                max={99}
+                                isCustom={has("use_medicine")}
+                                accent={meta.accent}
+                                onChange={(n) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "use_medicine",
+                                    n === cfgMed ? undefined : n
+                                  )
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "use_medicine", undefined)
+                                }
+                              />
+                              <DirectNumberField
+                                label="Originite Prime"
+                                value={effectiveStone}
+                                min={0}
+                                max={99}
+                                isCustom={has("use_stone")}
+                                accent={meta.accent}
+                                onChange={(n) =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "use_stone",
+                                    n === cfgStone ? undefined : n
+                                  )
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "use_stone", undefined)
+                                }
+                              />
+                            </InspectorSection>
                           </div>
                         );
                       })()}
@@ -4918,93 +7053,301 @@ function RoutinesEditorInner({
                       {/* NIKKE (NKAS) Direct Controls */}
                       {gameId === "Nikke" && (() => {
                         const cfgOutpost = nkCfg?.outpost_reward ?? true;
+                        const cfgDispatch = nkCfg?.outpost_dispatch ?? true;
+                        const cfgShopGen = nkCfg?.shop_general ?? true;
+                        const cfgShopArena = nkCfg?.shop_arena ?? true;
                         const cfgSim = nkCfg?.simulation_room ?? true;
+                        const effectiveSim = has("simulation_room")
+                          ? Boolean(overrides.simulation_room)
+                          : cfgSim;
+                        const cfgSimDiff = readCfgString(
+                          nkCfg,
+                          "sim_room_difficulty",
+                          "Level_1"
+                        );
+                        const effectiveSimDiff = has("sim_room_difficulty")
+                          ? String(overrides.sim_room_difficulty ?? cfgSimDiff)
+                          : cfgSimDiff;
                         const cfgInter = nkCfg?.interception ?? true;
+                        const effectiveInter = has("interception")
+                          ? Boolean(overrides.interception)
+                          : cfgInter;
+                        const cfgInterBoss = readCfgString(
+                          nkCfg,
+                          "interception_boss",
+                          "Kraken"
+                        );
+                        const effectiveInterBoss = has("interception_boss")
+                          ? String(overrides.interception_boss ?? cfgInterBoss)
+                          : cfgInterBoss;
+                        const cfgTower = nkCfg?.tribe_tower ?? true;
                         const cfgArena = nkCfg?.rookie_arena ?? true;
                         const cfgAdvise = nkCfg?.advise ?? true;
+                        const cfgDaily = nkCfg?.daily_missions ?? true;
+
+                        const combatCustom = [
+                          "interception",
+                          "interception_boss",
+                          "simulation_room",
+                          "sim_room_difficulty",
+                          "tribe_tower",
+                          "rookie_arena",
+                        ].filter((k) => has(k)).length;
+                        const outpostCustom = [
+                          "outpost_reward",
+                          "outpost_dispatch",
+                          "advise",
+                          "shop_general",
+                          "shop_arena",
+                          "daily_missions",
+                        ].filter((k) => has(k)).length;
 
                         return (
-                          <div className="space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
-                            <DirectToggleRow
-                              label="Outpost Defense & Wipe Out"
-                              checked={
-                                has("outpost_reward")
-                                  ? Boolean(overrides.outpost_reward)
-                                  : cfgOutpost
-                              }
-                              isCustom={has("outpost_reward")}
+                          <div className="space-y-2.5">
+                            <InspectorSection
+                              title="Combat Targets"
+                              customCount={combatCustom}
                               accent={meta.accent}
-                              onChange={(next) =>
-                                setBoolDirect("outpost_reward", cfgOutpost, next)
-                              }
-                              onReset={() =>
-                                setOverrideKey(selectedNode.id, "outpost_reward", undefined)
-                              }
-                            />
-                            <DirectToggleRow
-                              label="Simulation Room"
-                              checked={
-                                has("simulation_room")
-                                  ? Boolean(overrides.simulation_room)
-                                  : cfgSim
-                              }
-                              isCustom={has("simulation_room")}
+                              defaultOpen
+                              divided
+                            >
+                              <div>
+                                <DirectToggleRow
+                                  label="Interception"
+                                  checked={effectiveInter}
+                                  isCustom={has("interception")}
+                                  accent={meta.accent}
+                                  onChange={(next) =>
+                                    setBoolDirect("interception", cfgInter, next)
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(selectedNode.id, "interception", undefined)
+                                  }
+                                />
+                                {(effectiveInter || has("interception_boss")) && (
+                                  <div className="px-3 pb-2.5 space-y-1.5">
+                                    <CustomBadgeRow
+                                      label="Interception boss"
+                                      isCustom={has("interception_boss")}
+                                      accent={meta.accent}
+                                      onReset={() =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "interception_boss",
+                                          undefined
+                                        )
+                                      }
+                                    />
+                                    <HalcyonSelect
+                                      className="sm:w-full"
+                                      value={effectiveInterBoss}
+                                      options={NKAS_INTERCEPTION_BOSSES}
+                                      onChange={(v) =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "interception_boss",
+                                          v === cfgInterBoss ? undefined : v
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                              <div>
+                                <DirectToggleRow
+                                  label="Simulation Room"
+                                  checked={effectiveSim}
+                                  isCustom={has("simulation_room")}
+                                  accent={meta.accent}
+                                  onChange={(next) =>
+                                    setBoolDirect("simulation_room", cfgSim, next)
+                                  }
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "simulation_room",
+                                      undefined
+                                    )
+                                  }
+                                />
+                                {(effectiveSim || has("sim_room_difficulty")) && (
+                                  <div className="px-3 pb-2.5 space-y-1.5">
+                                    <CustomBadgeRow
+                                      label="Sim Room difficulty"
+                                      isCustom={has("sim_room_difficulty")}
+                                      accent={meta.accent}
+                                      onReset={() =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "sim_room_difficulty",
+                                          undefined
+                                        )
+                                      }
+                                    />
+                                    <HalcyonSelect
+                                      className="sm:w-full"
+                                      value={effectiveSimDiff}
+                                      options={NKAS_SIM_ROOM_DIFFICULTIES}
+                                      onChange={(v) =>
+                                        setOverrideKey(
+                                          selectedNode.id,
+                                          "sim_room_difficulty",
+                                          v === cfgSimDiff ? undefined : v
+                                        )
+                                      }
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                              <DirectToggleRow
+                                label="Tribe Tower"
+                                checked={
+                                  has("tribe_tower")
+                                    ? Boolean(overrides.tribe_tower)
+                                    : cfgTower
+                                }
+                                isCustom={has("tribe_tower")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("tribe_tower", cfgTower, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "tribe_tower", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Rookie Arena"
+                                checked={
+                                  has("rookie_arena")
+                                    ? Boolean(overrides.rookie_arena)
+                                    : cfgArena
+                                }
+                                isCustom={has("rookie_arena")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("rookie_arena", cfgArena, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "rookie_arena", undefined)
+                                }
+                              />
+                            </InspectorSection>
+
+                            <InspectorSection
+                              title="Outpost, Shops & Dailies"
+                              customCount={outpostCustom}
                               accent={meta.accent}
-                              onChange={(next) =>
-                                setBoolDirect("simulation_room", cfgSim, next)
-                              }
-                              onReset={() =>
-                                setOverrideKey(selectedNode.id, "simulation_room", undefined)
-                              }
-                            />
-                            <DirectToggleRow
-                              label="Interception"
-                              checked={
-                                has("interception")
-                                  ? Boolean(overrides.interception)
-                                  : cfgInter
-                              }
-                              isCustom={has("interception")}
-                              accent={meta.accent}
-                              onChange={(next) =>
-                                setBoolDirect("interception", cfgInter, next)
-                              }
-                              onReset={() =>
-                                setOverrideKey(selectedNode.id, "interception", undefined)
-                              }
-                            />
-                            <DirectToggleRow
-                              label="Rookie Arena"
-                              checked={
-                                has("rookie_arena")
-                                  ? Boolean(overrides.rookie_arena)
-                                  : cfgArena
-                              }
-                              isCustom={has("rookie_arena")}
-                              accent={meta.accent}
-                              onChange={(next) =>
-                                setBoolDirect("rookie_arena", cfgArena, next)
-                              }
-                              onReset={() =>
-                                setOverrideKey(selectedNode.id, "rookie_arena", undefined)
-                              }
-                            />
-                            <DirectToggleRow
-                              label="Nikke Advise"
-                              checked={
-                                has("advise")
-                                  ? Boolean(overrides.advise)
-                                  : cfgAdvise
-                              }
-                              isCustom={has("advise")}
-                              accent={meta.accent}
-                              onChange={(next) =>
-                                setBoolDirect("advise", cfgAdvise, next)
-                              }
-                              onReset={() =>
-                                setOverrideKey(selectedNode.id, "advise", undefined)
-                              }
-                            />
+                              divided
+                            >
+                              <DirectToggleRow
+                                label="Outpost Defense & Wipe Out"
+                                checked={
+                                  has("outpost_reward")
+                                    ? Boolean(overrides.outpost_reward)
+                                    : cfgOutpost
+                                }
+                                isCustom={has("outpost_reward")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("outpost_reward", cfgOutpost, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "outpost_reward",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Outpost Bulletin dispatch"
+                                checked={
+                                  has("outpost_dispatch")
+                                    ? Boolean(overrides.outpost_dispatch)
+                                    : cfgDispatch
+                                }
+                                isCustom={has("outpost_dispatch")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("outpost_dispatch", cfgDispatch, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "outpost_dispatch",
+                                    undefined
+                                  )
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Nikke Advise"
+                                checked={
+                                  has("advise")
+                                    ? Boolean(overrides.advise)
+                                    : cfgAdvise
+                                }
+                                isCustom={has("advise")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("advise", cfgAdvise, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "advise", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="General Shop"
+                                checked={
+                                  has("shop_general")
+                                    ? Boolean(overrides.shop_general)
+                                    : cfgShopGen
+                                }
+                                isCustom={has("shop_general")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("shop_general", cfgShopGen, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "shop_general", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Arena Shop"
+                                checked={
+                                  has("shop_arena")
+                                    ? Boolean(overrides.shop_arena)
+                                    : cfgShopArena
+                                }
+                                isCustom={has("shop_arena")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("shop_arena", cfgShopArena, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(selectedNode.id, "shop_arena", undefined)
+                                }
+                              />
+                              <DirectToggleRow
+                                label="Claim daily missions"
+                                checked={
+                                  has("daily_missions")
+                                    ? Boolean(overrides.daily_missions)
+                                    : cfgDaily
+                                }
+                                isCustom={has("daily_missions")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("daily_missions", cfgDaily, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "daily_missions",
+                                    undefined
+                                  )
+                                }
+                              />
+                            </InspectorSection>
                           </div>
                         );
                       })()}
@@ -5019,13 +7362,76 @@ function RoutinesEditorInner({
                         const effectiveGate = has("chaldea_gate_type")
                           ? String(overrides.chaldea_gate_type ?? cfgGate)
                           : cfgGate;
+                        const cfgEventEntry = fgoCfg?.event_entry_index || "1";
+                        const effectiveEventEntry = has("event_entry_index")
+                          ? String(overrides.event_entry_index ?? cfgEventEntry)
+                          : cfgEventEntry;
+                        const cfgPlan = fgoCfg?.battle_plan || "";
+                        const effectivePlan = has("battle_plan")
+                          ? String(overrides.battle_plan ?? "")
+                          : cfgPlan;
+                        const cfgRuns = fgoCfg?.run_count || "Unlimited";
+                        const effectiveRuns = has("run_count")
+                          ? String(overrides.run_count ?? cfgRuns)
+                          : cfgRuns;
+                        const cfgApple = fgoCfg?.apple_refill || "None";
+                        const effectiveApple = has("apple_refill")
+                          ? String(overrides.apple_refill ?? cfgApple)
+                          : cfgApple;
+                        const cfgAppleFallback = fgoCfg?.apple_refill_fallback ?? false;
+                        const effectiveAppleFallback = has("apple_refill_fallback")
+                          ? Boolean(overrides.apple_refill_fallback)
+                          : cfgAppleFallback;
+                        const cfgSupport = fgoCfg?.support_mode || "first";
+                        const effectiveSupport = has("support_mode")
+                          ? String(overrides.support_mode ?? cfgSupport)
+                          : cfgSupport;
                         const cfgBattle = fgoCfg?.daily_battle ?? true;
                         const cfgApples = fgoCfg?.craft_blue_apples ?? true;
                         const cfgFp = fgoCfg?.free_fp_summon ?? true;
                         const cfgBox = fgoCfg?.claim_present_box ?? false;
+                        const cfgMaxBond = fgoCfg?.stop_at_max_bond ?? true;
+
+                        const planOptions = [
+                          {
+                            value: "",
+                            label: "None (Auto-cards)",
+                            sublabel: "Use native card strategy without a fixed turn script",
+                          },
+                          ...fgoBattlePlans.map((p) => ({
+                            value: p.file_name,
+                            label: p.name,
+                            sublabel: `${p.turns}T · ${p.skills} skills · ${p.noble_phantasms} NP`,
+                          })),
+                        ];
+                        if (
+                          effectivePlan &&
+                          !planOptions.some((o) => o.value === effectivePlan)
+                        ) {
+                          planOptions.push({
+                            value: effectivePlan,
+                            label: effectivePlan.replace(/\.json$/i, ""),
+                            sublabel: "Saved Battle Plan",
+                          });
+                        }
+
+                        const battleCfgCustom = [
+                          "battle_plan",
+                          "run_count",
+                          "apple_refill",
+                          "apple_refill_fallback",
+                          "support_mode",
+                        ].filter((k) => has(k)).length;
+                        const tasksCustom = [
+                          "daily_battle",
+                          "craft_blue_apples",
+                          "free_fp_summon",
+                          "claim_present_box",
+                          "stop_at_max_bond",
+                        ].filter((k) => has(k)).length;
 
                         return (
-                          <div className="space-y-3">
+                          <div className="space-y-2.5">
                             <div className="space-y-1.5">
                               <CustomBadgeRow
                                 label="MaaFgo preset"
@@ -5076,7 +7482,161 @@ function RoutinesEditorInner({
                               />
                             </div>
 
-                            <div className="space-y-0.5 pt-1 border-t border-[var(--border-subtle)]">
+                            {effectivePreset === "EventFarming" && (
+                              <div className="space-y-1.5">
+                                <CustomBadgeRow
+                                  label="Home screen event banner position"
+                                  isCustom={has("event_entry_index")}
+                                  accent={meta.accent}
+                                  onReset={() =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "event_entry_index",
+                                      undefined
+                                    )
+                                  }
+                                />
+                                <HalcyonSelect
+                                  className="sm:w-full"
+                                  value={effectiveEventEntry}
+                                  options={FGO_EVENT_ENTRY_INDICES}
+                                  onChange={(v) =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "event_entry_index",
+                                      v === cfgEventEntry ? undefined : v
+                                    )
+                                  }
+                                />
+                              </div>
+                            )}
+
+                            <InspectorSection
+                              title="Battle & Refills"
+                              customCount={battleCfgCustom}
+                              accent={meta.accent}
+                              defaultOpen
+                            >
+                              <div className="space-y-1.5">
+                                <CustomBadgeRow
+                                  label="Battle plan"
+                                  isCustom={has("battle_plan")}
+                                  accent={meta.accent}
+                                  onReset={() =>
+                                    setOverrideKey(selectedNode.id, "battle_plan", undefined)
+                                  }
+                                />
+                                <HalcyonSelect
+                                  className="sm:w-full"
+                                  value={effectivePlan}
+                                  options={planOptions}
+                                  onChange={(v) =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "battle_plan",
+                                      v === cfgPlan ? undefined : v
+                                    )
+                                  }
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <CustomBadgeRow
+                                  label="Run count"
+                                  isCustom={has("run_count")}
+                                  accent={meta.accent}
+                                  onReset={() =>
+                                    setOverrideKey(selectedNode.id, "run_count", undefined)
+                                  }
+                                />
+                                <HalcyonSelect
+                                  className="sm:w-full"
+                                  value={effectiveRuns}
+                                  options={FGO_RUN_COUNTS}
+                                  onChange={(v) =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "run_count",
+                                      v === cfgRuns ? undefined : v
+                                    )
+                                  }
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <CustomBadgeRow
+                                  label="AP apple refill"
+                                  isCustom={has("apple_refill")}
+                                  accent={meta.accent}
+                                  onReset={() =>
+                                    setOverrideKey(selectedNode.id, "apple_refill", undefined)
+                                  }
+                                />
+                                <HalcyonSelect
+                                  className="sm:w-full"
+                                  value={effectiveApple}
+                                  options={FGO_APPLE_REFILLS}
+                                  onChange={(v) =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "apple_refill",
+                                      v === cfgApple ? undefined : v
+                                    )
+                                  }
+                                />
+                              </div>
+                              {effectiveApple !== "None" && (
+                                <div className="-mx-3 border-y border-[var(--border-subtle)]">
+                                  <DirectToggleRow
+                                    label="Fallback to other apples when empty"
+                                    checked={effectiveAppleFallback}
+                                    isCustom={has("apple_refill_fallback")}
+                                    accent={meta.accent}
+                                    onChange={(next) =>
+                                      setBoolDirect(
+                                        "apple_refill_fallback",
+                                        cfgAppleFallback,
+                                        next
+                                      )
+                                    }
+                                    onReset={() =>
+                                      setOverrideKey(
+                                        selectedNode.id,
+                                        "apple_refill_fallback",
+                                        undefined
+                                      )
+                                    }
+                                  />
+                                </div>
+                              )}
+                              <div className="space-y-1.5">
+                                <CustomBadgeRow
+                                  label="Support selection"
+                                  isCustom={has("support_mode")}
+                                  accent={meta.accent}
+                                  onReset={() =>
+                                    setOverrideKey(selectedNode.id, "support_mode", undefined)
+                                  }
+                                />
+                                <HalcyonSelect
+                                  className="sm:w-full"
+                                  value={effectiveSupport}
+                                  options={FGO_SUPPORT_MODES}
+                                  onChange={(v) =>
+                                    setOverrideKey(
+                                      selectedNode.id,
+                                      "support_mode",
+                                      v === cfgSupport ? undefined : v
+                                    )
+                                  }
+                                />
+                              </div>
+                            </InspectorSection>
+
+                            <InspectorSection
+                              title="Tasks & Safety"
+                              customCount={tasksCustom}
+                              accent={meta.accent}
+                              divided
+                            >
                               <DirectToggleRow
                                 label="Daily battle / quest farming"
                                 checked={
@@ -5126,11 +7686,7 @@ function RoutinesEditorInner({
                                   setBoolDirect("free_fp_summon", cfgFp, next)
                                 }
                                 onReset={() =>
-                                  setOverrideKey(
-                                    selectedNode.id,
-                                    "free_fp_summon",
-                                    undefined
-                                  )
+                                  setOverrideKey(selectedNode.id, "free_fp_summon", undefined)
                                 }
                               />
                               <DirectToggleRow
@@ -5153,7 +7709,27 @@ function RoutinesEditorInner({
                                   )
                                 }
                               />
-                            </div>
+                              <DirectToggleRow
+                                label="Stop at max Servant bond"
+                                checked={
+                                  has("stop_at_max_bond")
+                                    ? Boolean(overrides.stop_at_max_bond)
+                                    : cfgMaxBond
+                                }
+                                isCustom={has("stop_at_max_bond")}
+                                accent={meta.accent}
+                                onChange={(next) =>
+                                  setBoolDirect("stop_at_max_bond", cfgMaxBond, next)
+                                }
+                                onReset={() =>
+                                  setOverrideKey(
+                                    selectedNode.id,
+                                    "stop_at_max_bond",
+                                    undefined
+                                  )
+                                }
+                              />
+                            </InspectorSection>
                           </div>
                         );
                       })()}

@@ -39,6 +39,7 @@ export interface CommandPaletteProps {
   enabledGames: GameId[];
   routines: RoutineDocument[];
   activeRunGame: string | null;
+  updatesCount?: number;
   onNavigate: (page: CommandPage) => void;
   onRun: (target: "All" | GameId) => void;
   onRunRoutine: (id: string) => void;
@@ -65,6 +66,7 @@ export function CommandPalette({
   enabledGames,
   routines,
   activeRunGame,
+  updatesCount = 0,
   onNavigate,
   onRun,
   onRunRoutine,
@@ -352,7 +354,14 @@ export function CommandPalette({
                   </span>
                   <span>Updates</span>
                 </span>
-                <EnterHint />
+                <span className="flex items-center gap-2">
+                  {updatesCount > 0 && (
+                    <span className="tabular-nums-ui inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-md bg-[var(--tone-warning)]/14 px-1 text-[10.5px] font-medium leading-none text-[var(--tone-warning)]">
+                      {updatesCount}
+                    </span>
+                  )}
+                  <EnterHint />
+                </span>
               </Command.Item>
 
               <Command.Item

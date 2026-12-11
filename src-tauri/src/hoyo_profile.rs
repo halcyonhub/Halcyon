@@ -562,7 +562,7 @@ fn resolve_enka_namecard_url(game: &str, card_id: i64) -> String {
 
     if icons.is_empty() || !icons.contains_key(&id_str) {
         if let Ok(Value::Object(map)) =
-            crate::api_common::http_get_json(store_url, &[("User-Agent", "Halcyon/0.6.15")], 10)
+            crate::api_common::http_get_json(store_url, &[("User-Agent", "Halcyon/0.7.0")], 10)
         {
             let fresh: HashMap<String, String> = map
                 .into_iter()
@@ -622,7 +622,7 @@ fn fetch_enka_enrichment(game: &str, uid: &str) -> EnkaEnrichment {
     };
 
     let mut result = EnkaEnrichment::default();
-    if let Ok(val) = crate::api_common::http_get_json(&url, &[("User-Agent", "Halcyon/0.6.15")], 4) {
+    if let Ok(val) = crate::api_common::http_get_json(&url, &[("User-Agent", "Halcyon/0.7.0")], 4) {
         match game {
             "GenshinImpact" => {
                 if let Some(pi) = val.get("playerInfo") {

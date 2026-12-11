@@ -50,6 +50,112 @@ export const GENSHIN_DOMAINS: DomainOption[] = [
   { value: "塞西莉亚苗圃", label: "Cecilia Garden", drops: "Mondstadt Weapon Ascension Materials", category: "Weapons" },
 ];
 
+export const GENSHIN_NATIONS: SelectOption[] = [
+  { value: "蒙德", label: "Mondstadt", sublabel: "蒙德" },
+  { value: "璃月", label: "Liyue", sublabel: "璃月" },
+  { value: "稻妻", label: "Inazuma", sublabel: "稻妻" },
+  { value: "须弥", label: "Sumeru", sublabel: "须弥" },
+  { value: "枫丹", label: "Fontaine", sublabel: "枫丹" },
+  { value: "纳塔", label: "Natlan", sublabel: "纳塔" },
+  { value: "挪德卡莱", label: "Nod-Krai", sublabel: "挪德卡莱" },
+  { value: "至冬", label: "Snezhnaya", sublabel: "至冬" },
+];
+
+export const GENSHIN_LEYLINE_TYPES: SelectOption[] = [
+  {
+    value: "启示之花",
+    label: "Blossom of Revelation",
+    sublabel: "Character EXP · 启示之花",
+  },
+  {
+    value: "藏金之花",
+    label: "Blossom of Wealth",
+    sublabel: "Mora · 藏金之花",
+  },
+];
+
+export const GENSHIN_SERENITEA_TP_TYPES: SelectOption[] = [
+  {
+    value: "地图传送",
+    label: "Map Teleport",
+    sublabel: "Teleport to Serenitea Pot via the world map",
+  },
+  {
+    value: "背包放置",
+    label: "Place from Bag",
+    sublabel: "Deploy Serenitea Pot gadget from inventory",
+  },
+];
+
+export const GENSHIN_STYGIAN_BATTLEFIELDS: SelectOption[] = [
+  { value: "1", label: "Battlefield 1", sublabel: "First Stygian Onslaught arena" },
+  { value: "2", label: "Battlefield 2", sublabel: "Second Stygian Onslaught arena" },
+  { value: "3", label: "Battlefield 3", sublabel: "Third Stygian Onslaught arena" },
+];
+
+export const GENSHIN_WORLD_BOSSES: SelectOption[] = [
+  // Nod-Krai / Snezhnaya
+  { value: "不灭衍生造物", label: "Immortal Derivative Construct", sublabel: "不灭衍生造物", group: "Nod-Krai & Snezhnaya" },
+  { value: "守望者·堕天", label: "Watcher: Fallen Sky", sublabel: "守望者·堕天", group: "Nod-Krai & Snezhnaya" },
+  { value: "嵌合翼骏狮", label: "Chimeric Winged Lion", sublabel: "嵌合翼骏狮", group: "Nod-Krai & Snezhnaya" },
+  { value: "浪涛锚定者", label: "Wave Anchor", sublabel: "浪涛锚定者", group: "Nod-Krai & Snezhnaya" },
+  { value: "深黯魇语之主", label: "Lord of Murmuring Darkness", sublabel: "深黯魇语之主", group: "Nod-Krai & Snezhnaya" },
+  { value: "游雪的护刃", label: "Snow-Wandering Blade Guardian", sublabel: "游雪的护刃", group: "Nod-Krai & Snezhnaya" },
+  { value: "蕴光月守宫", label: "Radiant Moon Gecko", sublabel: "蕴光月守宫", group: "Nod-Krai & Snezhnaya" },
+  { value: "蕴光月幻蝶", label: "Radiant Moon Butterfly", sublabel: "蕴光月幻蝶", group: "Nod-Krai & Snezhnaya" },
+  { value: "超重型陆巡舰·机动战垒", label: "Superheavy Landcruiser: Mobile Fortress", sublabel: "超重型陆巡舰·机动战垒", group: "Nod-Krai & Snezhnaya" },
+  { value: "重拳出击鸭", label: "Heavy-Punch Duck", sublabel: "重拳出击鸭", group: "Nod-Krai & Snezhnaya" },
+  { value: "霜夜巡天灵主", label: "Frostnight Sky-Patrolling Spirit Lord", sublabel: "霜夜巡天灵主", group: "Nod-Krai & Snezhnaya" },
+  // Natlan
+  { value: "秘源机兵·统御械", label: "Secret Source Automaton: Overseer Device", sublabel: "秘源机兵·统御械", group: "Natlan" },
+  { value: "熔岩辉龙像", label: "Lava Dragon Statue", sublabel: "熔岩辉龙像", group: "Natlan" },
+  { value: "灵觉隐修的迷者", label: "Wayward Hermetic Spiritspeaker", sublabel: "灵觉隐修的迷者", group: "Natlan" },
+  { value: "深邃摹结株", label: "Tenebrous Papilla", sublabel: "深邃摹结株", group: "Natlan" },
+  { value: "秘源机兵·构型械", label: "Secret Source Automaton: Configuration Device", sublabel: "秘源机兵·构型械", group: "Natlan" },
+  { value: "金焰绒翼龙暴君", label: "Goldflame Qucusaur Tyrant", sublabel: "金焰绒翼龙暴君", group: "Natlan" },
+  { value: "贪食匿叶龙山王", label: "Gluttonous Yumkasaur Mountain King", sublabel: "贪食匿叶龙山王", group: "Natlan" },
+  // Fontaine
+  { value: "魔像督军", label: "Legatus Golem", sublabel: "魔像督军", group: "Fontaine" },
+  { value: "水形幻人", label: "Hydro Tulpa", sublabel: "水形幻人", group: "Fontaine" },
+  { value: "实验性场力发生装置", label: "Experimental Field Generator", sublabel: "实验性场力发生装置", group: "Fontaine" },
+  { value: "千年珍珠骏麟", label: "Millennial Pearl Seahorse", sublabel: "千年珍珠骏麟", group: "Fontaine" },
+  { value: "铁甲熔火帝皇", label: "Emperor of Fire and Iron", sublabel: "铁甲熔火帝皇", group: "Fontaine" },
+  { value: "歌裴莉娅的葬送", label: "Icewind Suite: Coppelia", sublabel: "歌裴莉娅的葬送", group: "Fontaine" },
+  { value: "科培琉司的劫罚", label: "Icewind Suite: Coppelius", sublabel: "科培琉司的劫罚", group: "Fontaine" },
+  // Sumeru
+  { value: "深罪浸礼者", label: "Iniquitous Baptist", sublabel: "深罪浸礼者", group: "Sumeru" },
+  { value: "风蚀沙虫", label: "Setekh Wenut", sublabel: "风蚀沙虫", group: "Sumeru" },
+  { value: "无相之草", label: "Dendro Hypostasis", sublabel: "无相之草", group: "Sumeru" },
+  { value: "半永恒统辖矩阵", label: "ASIMON", sublabel: "半永恒统辖矩阵", group: "Sumeru" },
+  { value: "兆载永劫龙兽", label: "Aeonblight Drake", sublabel: "兆载永劫龙兽", group: "Sumeru" },
+  { value: "掣电树", label: "Electro Regisvine", sublabel: "掣电树", group: "Sumeru" },
+  { value: "翠翎恐蕈", label: "Jadeplume Terrorshroom", sublabel: "翠翎恐蕈", group: "Sumeru" },
+  // Inazuma
+  { value: "无相之水", label: "Hydro Hypostasis", sublabel: "无相之水", group: "Inazuma" },
+  { value: "雷音权现", label: "Thunder Manifestation", sublabel: "雷音权现", group: "Inazuma" },
+  { value: "无相之火", label: "Pyro Hypostasis", sublabel: "无相之火", group: "Inazuma" },
+  { value: "恒常机关阵列", label: "Perpetual Mechanical Array", sublabel: "恒常机关阵列", group: "Inazuma" },
+  { value: "魔偶剑鬼", label: "Maguu Kenki", sublabel: "魔偶剑鬼", group: "Inazuma" },
+  // Liyue
+  { value: "隐山猊兽", label: "Solitary Suanni", sublabel: "隐山猊兽", group: "Liyue" },
+  { value: "遗迹巨蛇", label: "Ruin Serpent", sublabel: "遗迹巨蛇", group: "Liyue" },
+  { value: "古岩龙蜥", label: "Primo Geovishap", sublabel: "古岩龙蜥", group: "Liyue" },
+  { value: "纯水精灵", label: "Oceanid", sublabel: "纯水精灵", group: "Liyue" },
+  { value: "无相之岩", label: "Geo Hypostasis", sublabel: "无相之岩", group: "Liyue" },
+  { value: "爆炎树", label: "Pyro Regisvine", sublabel: "爆炎树", group: "Liyue" },
+  // Mondstadt
+  { value: "无相之冰", label: "Cryo Hypostasis", sublabel: "无相之冰", group: "Mondstadt" },
+  { value: "无相之风", label: "Anemo Hypostasis", sublabel: "无相之风", group: "Mondstadt" },
+  { value: "无相之雷", label: "Electro Hypostasis", sublabel: "无相之雷", group: "Mondstadt" },
+  { value: "急冻树", label: "Cryo Regisvine", sublabel: "急冻树", group: "Mondstadt" },
+];
+
+export function formatGenshinBossLabel(cn: string): string {
+  const trimmed = cn.trim();
+  if (!trimmed) return "";
+  return GENSHIN_WORLD_BOSSES.find((b) => b.value === trimmed)?.label ?? trimmed;
+}
+
 /* ===========================
    HONKAI: STAR RAIL DOMAINS (March7thAssistant — exact names from instance_names.json)
 =========================== */
@@ -186,6 +292,40 @@ export const HSR_AFTER_FINISH: SelectOption[] = [
   { value: "Sleep", label: "Sleep PC" },
   { value: "Hibernate", label: "Hibernate PC" },
   { value: "TurnOffDisplay", label: "Turn off display" },
+];
+
+export const HSR_ECHO_OF_WAR_BOSSES: SelectOption[] = (
+  HSR_STAGES_BY_TYPE["历战余响"] ?? []
+).map((b) => ({
+  value: b.value,
+  label: b.label,
+  sublabel: b.drops,
+}));
+
+export const HSR_DIVERGENT_TYPES: SelectOption[] = [
+  {
+    value: "normal",
+    label: "Conventional Extrapolation",
+    sublabel: "Standard Divergent Universe run",
+  },
+  {
+    value: "cycle",
+    label: "Cyclical Extrapolation",
+    sublabel: "Weekly featured Divergent Universe run",
+  },
+];
+
+export const HSR_CURRENCYWARS_TYPES: SelectOption[] = [
+  {
+    value: "normal",
+    label: "Standard Mode",
+    sublabel: "Regular Currency Wars difficulty",
+  },
+  {
+    value: "overclock",
+    label: "Overclock Mode",
+    sublabel: "Accelerated weekly Currency Wars clear",
+  },
 ];
 
 /* ===========================
@@ -344,6 +484,47 @@ export const ZZZ_RESTORE_OPTIONS: SelectOption[] = [
   { value: "使用储蓄电量", label: "Use Backup Battery", sublabel: "Withdraw overflow Backup Battery" },
   { value: "使用以太电池", label: "Use Ether Battery", sublabel: "Consume Ether Batteries from inventory" },
   { value: "同时使用储蓄电量和以太电池", label: "Use Backup + Ether Battery", sublabel: "Use Backup Battery first, then Ether Batteries" },
+];
+
+export const ZZZ_LOST_VOID_EXTRA_TASKS: SelectOption[] = [
+  {
+    value: "完成悬赏委托",
+    label: "Bounty Commission",
+    sublabel: "Complete weekly Lost Void bounty commission",
+  },
+  {
+    value: "刷满业绩点",
+    label: "Max Investigation Points",
+    sublabel: "Farm until weekly investigation points cap",
+  },
+  {
+    value: "刷满周期奖励",
+    label: "Max Periodic Rewards",
+    sublabel: "Farm until all periodic reward tiers are claimed",
+  },
+  {
+    value: "完成周计划次数",
+    label: "Weekly Plan Runs",
+    sublabel: "Complete configured weekly Lost Void run count",
+  },
+];
+
+export const ZZZ_DRIVE_DISC_DISMANTLE_LEVELS: SelectOption[] = [
+  {
+    value: "B",
+    label: "B-Rank only",
+    sublabel: "Dismantle unlocked B-Rank Drive Discs",
+  },
+  {
+    value: "A及以下",
+    label: "A-Rank & below",
+    sublabel: "Dismantle unlocked A-Rank and B-Rank Drive Discs",
+  },
+  {
+    value: "S及以下",
+    label: "S-Rank & below",
+    sublabel: "Dismantle unlocked S, A, and B-Rank Drive Discs",
+  },
 ];
 
 export const ZZZ_APP_LABELS: Record<string, { title: string; info: string }> = {
@@ -522,6 +703,22 @@ export const NIKKE_SERVERS: SelectOption[] = [
   { value: "tw", label: "HK / MO / TW" },
 ];
 
+export const NKAS_INTERCEPTION_BOSSES: SelectOption[] = [
+  { value: "Kraken", label: "Kraken", sublabel: "Anomaly Interception · Custom Modules" },
+  { value: "Indivilia", label: "Indivilia", sublabel: "Anomaly Interception · Head Gear" },
+  { value: "Harvester", label: "Harvester", sublabel: "Anomaly Interception · Leg Gear" },
+  { value: "MirrorContainer", label: "Mirror Container", sublabel: "Anomaly Interception · Arm Gear" },
+  { value: "Ultra", label: "Ultra", sublabel: "Anomaly Interception · Torso Gear" },
+];
+
+export const NKAS_SIM_ROOM_DIFFICULTIES: SelectOption[] = [
+  { value: "Level_1", label: "Difficulty Level 1" },
+  { value: "Level_2", label: "Difficulty Level 2" },
+  { value: "Level_3", label: "Difficulty Level 3" },
+  { value: "Level_4", label: "Difficulty Level 4" },
+  { value: "Level_5", label: "Difficulty Level 5" },
+];
+
 /* ===========================
    FATE/GRAND ORDER (MaaFgo)
 =========================== */
@@ -598,6 +795,15 @@ export const FGO_APPLE_REFILLS: SelectOption[] = [
   { value: "Bronze", label: "Bronze Fruit" },
   { value: "Silver", label: "Silver Fruit" },
   { value: "Gold", label: "Golden Fruit" },
+];
+
+export const FGO_EVENT_ENTRY_INDICES: SelectOption[] = [
+  { value: "1", label: "1st banner (Top)", sublabel: "Topmost event banner below the home carousel" },
+  { value: "2", label: "2nd banner", sublabel: "Second event banner from the top" },
+  { value: "3", label: "3rd banner", sublabel: "Third event banner from the top" },
+  { value: "4", label: "4th banner", sublabel: "Fourth event banner from the top" },
+  { value: "5", label: "5th banner", sublabel: "Fifth event banner from the top" },
+  { value: "6", label: "6th banner", sublabel: "Sixth event banner from the top" },
 ];
 
 export const FGO_CONNECT_METHODS: SelectOption[] = [

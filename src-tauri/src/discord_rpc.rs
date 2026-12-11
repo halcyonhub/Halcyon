@@ -401,12 +401,10 @@ fn open_discord_pipe(client_id: &str) -> Result<RpcConnection, String> {
                         continue;
                     }
                 };
-                if resp.get("evt").and_then(|v| v.as_str()) == Some("ERROR") {
-                    let msg = resp
-                        .pointer("/data/message")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Discord rejected RPC handshake (check Client ID)");
-                    last_err = msg.to_string();
+                if let Err(e) =
+                    check_rpc_response(&resp, "Discord rejected RPC handshake (check Client ID)")
+                {
+                    last_err = e;
                     continue;
                 }
                 let now = SystemTime::now()
@@ -541,7 +539,21 @@ fn send_activity(
     });
 
     write_frame(&mut conn.pipe, 1, &payload)?;
-    let _ = read_frame_with_timeout(&mut conn.pipe, IPC_READ_TIMEOUT);
+    let resp = read_frame_with_timeout(&mut conn.pipe, IPC_READ_TIMEOUT)?;
+    check_rpc_response(&resp, "Discord rejected SET_ACTIVITY")?;
+    Ok(())
+}
+
+fn check_rpc_response(resp: &Value, default_err: &str) -> Result<(), String> {
+    if resp.get("evt").and_then(|v| v.as_str()) == Some("ERROR") {
+        let msg = resp
+            .pointer("/data/message")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_err);
+        return Err(format!("Discord RPC error: {msg}"));
+    }
     Ok(())
 }
 
@@ -657,6 +669,7 @@ pub fn set_discord_rpc_sync(
         }
 
         if let Some(mut old) = guard.conn.take() {
+            guard.last_payload_hash = None;
             let _ = clear_activity(&mut old);
         }
         match open_discord_pipe(&cid) {
@@ -687,6 +700,7 @@ pub fn set_discord_rpc_sync(
         {
             // Try one reconnect in case Discord restarted
             guard.conn = None;
+            guard.last_payload_hash = None;
             if let Ok(mut fresh) = open_discord_pipe(&cid) {
                 let ok = send_activity(
                     &mut fresh,
@@ -877,5 +891,38 @@ mod tests {
         };
         let routine = derive_background_rpc_activity(&prefs, &routine_run).expect("routine run");
         assert_eq!(routine.details, "Running Sunday Weeklies");
+    }
+
+    #[test]
+    fn check_rpc_response_rejects_error_events_and_accepts_normal_acks() {
+        let ok_ack = json!({
+            "cmd": "SET_ACTIVITY",
+            "evt": Value::Null,
+            "data": { "name": "Halcyon" }
+        });
+        assert!(check_rpc_response(&ok_ack, "fallback").is_ok());
+
+        let ready = json!({
+            "cmd": "DISPATCH",
+            "evt": "READY",
+            "data": {}
+        });
+        assert!(check_rpc_response(&ready, "fallback").is_ok());
+
+        let err_with_msg = json!({
+            "cmd": "SET_ACTIVITY",
+            "evt": "ERROR",
+            "data": { "code": 4000, "message": "Invalid Client ID" }
+        });
+        let err = check_rpc_response(&err_with_msg, "fallback").unwrap_err();
+        assert!(err.contains("Invalid Client ID"), "got: {err}");
+
+        let err_without_msg = json!({
+            "cmd": "SET_ACTIVITY",
+            "evt": "ERROR",
+            "data": { "message": "   " }
+        });
+        let err = check_rpc_response(&err_without_msg, "Discord rejected SET_ACTIVITY").unwrap_err();
+        assert!(err.contains("Discord rejected SET_ACTIVITY"), "got: {err}");
     }
 }

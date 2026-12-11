@@ -20,7 +20,6 @@ import {
 import { PixelLoader } from "./PixelLoader";
 import { GameClientsUpdatesSection } from "./GameUpdaterPanel";
 import { HalcyonLogo } from "./HalcyonLogo";
-import { DitherTexture } from "./DitherTexture";
 import { DotMatrixBar } from "./DotMatrixBar";
 import { SetupDeckCard } from "./SetupDeckCard";
 import { RollingCounter } from "./OverviewWidgets";
@@ -84,6 +83,7 @@ function GalleryCard({
   onSelect: (src: string) => void;
 }) {
   const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   const [visible, setVisible] = useState(false);
   const ref = useRef<HTMLButtonElement | null>(null);
 
@@ -106,11 +106,19 @@ function GalleryCard({
   useEffect(() => {
     if (!visible) return;
     let active = true;
+    setFailed(false);
     readScreenshotBase64(entry.path)
       .then((d) => {
-        if (active) setSrc(d);
+        if (!active) return;
+        if (d) {
+          setSrc(d);
+        } else {
+          setFailed(true);
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setFailed(true);
+      });
     return () => {
       active = false;
     };
@@ -129,7 +137,7 @@ function GalleryCard({
       type="button"
       disabled={!src}
       onClick={() => src && onSelect(src)}
-      className="btn-press surface-card card-interactive group flex w-full flex-col overflow-hidden rounded-xl text-left"
+      className="btn-press surface-card card-interactive group flex w-full flex-col overflow-hidden rounded-xl text-left disabled:cursor-default"
     >
       {/* Clean unobstructed screenshot frame */}
       <div className="relative aspect-[16/10] w-full overflow-hidden bg-[var(--bg-sidebar)]">
@@ -139,6 +147,14 @@ function GalleryCard({
             alt={`${gameName} ${entry.timestamp_label}`}
             className="h-full w-full object-cover opacity-95 transition-[opacity,transform] duration-200 group-hover:opacity-100 group-hover:scale-[1.015]"
           />
+        ) : failed ? (
+          <div
+            className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[var(--bg-sidebar)] px-3 text-center text-[var(--text-subtle)]"
+            aria-label="Capture unavailable"
+          >
+            <ImageIcon className="h-4 w-4 opacity-55" />
+            <span className="text-[11px]">Capture unavailable</span>
+          </div>
         ) : (
           <div className="skeleton-box h-full w-full" aria-label="Loading capture" />
         )}
@@ -159,6 +175,27 @@ function GalleryCard({
       </div>
     </button>
   );
+}
+
+type RunOutcome = "passed" | "partial" | "failed";
+
+function classifyRunOutcome(run: RunRecord): {
+  outcome: RunOutcome;
+  passed: number;
+  total: number;
+} {
+  const total = run.results.length;
+  const passed = run.results.filter((r) => r.status === "success").length;
+  if (run.exit_code === 0 && total > 0 && passed === total) {
+    return { outcome: "passed", passed, total };
+  }
+  if (passed > 0 && passed < total) {
+    return { outcome: "partial", passed, total };
+  }
+  if (passed > 0 && run.exit_code !== 0) {
+    return { outcome: "partial", passed, total };
+  }
+  return { outcome: "failed", passed, total };
 }
 
 interface HistoryViewProps {
@@ -295,13 +332,10 @@ export function HistoryView({
 
     for (const run of runs) {
       const ts = run.timestamp ? new Date(run.timestamp) : null;
-      const hasSuccess =
-        run.exit_code === 0 &&
-        (run.results.length === 0 ||
-          run.results.some((r) => r.status === "success"));
+      const isFullPass = classifyRunOutcome(run).outcome === "passed";
 
       if (ts && !Number.isNaN(ts.getTime())) {
-        if (hasSuccess) {
+        if (isFullPass) {
           const key = `${ts.getFullYear()}-${String(ts.getMonth() + 1).padStart(
             2,
             "0"
@@ -310,7 +344,7 @@ export function HistoryView({
         }
         if (ts.getTime() >= sevenDaysAgo) {
           recentTotal += 1;
-          if (hasSuccess) recentPassed += 1;
+          if (isFullPass) recentPassed += 1;
         }
       }
 
@@ -400,8 +434,10 @@ export function HistoryView({
                 stats.passRate === null
                   ? "text-[var(--text-muted)]"
                   : stats.passRate >= 85
-                  ? "text-[#82be90]"
-                  : "text-[#d6b46a]"
+                  ? "text-[var(--tone-success)]"
+                  : stats.passRate >= 50
+                  ? "text-[var(--tone-warning)]"
+                  : "text-[var(--tone-error)]"
               )}
             >
               {stats.passRate !== null ? `${stats.passRate}%` : "—"}
@@ -449,9 +485,15 @@ export function HistoryView({
         <div className="surface-card mt-4 rounded-xl divide-y divide-[var(--border-subtle)] overflow-hidden">
           {filteredRuns.length === 0 ? (
             <div className="relative overflow-hidden px-4 py-14 text-center bg-[var(--bg-sidebar)]">
-              <DitherTexture
-                variant="sidebar"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-55"
+              <div
+                aria-hidden="true"
+                className="chrome-dither pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-55"
+                style={{
+                  maskImage:
+                    "linear-gradient(to top, black 0%, rgba(0, 0, 0, 0.45) 55%, transparent 100%)",
+                  WebkitMaskImage:
+                    "linear-gradient(to top, black 0%, rgba(0, 0, 0, 0.45) 55%, transparent 100%)",
+                }}
               />
               <div className="relative z-10 mx-auto flex flex-col items-center">
                 <div className="flex items-center gap-3 text-[var(--text-subtle)]/55">
@@ -475,11 +517,7 @@ export function HistoryView({
                 (acc, r) => acc + (r.duration_sec ?? 0),
                 0
               );
-              const passed = run.results.filter(
-                (r) => r.status === "success"
-              ).length;
-              const total = run.results.length;
-              const allOk = run.exit_code === 0 && passed === total;
+              const { outcome, passed, total } = classifyRunOutcome(run);
 
               return (
                 <div
@@ -487,10 +525,12 @@ export function HistoryView({
                   className="row-interactive flex items-center justify-between gap-4 px-4 py-2.5 text-[12.5px]"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    {allOk ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#82be90]" />
+                    {outcome === "passed" ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--tone-success)]" />
+                    ) : outcome === "partial" ? (
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--tone-warning)]" />
                     ) : (
-                      <XCircle className="h-3.5 w-3.5 shrink-0 text-[#d6b46a]" />
+                      <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--tone-error)]" />
                     )}
                     <div className="min-w-0">
                       <div className="text-[var(--text-primary)] truncate">
@@ -514,16 +554,30 @@ export function HistoryView({
                     <span
                       className={cn(
                         "tabular-nums-ui hidden sm:inline-flex items-center gap-1.5 text-[11.5px] font-medium",
-                        allOk ? "text-[var(--tone-success)]" : "text-[var(--tone-warning)]"
+                        outcome === "passed"
+                          ? "text-[var(--tone-success)]"
+                          : outcome === "partial"
+                          ? "text-[var(--tone-warning)]"
+                          : "text-[var(--tone-error)]"
                       )}
                     >
                       <span
                         className={cn(
                           "h-1.5 w-1.5 rounded-full",
-                          allOk ? "bg-[var(--tone-success)]" : "bg-[var(--tone-warning)]"
+                          outcome === "passed"
+                            ? "bg-[var(--tone-success)]"
+                            : outcome === "partial"
+                            ? "bg-[var(--tone-warning)]"
+                            : "bg-[var(--tone-error)]"
                         )}
                       />
-                      <span>{allOk ? "Passed" : "Partial"}</span>
+                      <span>
+                        {outcome === "passed"
+                          ? "Passed"
+                          : outcome === "partial"
+                          ? "Partial"
+                          : "Failed"}
+                      </span>
                     </span>
                     <div className="flex items-center gap-3 text-[11.5px] text-[var(--text-muted)]">
                       <span className="tabular-nums-ui">{formatDuration(totalSec)}</span>
@@ -560,9 +614,15 @@ export function HistoryView({
         <div className="mt-5 pb-6 space-y-5">
           {filteredShots.length === 0 ? (
             <div className="relative overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-sidebar)] px-4 py-14 text-center">
-              <DitherTexture
-                variant="sidebar"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-55"
+              <div
+                aria-hidden="true"
+                className="chrome-dither pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-55"
+                style={{
+                  maskImage:
+                    "linear-gradient(to top, black 0%, rgba(0, 0, 0, 0.45) 55%, transparent 100%)",
+                  WebkitMaskImage:
+                    "linear-gradient(to top, black 0%, rgba(0, 0, 0, 0.45) 55%, transparent 100%)",
+                }}
               />
               <div className="relative z-10 mx-auto flex flex-col items-center">
                 <div className="flex items-center gap-3 text-[var(--text-subtle)]/55">
@@ -633,7 +693,18 @@ export function HistoryView({
    SCHEDULE VIEW
 =========================== */
 
-type ServerRegion = "asia" | "europe" | "america";
+export type ServerRegion = "asia" | "europe" | "america";
+
+function parseScheduleServerRegion(
+  raw: string | null | undefined
+): ServerRegion | null {
+  if (!raw) return null;
+  const lower = raw.trim().toLowerCase();
+  if (lower === "asia") return "asia";
+  if (lower === "europe" || lower === "eu") return "europe";
+  if (lower === "america" || lower === "na" || lower === "us") return "america";
+  return null;
+}
 
 const REGION_OFFSET_HOURS: Record<ServerRegion, { label: string; utcOffset: number }> = {
   asia: { label: "Asia (UTC+8)", utcOffset: 8 },
@@ -718,17 +789,30 @@ function computeGameReset(gameId: GameId, region: ServerRegion, now: Date) {
 interface ScheduleViewProps {
   schedule: ScheduleInfo | null;
   onScheduleUpdated: (next: ScheduleInfo) => void;
+  serverRegion?: ServerRegion;
+  onServerRegionChange?: (r: ServerRegion) => void;
 }
 
 export function ScheduleView({
   schedule,
   onScheduleUpdated,
+  serverRegion,
+  onServerRegionChange,
 }: ScheduleViewProps) {
-  const [region, setRegion] = useState<ServerRegion>(() => {
-    const saved = localStorage.getItem("halcyon.region.v1");
-    if (saved === "asia" || saved === "europe" || saved === "america") return saved;
-    return "asia";
+  const [localRegion, setLocalRegion] = useState<ServerRegion>(() => {
+    try {
+      return (
+        parseScheduleServerRegion(
+          localStorage.getItem("halcyon.widget.serverRegion")
+        ) ??
+        parseScheduleServerRegion(localStorage.getItem("halcyon.region.v1")) ??
+        "asia"
+      );
+    } catch {
+      return "asia";
+    }
   });
+  const region: ServerRegion = serverRegion ?? localRegion;
   const nowMs = useLiveSecondClock(true);
   const now = useMemo(() => new Date(nowMs), [nowMs]);
   const [mode, setMode] = useState<"daily" | "logon" | "manual">(
@@ -769,8 +853,14 @@ export function ScheduleView({
   const routineMissing = mode !== "manual" && targetKind === "routine" && !routineId;
 
   const handleRegionChange = (next: ServerRegion) => {
-    setRegion(next);
-    localStorage.setItem("halcyon.region.v1", next);
+    setLocalRegion(next);
+    try {
+      localStorage.setItem("halcyon.widget.serverRegion", next);
+      localStorage.setItem("halcyon.region.v1", next);
+    } catch {
+      // ignore storage errors
+    }
+    onServerRegionChange?.(next);
   };
 
   const regionResetInfo = computeNextResetAtUtcHour(
@@ -837,9 +927,15 @@ export function ScheduleView({
 
         {/* Server reset countdowns */}
         <section className="surface-dot-grid relative mt-6 overflow-hidden rounded-xl border border-white/[0.06] bg-[var(--bg-sidebar)] p-5 shadow-[inset_0_1px_0_var(--surface-highlight)]">
-          <DitherTexture
-            variant="sidebar"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-75"
+          <div
+            aria-hidden="true"
+            className="chrome-dither pointer-events-none absolute inset-x-0 bottom-0 h-28 w-full opacity-75"
+            style={{
+              maskImage:
+                "linear-gradient(to top, black 0%, rgba(0, 0, 0, 0.45) 55%, transparent 100%)",
+              WebkitMaskImage:
+                "linear-gradient(to top, black 0%, rgba(0, 0, 0, 0.45) 55%, transparent 100%)",
+            }}
           />
           <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -1360,6 +1456,23 @@ function UpdateMatrixProgress({
   );
 }
 
+type BotCardStatus = "update_available" | "up_to_date" | "error" | "not_installed";
+
+const BOT_STATUS_ORDER: Record<BotCardStatus, number> = {
+  update_available: 0,
+  up_to_date: 1,
+  error: 2,
+  not_installed: 3,
+};
+
+function classifyBotStatus(bot: BotUpdateInfo): BotCardStatus {
+  if (bot.error != null) return "error";
+  if (bot.update_available) return "update_available";
+  if (!bot.installed_version) return "not_installed";
+  if (bot.latest_version) return "up_to_date";
+  return "error";
+}
+
 interface UpdatesViewProps {
   updates: BotUpdateInfo[] | null;
   halcyonUpdate?: HalcyonUpdateInfo | null;
@@ -1367,6 +1480,7 @@ interface UpdatesViewProps {
   autoTranslate: boolean;
   botUpdateMethod: "silent" | "launcher";
   botUpdateMirror?: string;
+  enabledGames?: GameId[];
   onCheckUpdates: () => void;
 }
 
@@ -1377,10 +1491,12 @@ export function UpdatesView({
   autoTranslate,
   botUpdateMethod,
   botUpdateMirror,
+  enabledGames,
   onCheckUpdates,
 }: UpdatesViewProps) {
   const [showOriginal, setShowOriginal] = useState<Record<string, boolean>>({});
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
+  const [showOtherBots, setShowOtherBots] = useState(false);
   const manualCheckPendingRef = useRef(false);
   const prevCheckingRef = useRef(checking);
   const {
@@ -1397,8 +1513,56 @@ export function UpdatesView({
     : undefined;
   const batchPaused = Boolean(activeBatchItem?.paused);
 
-  const needsUpdate = (updates ?? []).filter((b) => b.update_available);
-  const upToDate = (updates ?? []).filter((b) => !b.update_available);
+  const enabledGameSet = useMemo(
+    () => (enabledGames ? new Set<string>(enabledGames) : null),
+    [enabledGames]
+  );
+
+  const { selectedBots, otherBots } = useMemo(() => {
+    const all = updates ?? [];
+    const sortBots = (list: BotUpdateInfo[]) =>
+      [...list].sort((a, b) => {
+        const diff =
+          BOT_STATUS_ORDER[classifyBotStatus(a)] -
+          BOT_STATUS_ORDER[classifyBotStatus(b)];
+        if (diff !== 0) return diff;
+        return a.bot_name.localeCompare(b.bot_name);
+      });
+
+    if (!enabledGameSet) {
+      return { selectedBots: sortBots(all), otherBots: [] as BotUpdateInfo[] };
+    }
+    const sel: BotUpdateInfo[] = [];
+    const oth: BotUpdateInfo[] = [];
+    for (const bot of all) {
+      if (enabledGameSet.has(bot.id)) {
+        sel.push(bot);
+      } else {
+        oth.push(bot);
+      }
+    }
+    return { selectedBots: sortBots(sel), otherBots: sortBots(oth) };
+  }, [updates, enabledGameSet]);
+
+  const selectedBotCounts = useMemo(() => {
+    let updateAvailable = 0;
+    let upToDate = 0;
+    let error = 0;
+    let notInstalled = 0;
+    for (const bot of selectedBots) {
+      const status = classifyBotStatus(bot);
+      if (status === "update_available") updateAvailable += 1;
+      else if (status === "up_to_date") upToDate += 1;
+      else if (status === "error") error += 1;
+      else notInstalled += 1;
+    }
+    return { updateAvailable, upToDate, error, notInstalled };
+  }, [selectedBots]);
+
+  const selectedNeedsUpdate = useMemo(
+    () => selectedBots.filter((b) => classifyBotStatus(b) === "update_available"),
+    [selectedBots]
+  );
 
   useEffect(() => {
     const wasChecking = prevCheckingRef.current;
@@ -1407,16 +1571,23 @@ export function UpdatesView({
     if (!wasChecking || checking || !manualCheckPendingRef.current) return;
     manualCheckPendingRef.current = false;
 
-    if (!updates) return;
-
     const appHasUpdate = Boolean(halcyonUpdate?.update_available);
-    const botUpdateCount = updates.filter((b) => b.update_available).length;
-    const errorCount = updates.filter((b) => Boolean(b.error)).length;
+    const botUpdateCount = updates ? selectedNeedsUpdate.length : 0;
+    const botErrorCount = updates
+      ? selectedBots.filter((b) => b.error != null).length
+      : 0;
+    const botsIncomplete =
+      !updates || (selectedBots.length > 0 && botErrorCount > 0);
+    const halcyonIncomplete = !halcyonUpdate || Boolean(halcyonUpdate.error);
 
     if (appHasUpdate || botUpdateCount > 0) {
       const parts: string[] = [];
-      if (appHasUpdate && halcyonUpdate?.latest_version) {
-        parts.push(`Halcyon v${halcyonUpdate.latest_version}`);
+      if (appHasUpdate) {
+        parts.push(
+          halcyonUpdate?.latest_version
+            ? `Halcyon v${halcyonUpdate.latest_version}`
+            : "Halcyon"
+        );
       }
       if (botUpdateCount > 0) {
         parts.push(
@@ -1427,22 +1598,27 @@ export function UpdatesView({
         category: "Updates",
         description: `${parts.join(" and ")} ${parts.length > 1 || botUpdateCount > 1 ? "are" : "is"} ready to install.`,
       });
-    } else if (errorCount > 0 && errorCount === updates.length) {
+    } else if (botsIncomplete || halcyonIncomplete) {
       halcyonToast.warning("Update check incomplete", {
         category: "Updates",
-        description:
-          "GitHub Releases could not be reached for your bots. Check your connection or rate limit.",
+        description: !updates
+          ? "Automation bot releases could not be checked. Check your connection or rate limit."
+          : "GitHub Releases could not be reached for all targets. Check your connection or rate limit.",
       });
     } else {
-      const versionTag = halcyonUpdate?.current_version
+      const versionTag = halcyonUpdate.current_version
         ? `Halcyon v${halcyonUpdate.current_version}`
         : "Halcyon";
+      const description =
+        selectedBots.length > 0
+          ? `Checked ${versionTag} and ${selectedBots.length} automation ${selectedBots.length === 1 ? "bot" : "bots"} against GitHub Releases.`
+          : `${versionTag} is up to date against GitHub Releases.`;
       halcyonToast.success("Everything is up to date", {
         category: "Updates",
-        description: `Checked ${versionTag} and ${updates.length} automation ${updates.length === 1 ? "bot" : "bots"} against GitHub Releases.`,
+        description,
       });
     }
-  }, [checking, updates, halcyonUpdate]);
+  }, [checking, updates, halcyonUpdate, selectedBots, selectedNeedsUpdate]);
 
   const handleManualCheckUpdates = () => {
     if (checking || batchUpdating) return;
@@ -1451,9 +1627,9 @@ export function UpdatesView({
   };
 
   const handleUpdateAllBots = () => {
-    if (batchUpdating || needsUpdate.length === 0) return;
+    if (batchUpdating || selectedNeedsUpdate.length === 0) return;
     void runBatchBotUpdateBackground({
-      targets: needsUpdate,
+      targets: selectedNeedsUpdate,
       method: botUpdateMethod,
       mirror: botUpdateMirror,
       onComplete: onCheckUpdates,
@@ -1464,11 +1640,7 @@ export function UpdatesView({
     setShowOriginal((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const isExpanded = (bot: BotUpdateInfo) => {
-    if (bot.id in expandedCards) return expandedCards[bot.id];
-    // Updates available default to expanded; up-to-date default to collapsed
-    return bot.update_available;
-  };
+  const isExpanded = (bot: BotUpdateInfo) => Boolean(expandedCards[bot.id]);
 
   const toggleExpand = (bot: BotUpdateInfo) => {
     const current = isExpanded(bot);
@@ -1509,127 +1681,162 @@ export function UpdatesView({
     });
   };
 
+  const totalReadyUpdates =
+    (halcyonUpdate?.update_available ? 1 : 0) + selectedNeedsUpdate.length;
+  const summaryStatus: "checking" | "updates" | "attention" | "up_to_date" | "unchecked" =
+    checking
+      ? "checking"
+      : totalReadyUpdates > 0
+      ? "updates"
+      : !halcyonUpdate && !updates
+      ? "unchecked"
+      : !halcyonUpdate ||
+        Boolean(halcyonUpdate.error) ||
+        !updates ||
+        selectedBotCounts.error > 0
+      ? "attention"
+      : "up_to_date";
+
   const renderBotCard = (bot: BotUpdateInfo) => {
     const accent = bot.id in GAMES ? GAMES[bot.id as GameId].accent : "#8b8b99";
+    const status = classifyBotStatus(bot);
     const expanded = isExpanded(bot);
     const useOriginal = showOriginal[bot.id] ?? !autoTranslate;
-    const isMissing = !bot.installed_version && !bot.error;
+    const isUpdatingThisBot = updatingBotKeys.has(bot.id) && !batchUpdating;
     const botItem = backgroundItems.find((item) => item.key === bot.id);
     const botPaused = Boolean(botItem?.paused);
+    const hasNotes = Boolean(bot.notes_en || bot.notes);
+    const canInstallOrUpdate =
+      status === "update_available" || status === "not_installed";
 
     return (
       <div
         key={bot.id}
-        className="surface-card card-interactive rounded-xl overflow-hidden"
+        className={cn(
+          "surface-card rounded-xl overflow-hidden flex flex-col justify-between transition-colors",
+          status === "update_available" && "border-[#d6b46a]/35",
+          status === "error" && "border-[#d6b46a]/20",
+          (expanded || isUpdatingThisBot) && "md:col-span-2"
+        )}
       >
-        <div className="flex items-center justify-between gap-4 px-4 py-3">
-          <button
-            type="button"
-            onClick={() => toggleExpand(bot)}
-            className="flex flex-1 items-start gap-3 text-left min-w-0"
-          >
-            <ChevronDown
-              className={cn(
-                "mt-1 h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)] transition-transform duration-150",
-                expanded ? "" : "-rotate-90"
-              )}
-            />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
+        <div className="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
+          {/* Top identity + truthful status pill */}
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0">
                 <span
                   className="h-2 w-2 shrink-0 rounded-full"
                   style={{ backgroundColor: accent }}
                 />
-                <span className="text-[14px] font-medium text-[var(--text-primary)]">
+                <span className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">
                   {bot.bot_name}
                 </span>
-                <span className="text-[12px] text-[var(--text-subtle)]">
+                <span className="text-[11.5px] text-[var(--text-subtle)] truncate">
                   {bot.game_name}
                 </span>
               </div>
 
-              <div className="font-mono-tech tabular-nums-ui mt-1.5 flex flex-wrap items-center gap-2.5 text-[12px]">
-                {bot.update_available && bot.installed_version && bot.latest_version ? (
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="text-[var(--text-muted)]">
-                      {bot.installed_version}
-                    </span>
-                    <span className="text-[var(--text-subtle)]">→</span>
-                    <span className="font-medium text-[#d6b46a]">
-                      {bot.latest_version}
-                    </span>
+              <div className="shrink-0">
+                {status === "update_available" ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[#d6b46a]/30 bg-[#d6b46a]/12 px-2 py-0.5 text-[10.5px] font-medium text-[#e5bf6a]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#e5bf6a]" />
+                    <span>Update available</span>
+                  </span>
+                ) : status === "up_to_date" ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[#7fd19c]/25 bg-[#7fd19c]/10 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-success)]">
+                    <CheckCircle2 className="h-2.5 w-2.5" />
+                    <span>Up to date</span>
+                  </span>
+                ) : status === "error" ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[#d6b46a]/25 bg-[#d6b46a]/10 px-2 py-0.5 text-[10.5px] font-medium text-[#e5bf6a]">
+                    <AlertCircle className="h-2.5 w-2.5" />
+                    <span>Check failed</span>
                   </span>
                 ) : (
-                  <>
-                    <span className="text-[var(--text-muted)]">
-                      Installed:{" "}
-                      <span className="text-[var(--text-primary)]">
-                        {bot.installed_version ?? "Not installed"}
-                      </span>
-                    </span>
-                    <span className="text-[var(--text-muted)]">
-                      Latest:{" "}
-                      <span className="text-[var(--text-primary)]">
-                        {bot.latest_version ?? "—"}
-                      </span>
-                    </span>
-                  </>
-                )}
-                {bot.published_at && (
-                  <span className="text-[var(--text-subtle)]">
-                    · {formatClockTime(bot.published_at)}
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glyph-well)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-subtle)]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-subtle)]/70" />
+                    <span>Not installed</span>
                   </span>
                 )}
               </div>
             </div>
-          </button>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {bot.error ? (
-              <span className="status-pill-subtle border-[#d6b46a]/25 bg-[#d6b46a]/10 text-[#d6b46a]">
-                <AlertCircle className="h-3 w-3" />
-                {bot.error.toLowerCase().includes("rate limit")
-                  ? "Rate limited"
-                  : "Offline"}
-              </span>
-            ) : isMissing ? (
-              <span className="status-pill-subtle bg-[var(--bg-elevated)] text-[var(--text-muted)]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-subtle)]" />
-                <span>Not installed</span>
-              </span>
-            ) : bot.update_available ? (
-              <span className="status-pill-subtle border-[#d6b46a]/30 bg-[#d6b46a]/10 text-[#d6b46a]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#d6b46a]" />
-                <span>Update available</span>
-              </span>
-            ) : bot.latest_version ? (
-              <span className="status-pill-subtle border-[#82be90]/25 bg-[#82be90]/10 text-[#82be90]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#82be90]" />
-                <span>Up to date</span>
-              </span>
-            ) : null}
+            {/* Version + release date metadata */}
+            <div className="font-mono-tech tabular-nums-ui flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[var(--text-muted)]">
+              {status === "update_available" &&
+              bot.installed_version &&
+              bot.latest_version ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span>{bot.installed_version}</span>
+                  <span className="text-[var(--text-subtle)]">→</span>
+                  <span className="font-medium text-[#e5bf6a]">
+                    {bot.latest_version}
+                  </span>
+                </span>
+              ) : bot.installed_version ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="text-[var(--text-primary)]">
+                    {bot.installed_version}
+                  </span>
+                  {bot.latest_version &&
+                    bot.latest_version !== bot.installed_version && (
+                      <span className="text-[var(--text-subtle)]">
+                        · Latest {bot.latest_version}
+                      </span>
+                    )}
+                </span>
+              ) : bot.latest_version ? (
+                <span>Latest {bot.latest_version}</span>
+              ) : (
+                <span className="text-[var(--text-subtle)]">
+                  Latest version unavailable
+                </span>
+              )}
+              {bot.published_at && (
+                <span className="text-[var(--text-subtle)]">
+                  · {formatClockTime(bot.published_at)}
+                </span>
+              )}
+            </div>
 
-            {(bot.update_available || isMissing) && (
+            {bot.error && (
+              <div
+                className="text-[11.5px] text-[#e5bf6a]/90 truncate"
+                title={bot.error}
+              >
+                {bot.error}
+              </div>
+            )}
+          </div>
+
+          {/* Crisp per-bot actions */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {canInstallOrUpdate && (
               <motion.button
                 type="button"
                 disabled={updatingBotKeys.has(bot.id)}
                 whileTap={updatingBotKeys.has(bot.id) ? undefined : { scale: 0.97 }}
                 transition={snappySpring}
                 onClick={() => handleRunUpdater(bot)}
-                className="btn-tactile inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 text-[12px] font-medium text-[var(--btn-primary-text)] transition-colors hover:bg-[var(--btn-primary-hover)] disabled:opacity-60"
+                className={cn(
+                  "inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium transition-colors disabled:opacity-60",
+                  status === "update_available"
+                    ? "btn-tactile bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)]"
+                    : "btn-press border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+                )}
               >
                 {updatingBotKeys.has(bot.id) ? (
                   <>
                     <PixelLoader
                       variant="downloading"
-                      size={13}
+                      size={12}
                       color="currentColor"
                       paused={botPaused}
                     />
                     <span>
                       {botPaused
                         ? "Paused"
-                        : isMissing
+                        : status === "not_installed"
                         ? "Installing…"
                         : "Updating…"}
                     </span>
@@ -1637,16 +1844,33 @@ export function UpdatesView({
                 ) : (
                   <>
                     <Download className="h-3 w-3" />
-                    <span>{isMissing ? "Install" : "Update"}</span>
+                    <span>{status === "not_installed" ? "Install" : "Update"}</span>
                   </>
                 )}
               </motion.button>
             )}
 
+            {hasNotes && (
+              <button
+                type="button"
+                onClick={() => toggleExpand(bot)}
+                aria-expanded={expanded}
+                className="btn-press inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <ChevronDown
+                  className={cn(
+                    "h-3 w-3 text-[var(--text-subtle)] transition-transform duration-150",
+                    expanded ? "" : "-rotate-90"
+                  )}
+                />
+                <span>Release notes</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => handleOpenRelease(bot.release_url)}
-              className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              className="btn-press inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             >
               <span>Release</span>
               <ExternalLink className="h-3 w-3" />
@@ -1655,7 +1879,7 @@ export function UpdatesView({
         </div>
 
         <AnimatePresence initial={false}>
-          {updatingBotKeys.has(bot.id) && !batchUpdating && (
+          {isUpdatingThisBot && (
             <motion.div
               key="bot-update-progress"
               variants={collapseRevealVariants}
@@ -1684,42 +1908,34 @@ export function UpdatesView({
           )}
         </AnimatePresence>
 
-        {(bot.error || bot.notes_en || bot.notes) && (
+        {hasNotes && (
           <div className="collapsible-grid" data-open={expanded}>
             <div>
-              <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
-                {bot.error && (
-                  <div className="text-[12px] text-[#d6b46a]">{bot.error}</div>
-                )}
-
-                {(bot.notes_en || bot.notes) && (
-                  <div>
-                    {bot.notes_en && bot.notes && (
-                      <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-subtle)]">
-                        <span className="inline-flex items-center gap-1.5">
-                          <Languages className="h-3 w-3" />
-                          <span>
-                            {useOriginal
-                              ? "Original release notes"
-                              : "Auto-translated to English"}
-                          </span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => toggleOriginal(bot.id)}
-                          className="btn-press text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2"
-                        >
-                          {useOriginal ? "Show English" : "Show original"}
-                        </button>
-                      </div>
-                    )}
-                    <ReleaseNotesBody
-                      text={(useOriginal ? bot.notes : bot.notes_en ?? bot.notes) ?? ""}
-                      accent={accent}
-                      onOpenUrl={handleOpenRelease}
-                    />
+              <div className="border-t border-[var(--border-subtle)] px-3.5 pb-3.5 pt-3">
+                {bot.notes_en && bot.notes && (
+                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--text-subtle)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Languages className="h-3 w-3" />
+                      <span>
+                        {useOriginal
+                          ? "Original release notes"
+                          : "Auto-translated to English"}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => toggleOriginal(bot.id)}
+                      className="btn-press text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-2"
+                    >
+                      {useOriginal ? "Show English" : "Show original"}
+                    </button>
                   </div>
                 )}
+                <ReleaseNotesBody
+                  text={(useOriginal ? bot.notes : bot.notes_en ?? bot.notes) ?? ""}
+                  accent={accent}
+                  onOpenUrl={handleOpenRelease}
+                />
               </div>
             </div>
           </div>
@@ -1730,33 +1946,78 @@ export function UpdatesView({
 
   return (
     <div className="flex-1 overflow-y-auto px-7 py-6 animate-panel-enter">
-      <div className="max-w-[740px]">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h1 className="text-[22px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
-              Updates
-            </h1>
+      <div className="max-w-[900px]">
+        {/* Header & compact status summary */}
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-[22px] font-medium tracking-[-0.025em] text-[var(--text-primary)]">
+                Updates
+              </h1>
+              <span
+                className={cn(
+                  "status-pill-subtle tabular-nums-ui",
+                  summaryStatus === "updates"
+                    ? "border-[#d6b46a]/30 bg-[#d6b46a]/12 text-[#e5bf6a]"
+                    : summaryStatus === "up_to_date"
+                    ? "border-[#7fd19c]/25 bg-[#7fd19c]/10 text-[var(--tone-success)]"
+                    : summaryStatus === "attention"
+                    ? "border-[#d6b46a]/25 bg-[#d6b46a]/10 text-[#e5bf6a]"
+                    : "bg-[var(--bg-elevated)] text-[var(--text-muted)]"
+                )}
+              >
+                {summaryStatus === "checking" ? (
+                  <>
+                    <PixelLoader variant="verifying" size={10} color="currentColor" />
+                    <span>Checking releases…</span>
+                  </>
+                ) : summaryStatus === "updates" ? (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#e5bf6a]" />
+                    <span>
+                      {totalReadyUpdates}{" "}
+                      {totalReadyUpdates === 1 ? "update" : "updates"} ready
+                    </span>
+                  </>
+                ) : summaryStatus === "up_to_date" ? (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-success)]" />
+                    <span>Everything up to date</span>
+                  </>
+                ) : summaryStatus === "attention" ? (
+                  <>
+                    <AlertCircle className="h-3 w-3" />
+                    <span>Check incomplete</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-subtle)]" />
+                    <span>Not checked</span>
+                  </>
+                )}
+              </span>
+            </div>
             <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-              Check Halcyon, game clients, and your automation bots against the latest releases.
+              Track Halcyon, game clients, and automation bots for your selected games.
             </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {botUpdateMethod === "silent" && needsUpdate.length >= 2 && (
+            {botUpdateMethod === "silent" && selectedNeedsUpdate.length >= 2 && (
               <motion.button
                 type="button"
                 disabled={batchUpdating || checking}
                 whileTap={batchUpdating || checking ? undefined : { scale: 0.97 }}
                 transition={snappySpring}
                 onClick={handleUpdateAllBots}
-                className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#d6b46a]/35 bg-[#d6b46a]/12 px-3.5 text-[12.5px] font-medium text-[#d6b46a] transition-colors hover:bg-[#d6b46a]/18 disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#d6b46a]/35 bg-[#d6b46a]/12 px-3.5 text-[12.5px] font-medium text-[#e5bf6a] transition-colors hover:bg-[#d6b46a]/18 disabled:opacity-50"
               >
                 {batchUpdating ? (
                   <>
                     <PixelLoader
                       variant="downloading"
                       size={13}
-                      color="#d6b46a"
+                      color="#e5bf6a"
                       paused={batchPaused}
                     />
                     <span>{batchPaused ? "Paused" : "Updating all…"}</span>
@@ -1764,7 +2025,9 @@ export function UpdatesView({
                 ) : (
                   <>
                     <Download className="h-3.5 w-3.5" />
-                    <span className="tabular-nums-ui">Update all ({needsUpdate.length})</span>
+                    <span className="tabular-nums-ui">
+                      Update all ({selectedNeedsUpdate.length})
+                    </span>
                   </>
                 )}
               </motion.button>
@@ -1785,7 +2048,7 @@ export function UpdatesView({
               ) : (
                 <>
                   <RefreshCw className="h-3.5 w-3.5" />
-                  <span>Check for updates</span>
+                  <span>Check all</span>
                 </>
               )}
             </motion.button>
@@ -1838,17 +2101,18 @@ export function UpdatesView({
           </div>
         )}
 
-        {/* Halcyon App status card (expandable patch notes just like bot cards) */}
+        {/* Hero Halcyon Release Card */}
         {(() => {
-          const halcyonVersion = halcyonUpdate?.current_version ?? "0.6.15";
-          const halcyonLatest = halcyonUpdate?.latest_version ?? halcyonVersion;
-          const halcyonNotes =
-            halcyonUpdate?.release_notes ||
-            "### Highlights\n- **ZZZ Daily Routine Modules & Config Tab Save Persistence (All Bots)** — Fixed ZZZ (`OneDragon`) fresh installs rendering empty Daily Routine Modules and silently skipping `charge_plan.yml` on Save; Halcyon now seeds default `_group.yml` / `charge_plan.yml` modules, parses `.cmd` wrapper targets (`run_zzz_onedragon.cmd` / `run_hsr_dailies.cmd`), fixes Star Rail (`March7thAssistant`) Target stage saves when `instance_names:` is missing, and re-syncs Config tab state from disk after every Save.\n- **Zero Re-Prompt Chinese ToS Across ZZZ, Star Rail & Genshin** — Automatically mirrors already-accepted non-`zh-cn` miHoYo SDK Terms of Service registry keys into their Unity-hashed `_zh-cn` counterparts before launching in Simplified Chinese (in both Rust and `run_gacha_dailies.ps1` v12) so first-time Chinese bot runs never stall on the ToS dialog.";
+          const installedVersion = halcyonUpdate?.current_version ?? null;
+          const latestVersion = halcyonUpdate?.latest_version ?? null;
+          const hasHalcyonNotes = Boolean(halcyonUpdate?.release_notes);
+          const hasHalcyonDetails = Boolean(
+            halcyonUpdate?.release_notes || halcyonUpdate?.error
+          );
           const halcyonExpanded =
             "__halcyon__" in expandedCards
               ? expandedCards["__halcyon__"]
-              : Boolean(halcyonUpdate?.update_available);
+              : false;
           const halcyonItem = backgroundItems.find(
             (item) => item.key === "halcyon:self-update"
           );
@@ -1860,10 +2124,15 @@ export function UpdatesView({
             }));
 
           return (
-            <section className="surface-card surface-dot-grid card-interactive relative mt-5 rounded-xl overflow-hidden">
+            <section
+              className={cn(
+                "surface-card surface-dot-grid relative mt-5 rounded-xl overflow-hidden",
+                halcyonUpdate?.update_available && "border-[#d6b46a]/35"
+              )}
+            >
               <div
                 aria-hidden="true"
-                className="chrome-dither pointer-events-none absolute right-0 top-0 h-24 w-48 max-w-[55%] opacity-[0.26]"
+                className="chrome-dither pointer-events-none absolute right-0 top-0 h-28 w-56 max-w-[55%] opacity-[0.26]"
                 style={{
                   maskImage:
                     "radial-gradient(ellipse 86% 84% at 100% 0%, black 0%, rgba(0,0,0,0.45) 45%, transparent 78%)",
@@ -1871,37 +2140,66 @@ export function UpdatesView({
                     "radial-gradient(ellipse 86% 84% at 100% 0%, black 0%, rgba(0,0,0,0.45) 45%, transparent 78%)",
                 }}
               />
-              <div className="relative z-10 flex items-center justify-between gap-4 px-4 py-3.5">
-                <button
-                  type="button"
-                  onClick={toggleHalcyonExpand}
-                  className="flex flex-1 items-start gap-3 text-left min-w-0"
-                >
-                  <ChevronDown
-                    className={cn(
-                      "mt-2 h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)] transition-transform duration-150",
-                      halcyonExpanded ? "" : "-rotate-90"
-                    )}
-                  />
-                  <HalcyonLogo size={32} className="shrink-0 mt-0.5" />
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-4 px-4 py-4">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-icon-well)]">
+                    <HalcyonLogo size={28} />
+                  </div>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-brand text-[14.5px] font-semibold text-[var(--text-primary)]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-brand text-[15px] font-semibold text-[var(--text-primary)]">
                         Halcyon
                       </span>
                       <span className="text-[12px] text-[var(--text-subtle)]">
                         Desktop hub
                       </span>
+                      {checking ? (
+                        <span className="status-pill-subtle bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                          <PixelLoader
+                            variant="verifying"
+                            size={10}
+                            color="currentColor"
+                          />
+                          <span>Checking...</span>
+                        </span>
+                      ) : !halcyonUpdate ? (
+                        <span className="status-pill-subtle bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-subtle)]" />
+                          <span>Not checked</span>
+                        </span>
+                      ) : halcyonUpdate.error ? (
+                        <span className="status-pill-subtle border-[#d6b46a]/25 bg-[#d6b46a]/10 text-[#e5bf6a]">
+                          <AlertCircle className="h-3 w-3" />
+                          <span>
+                            {halcyonUpdate.error.toLowerCase().includes("rate limit")
+                              ? "Rate limited"
+                              : "Offline"}
+                          </span>
+                        </span>
+                      ) : halcyonUpdate.update_available ? (
+                        <span className="status-pill-subtle border-[#d6b46a]/35 bg-[#d6b46a]/12 text-[#e5bf6a]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#e5bf6a]" />
+                          <span>Update available</span>
+                        </span>
+                      ) : (
+                        <span className="status-pill-subtle border-[#7fd19c]/25 bg-[#7fd19c]/10 text-[var(--tone-success)]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-success)]" />
+                          <span>Up to date</span>
+                        </span>
+                      )}
                     </div>
-                    <div className="font-mono-tech tabular-nums-ui mt-1 flex flex-wrap items-center gap-2.5 text-[12px]">
-                      {halcyonUpdate?.update_available ? (
+
+                    <div className="font-mono-tech tabular-nums-ui mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px]">
+                      {halcyonUpdate?.update_available &&
+                      installedVersion &&
+                      latestVersion ? (
                         <span className="inline-flex items-center gap-1.5">
                           <span className="text-[var(--text-muted)]">
-                            v{halcyonVersion}
+                            v{installedVersion}
                           </span>
                           <span className="text-[var(--text-subtle)]">→</span>
-                          <span className="font-medium text-[#d6b46a]">
-                            v{halcyonLatest}
+                          <span className="font-medium text-[#e5bf6a]">
+                            v{latestVersion}
                           </span>
                         </span>
                       ) : (
@@ -1909,13 +2207,13 @@ export function UpdatesView({
                           <span className="text-[var(--text-muted)]">
                             Installed:{" "}
                             <span className="text-[var(--text-primary)]">
-                              v{halcyonVersion}
+                              {installedVersion ? `v${installedVersion}` : "—"}
                             </span>
                           </span>
                           <span className="text-[var(--text-muted)]">
                             Latest:{" "}
                             <span className="text-[var(--text-primary)]">
-                              v{halcyonLatest}
+                              {latestVersion ? `v${latestVersion}` : "—"}
                             </span>
                           </span>
                         </>
@@ -1927,20 +2225,9 @@ export function UpdatesView({
                       )}
                     </div>
                   </div>
-                </button>
+                </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  {halcyonUpdate?.update_available ? (
-                    <span className="status-pill-subtle tabular-nums-ui border-[#d6b46a]/30 bg-[#d6b46a]/12 text-[#d6b46a]">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#d6b46a]" />
-                      <span>v{halcyonUpdate.latest_version} ready</span>
-                    </span>
-                  ) : (
-                    <span className="status-pill-subtle border-[#82be90]/25 bg-[#82be90]/10 text-[#82be90]">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#82be90]" />
-                      <span>Up to date</span>
-                    </span>
-                  )}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {halcyonUpdate?.update_available && (
                     <motion.button
                       type="button"
@@ -1963,11 +2250,29 @@ export function UpdatesView({
                       ) : (
                         <>
                           <Download className="h-3 w-3" />
-                          <span>Update</span>
+                          <span>Update now</span>
                         </>
                       )}
                     </motion.button>
                   )}
+
+                  {hasHalcyonDetails && (
+                    <button
+                      type="button"
+                      onClick={toggleHalcyonExpand}
+                      aria-expanded={halcyonExpanded}
+                      className="btn-press inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    >
+                      <ChevronDown
+                        className={cn(
+                          "h-3 w-3 text-[var(--text-subtle)] transition-transform duration-150",
+                          halcyonExpanded ? "" : "-rotate-90"
+                        )}
+                      />
+                      <span>{hasHalcyonNotes ? "Release notes" : "Details"}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() =>
@@ -2017,85 +2322,144 @@ export function UpdatesView({
                 )}
               </AnimatePresence>
 
-              <div className="collapsible-grid" data-open={halcyonExpanded}>
-                <div>
-                  <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
-                    {halcyonUpdate?.error && (
-                      <div className="mb-2 text-[12px] text-[#d6b46a]">
-                        {halcyonUpdate.error}
-                      </div>
-                    )}
-                    <ReleaseNotesBody
-                      text={halcyonNotes}
-                      accent="#d6b46a"
-                      onOpenUrl={handleOpenRelease}
-                    />
+              {hasHalcyonDetails && (
+                <div className="collapsible-grid" data-open={halcyonExpanded}>
+                  <div>
+                    <div className="border-t border-[var(--border-subtle)] px-4 pb-4 pt-3">
+                      {halcyonUpdate?.error && (
+                        <div className="mb-2 text-[12px] text-[#e5bf6a]">
+                          {halcyonUpdate.error}
+                        </div>
+                      )}
+                      {halcyonUpdate?.release_notes && (
+                        <ReleaseNotesBody
+                          text={halcyonUpdate.release_notes}
+                          accent="#d6b46a"
+                          onOpenUrl={handleOpenRelease}
+                        />
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
             </section>
           );
         })()}
 
         {/* Game Clients */}
-        <GameClientsUpdatesSection />
+        <GameClientsUpdatesSection enabledGames={enabledGames} />
 
-        {/* Bot Releases */}
-        <div className="mt-6 space-y-5 pb-6">
+        {/* Automation Bots */}
+        <section className="mt-6 pb-6">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                Automation Bots
+              </h2>
+              <p className="text-[11.5px] text-[var(--text-muted)]">
+                GitHub release checks and one-click updates for your selected games.
+              </p>
+            </div>
+
+            {updates && selectedBots.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums-ui">
+                {selectedBotCounts.updateAvailable > 0 && (
+                  <span className="status-pill-subtle border-[#d6b46a]/30 bg-[#d6b46a]/12 text-[#e5bf6a]">
+                    {selectedBotCounts.updateAvailable}{" "}
+                    {selectedBotCounts.updateAvailable === 1 ? "update" : "updates"}
+                  </span>
+                )}
+                {selectedBotCounts.upToDate > 0 && (
+                  <span className="status-pill-subtle border-[#7fd19c]/25 bg-[#7fd19c]/10 text-[var(--tone-success)]">
+                    {selectedBotCounts.upToDate} up to date
+                  </span>
+                )}
+                {selectedBotCounts.error > 0 && (
+                  <span className="status-pill-subtle border-[#d6b46a]/25 bg-[#d6b46a]/10 text-[#e5bf6a]">
+                    {selectedBotCounts.error} failed
+                  </span>
+                )}
+                {selectedBotCounts.notInstalled > 0 && (
+                  <span className="status-pill-subtle bg-[var(--bg-elevated)] text-[var(--text-subtle)]">
+                    {selectedBotCounts.notInstalled} not installed
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
           {checking && !updates ? (
             <div className="space-y-3">
               <div className="surface-card surface-dot-grid flex items-center gap-2.5 rounded-xl px-4 py-3 text-[12px] text-[var(--text-muted)]">
                 <PixelLoader variant="verifying" size={14} color="#d6b46a" />
                 <span>Checking GitHub Releases for automation bots…</span>
               </div>
-              {[0, 1, 2].map((n) => (
-                <div
-                  key={n}
-                  className="surface-card rounded-xl p-4 space-y-3"
-                >
-                  <div className="flex items-start justify-between">
-                    <div className="space-y-2">
-                      <div className="skeleton-box h-4 w-40 rounded" />
-                      <div className="skeleton-box h-3 w-56 rounded" />
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {[0, 1, 2, 3].map((n) => (
+                  <div
+                    key={n}
+                    className="surface-card rounded-xl p-3.5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="skeleton-box h-3.5 w-32 rounded" />
+                      <div className="skeleton-box h-5 w-20 rounded-full" />
                     </div>
-                    <div className="flex items-center gap-2">
-                      <div className="skeleton-box h-6 w-20 rounded-full" />
-                      <div className="skeleton-box h-8 w-20 rounded-lg" />
+                    <div className="skeleton-box h-3 w-44 rounded" />
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <div className="skeleton-box h-7 w-20 rounded-lg" />
+                      <div className="skeleton-box h-7 w-16 rounded-lg" />
                     </div>
                   </div>
-                  <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 space-y-2">
-                    <div className="skeleton-box h-3 w-5/6 rounded" />
-                    <div className="skeleton-box h-3 w-2/3 rounded" />
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           ) : !updates ? (
-            <div className="surface-card surface-dot-grid rounded-xl px-5 py-10 text-center text-[13px] text-[var(--text-muted)]">
-              Click Check for updates to compare your installed bots with GitHub Releases.
+            <div className="surface-card surface-dot-grid rounded-xl px-5 py-8 text-center text-[12.5px] text-[var(--text-muted)]">
+              Click <strong className="text-[var(--text-primary)]">Check all</strong> to compare your installed automation bots with GitHub Releases.
+            </div>
+          ) : selectedBots.length === 0 ? (
+            <div className="surface-card rounded-xl px-5 py-7 text-center text-[12.5px] text-[var(--text-muted)]">
+              {enabledGames && enabledGames.length === 0
+                ? "No games are currently enabled in your sidebar. Turn on games in Settings → Games & Paths to track automation bots here."
+                : "No automation bots are available for your currently selected sidebar games."}
             </div>
           ) : (
-            <>
-              {needsUpdate.length > 0 && (
-                <div>
-                  <div className="mb-2.5 text-[11.5px] font-medium text-[var(--text-subtle)]">
-                    Updates available ({needsUpdate.length})
-                  </div>
-                  <div className="space-y-3">{needsUpdate.map(renderBotCard)}</div>
-                </div>
-              )}
-
-              {upToDate.length > 0 && (
-                <div>
-                  <div className="mb-2.5 text-[11.5px] font-medium text-[var(--text-subtle)]">
-                    Up to date ({upToDate.length})
-                  </div>
-                  <div className="space-y-2.5">{upToDate.map(renderBotCard)}</div>
-                </div>
-              )}
-            </>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {selectedBots.map(renderBotCard)}
+            </div>
           )}
-        </div>
+
+          {updates && otherBots.length > 0 && (
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={() => setShowOtherBots((prev) => !prev)}
+                aria-expanded={showOtherBots}
+                className="btn-press inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/70 px-3 py-1.5 text-[12px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-hairline)] hover:text-[var(--text-secondary)]"
+              >
+                <ChevronDown
+                  className={cn(
+                    "h-3.5 w-3.5 transition-transform duration-150",
+                    showOtherBots ? "" : "-rotate-90"
+                  )}
+                />
+                <span>
+                  {showOtherBots
+                    ? `Hide ${otherBots.length} other ${otherBots.length === 1 ? "game" : "games"} not in your sidebar`
+                    : `Show ${otherBots.length} other ${otherBots.length === 1 ? "game" : "games"} not in your sidebar`}
+                </span>
+              </button>
+
+              <div className="collapsible-grid" data-open={showOtherBots}>
+                <div>
+                  <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                    {otherBots.map(renderBotCard)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

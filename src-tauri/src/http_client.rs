@@ -445,6 +445,60 @@ pub fn patch_json(
     read_response(resp)
 }
 
+pub struct MultipartFile<'a> {
+    pub field_name: &'a str,
+    pub filename: &'a str,
+    pub mime: &'a str,
+    pub bytes: &'a [u8],
+}
+
+pub fn post_multipart_files(
+    url: &str,
+    headers: &[(&str, &str)],
+    fields: &[(&str, &str)],
+    files: &[MultipartFile<'_>],
+    timeout_secs: u64,
+) -> Result<HttpResponse, String> {
+    let now_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = BOUNDARY_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let boundary = format!("----HalcyonBoundary{now_nanos:x}{seq:x}");
+
+    let files_cap: usize = files
+        .iter()
+        .map(|f| f.bytes.len() + f.field_name.len() + f.filename.len() + f.mime.len() + 160)
+        .sum();
+    let fields_cap: usize = fields.iter().map(|(k, v)| k.len() + v.len() + 96).sum();
+    let mut body = Vec::with_capacity(files_cap + fields_cap + 128);
+
+    for &(name, value) in fields {
+        let safe_name = name.replace(['"', '\r', '\n'], "_");
+        let _ = write!(
+            body,
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{safe_name}\"\r\n\r\n{value}\r\n"
+        );
+    }
+
+    for file in files {
+        let safe_field = file.field_name.replace(['"', '\r', '\n'], "_");
+        let safe_filename = file.filename.replace(['"', '\r', '\n'], "_");
+        let safe_mime = file.mime.replace(['\r', '\n'], "");
+        let _ = write!(
+            body,
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{safe_field}\"; filename=\"{safe_filename}\"\r\nContent-Type: {safe_mime}\r\n\r\n"
+        );
+        body.extend_from_slice(file.bytes);
+        let _ = write!(body, "\r\n");
+    }
+
+    let _ = write!(body, "--{boundary}--\r\n");
+
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    post_bytes(url, headers, &content_type, &body, timeout_secs)
+}
+
 pub fn post_multipart(
     url: &str,
     headers: &[(&str, &str)],
@@ -455,35 +509,13 @@ pub fn post_multipart(
     file_bytes: &[u8],
     timeout_secs: u64,
 ) -> Result<HttpResponse, String> {
-    let now_nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = BOUNDARY_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let boundary = format!("----HalcyonBoundary{now_nanos:x}{seq:x}");
-
-    let safe_filename = filename.replace(['"', '\r', '\n'], "_");
-    let estimated_cap = file_bytes.len()
-        + fields.iter().map(|(k, v)| k.len() + v.len() + 96).sum::<usize>()
-        + 256;
-    let mut body = Vec::with_capacity(estimated_cap);
-
-    for &(name, value) in fields {
-        let _ = write!(
-            body,
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
-        );
-    }
-
-    let _ = write!(
-        body,
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{safe_filename}\"\r\nContent-Type: {file_mime}\r\n\r\n"
-    );
-    body.extend_from_slice(file_bytes);
-    let _ = write!(body, "\r\n--{boundary}--\r\n");
-
-    let content_type = format!("multipart/form-data; boundary={boundary}");
-    post_bytes(url, headers, &content_type, &body, timeout_secs)
+    let file = MultipartFile {
+        field_name: file_field,
+        filename,
+        mime: file_mime,
+        bytes: file_bytes,
+    };
+    post_multipart_files(url, headers, fields, &[file], timeout_secs)
 }
 
 pub fn download_to_file(

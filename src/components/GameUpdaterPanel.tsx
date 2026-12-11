@@ -951,6 +951,9 @@ export function useGameUpdaterState(gameId: GameId) {
   const [actionBusy, setActionBusy] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
   const checkedOnceRef = useRef<Set<string>>(new Set());
+  const currentGameIdRef = useRef<GameId>(gameId);
+  const reqIdRef = useRef(0);
+  currentGameIdRef.current = gameId;
 
   useEffect(() => {
     ensureGlobalUpdaterEvents();
@@ -964,31 +967,41 @@ export function useGameUpdaterState(gameId: GameId) {
   const refresh = useCallback(
     async (silent = false) => {
       if (!isTauriEnv()) return;
+      const targetGameId = gameId;
+      const reqId = ++reqIdRef.current;
       setChecking(true);
       setCheckError(null);
       try {
-        const res = await checkGameUpdate(gameId);
-        infoCache.set(gameId, res);
+        const res = await checkGameUpdate(targetGameId);
+        infoCache.set(targetGameId, res);
         notifyStore();
       } catch (err) {
         const msg = formatReadableActivityError(err, "Could not check for updates.");
-        setCheckError(msg);
+        if (currentGameIdRef.current === targetGameId && reqIdRef.current === reqId) {
+          setCheckError(msg);
+        }
         if (!silent) {
-          const gameName = GAMES[gameId]?.shortName ?? gameId;
+          const gameName = GAMES[targetGameId]?.shortName ?? targetGameId;
           halcyonToast.error(`${gameName} update check failed`, {
             category: "Updater",
             description: msg,
           });
         }
       } finally {
-        setChecking(false);
+        if (currentGameIdRef.current === targetGameId && reqIdRef.current === reqId) {
+          setChecking(false);
+        }
       }
     },
     [gameId]
   );
 
-  // Hydrate initial update status & last verify report once per gameId
+  // Reset per-game transient UI state and hydrate initial update status & last verify report
   useEffect(() => {
+    reqIdRef.current += 1;
+    setChecking(false);
+    setActionBusy(false);
+    setCheckError(null);
     if (!isTauriEnv()) return;
     if (!verifyCache.has(gameId)) {
       getGameVerifyReport(gameId)
@@ -1014,14 +1027,15 @@ export function useGameUpdaterState(gameId: GameId) {
   const runUpdate = useCallback(
     async (mode: "update" | "predownload" | "install", voicePacks?: string[]) => {
       if (!isTauriEnv()) return;
+      const targetGameId = gameId;
       setActionBusy(true);
       try {
-        clearRecentlyCompleted(gameId, false);
-        const nextJob = await startGameUpdate(gameId, mode, voicePacks);
-        jobCache.set(gameId, nextJob);
+        clearRecentlyCompleted(targetGameId, false);
+        const nextJob = await startGameUpdate(targetGameId, mode, voicePacks);
+        jobCache.set(targetGameId, nextJob);
         notifyStore();
       } catch (err) {
-        const gameName = GAMES[gameId]?.shortName ?? gameId;
+        const gameName = GAMES[targetGameId]?.shortName ?? targetGameId;
         halcyonToast.error(`Could not start ${gameName} update`, {
           category: "Updater",
           description: formatReadableActivityError(
@@ -1030,7 +1044,9 @@ export function useGameUpdaterState(gameId: GameId) {
           ),
         });
       } finally {
-        setActionBusy(false);
+        if (currentGameIdRef.current === targetGameId) {
+          setActionBusy(false);
+        }
       }
     },
     [gameId]
@@ -1039,14 +1055,15 @@ export function useGameUpdaterState(gameId: GameId) {
   const runVerify = useCallback(
     async (repair: boolean, voicePacks?: string[]) => {
       if (!isTauriEnv()) return;
+      const targetGameId = gameId;
       setActionBusy(true);
       try {
-        clearRecentlyCompleted(gameId, false);
-        const nextJob = await verifyGameFiles(gameId, repair, voicePacks);
-        jobCache.set(gameId, nextJob);
+        clearRecentlyCompleted(targetGameId, false);
+        const nextJob = await verifyGameFiles(targetGameId, repair, voicePacks);
+        jobCache.set(targetGameId, nextJob);
         notifyStore();
       } catch (err) {
-        const gameName = GAMES[gameId]?.shortName ?? gameId;
+        const gameName = GAMES[targetGameId]?.shortName ?? targetGameId;
         halcyonToast.error(`Could not verify ${gameName} files`, {
           category: "Updater",
           description: formatReadableActivityError(
@@ -1055,7 +1072,9 @@ export function useGameUpdaterState(gameId: GameId) {
           ),
         });
       } finally {
-        setActionBusy(false);
+        if (currentGameIdRef.current === targetGameId) {
+          setActionBusy(false);
+        }
       }
     },
     [gameId]
@@ -1105,10 +1124,11 @@ export function useGameUpdaterState(gameId: GameId) {
 
   const openPlatform = useCallback(
     async (action: "verify" | "update") => {
+      const targetGameId = gameId;
       setActionBusy(true);
-      const gameName = GAMES[gameId]?.shortName ?? gameId;
+      const gameName = GAMES[targetGameId]?.shortName ?? targetGameId;
       try {
-        const msg = await openGamePlatformUpdater(gameId, action);
+        const msg = await openGamePlatformUpdater(targetGameId, action);
         if (msg) {
           halcyonToast.success(`Opened ${gameName} launcher`, {
             category: "Updater",
@@ -1124,7 +1144,9 @@ export function useGameUpdaterState(gameId: GameId) {
           ),
         });
       } finally {
-        setActionBusy(false);
+        if (currentGameIdRef.current === targetGameId) {
+          setActionBusy(false);
+        }
       }
     },
     [gameId]
@@ -1363,30 +1385,44 @@ export function GameUpdateHeroControl({
 
     if (info.provider === "steam") {
       return (
-        <button
-          type="button"
-          disabled={actionBusy}
-          onClick={() => void openPlatform("verify")}
-          title="Open Steam file integrity verification"
-          className="btn-press surface-card inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
-        >
-          <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-          <span>Verify in Steam</span>
-        </button>
+        <div className="inline-flex shrink-0 items-center gap-2">
+          {info.update_available && (
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => void openPlatform("update")}
+              title={`Open Steam to apply the pending ${meta.shortName} update`}
+              className="btn-press inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#d6b46a]/38 bg-[#d6b46a]/14 px-3.5 text-[12.5px] font-medium text-[#e6c989] hover:bg-[#d6b46a]/22 disabled:opacity-45"
+            >
+              <Download className="h-3.5 w-3.5 shrink-0" />
+              <span>Update in Steam</span>
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={actionBusy}
+            onClick={() => void openPlatform("verify")}
+            title="Open Steam file integrity verification"
+            className="btn-press surface-card inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+            <span>Verify in Steam</span>
+          </button>
+        </div>
       );
     }
 
-    if (info.provider === "launcher" && info.update_available) {
+    if (info.provider === "launcher" && (info.install_dir || info.installed_version)) {
       return (
         <button
           type="button"
           disabled={actionBusy}
           onClick={() => void openPlatform("update")}
-          title={`Open ${meta.shortName} official launcher to update`}
+          title={`Open ${meta.shortName} official launcher`}
           className="btn-press surface-card inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
         >
           <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-          <span>Open Launcher</span>
+          <span>Open launcher</span>
         </button>
       );
     }
@@ -1548,6 +1584,19 @@ export function GameUpdateHeroControl({
         </button>
       )}
 
+      {info.provider === "steam" && info.update_available && (
+        <button
+          type="button"
+          disabled={actionBusy}
+          onClick={() => void openPlatform("update")}
+          title={`Open Steam to apply the pending ${meta.shortName} update`}
+          className="btn-press inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#d6b46a]/38 bg-[#d6b46a]/14 px-3.5 text-[12.5px] font-medium text-[#e6c989] hover:bg-[#d6b46a]/22 disabled:opacity-45"
+        >
+          <Download className="h-3.5 w-3.5" />
+          <span>Update in Steam</span>
+        </button>
+      )}
+
       {info.provider === "steam" && (
         <button
           type="button"
@@ -1561,16 +1610,16 @@ export function GameUpdateHeroControl({
         </button>
       )}
 
-      {info.provider === "launcher" && info.update_available && (
+      {info.provider === "launcher" && (info.install_dir || info.installed_version) && (
         <button
           type="button"
           disabled={actionBusy}
           onClick={() => void openPlatform("update")}
-          title={`Open ${meta.shortName} official launcher to update`}
+          title={`Open ${meta.shortName} official launcher`}
           className="btn-press surface-card inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
         >
           <ExternalLink className="h-3.5 w-3.5" />
-          <span>Open Launcher</span>
+          <span>Open launcher</span>
         </button>
       )}
     </div>
@@ -1955,6 +2004,19 @@ export function GameFilesIntegrityCard({ gameId }: { gameId: GameId }) {
             </>
           )}
 
+          {info?.provider === "steam" && info.update_available && (
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => void openPlatform("update")}
+              className="btn-press btn-tactile inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Update in Steam</span>
+              <ExternalLink className="h-3 w-3 opacity-70" />
+            </button>
+          )}
+
           {info?.provider === "steam" && (
             <button
               type="button"
@@ -2144,7 +2206,13 @@ export function GameFilesIntegrityCard({ gameId }: { gameId: GameId }) {
    3. GAME CLIENTS SECTION (UpdatesView)
 =========================== */
 
-export function GameClientsUpdatesSection() {
+export interface GameClientsUpdatesSectionProps {
+  enabledGames?: GameId[];
+}
+
+export function GameClientsUpdatesSection({
+  enabledGames,
+}: GameClientsUpdatesSectionProps = {}) {
   const { enableAnimations } = useVisualPrefs();
   const { infos, jobs, recentlyCompleted, checkingAll, checkAll } =
     useAllGameUpdaters();
@@ -2152,13 +2220,19 @@ export function GameClientsUpdatesSection() {
   const [busyGameId, setBusyGameId] = useState<string | null>(null);
   const autoCheckedRef = useRef(false);
 
+  const enabledSet = useMemo(
+    () => (enabledGames ? new Set<string>(enabledGames) : null),
+    [enabledGames]
+  );
+
   useEffect(() => {
     if (!isTauriEnv()) return;
-    const cleanups = GAME_LIST.map((g) => registerVisibleProgressCard(g.id));
+    const trackedIds = enabledGames ?? GAME_LIST.map((g) => g.id);
+    const cleanups = trackedIds.map((id) => registerVisibleProgressCard(id));
     return () => {
       for (const cleanup of cleanups) cleanup();
     };
-  }, []);
+  }, [enabledGames]);
 
   useEffect(() => {
     if (!isTauriEnv() || autoCheckedRef.current) return;
@@ -2171,20 +2245,23 @@ export function GameClientsUpdatesSection() {
   const orderedInfos = useMemo(() => {
     const map = new Map<string, GameUpdateInfo>();
     for (const info of infos) {
+      if (enabledSet && !enabledSet.has(info.game_id)) continue;
       map.set(info.game_id, info);
     }
     const ordered: GameUpdateInfo[] = [];
     for (const g of GAME_LIST) {
+      if (enabledSet && !enabledSet.has(g.id)) continue;
       const found = map.get(g.id);
       if (found) ordered.push(found);
     }
     for (const info of infos) {
+      if (enabledSet && !enabledSet.has(info.game_id)) continue;
       if (!ordered.some((o) => o.game_id === info.game_id)) {
         ordered.push(info);
       }
     }
     return ordered;
-  }, [infos]);
+  }, [infos, enabledSet]);
 
   const outdatedNative = useMemo(
     () =>
@@ -2351,26 +2428,35 @@ export function GameClientsUpdatesSection() {
       </div>
 
       {checkingAll && orderedInfos.length === 0 ? (
-        <div className="surface-card rounded-xl p-4 space-y-2.5">
-          {[0, 1, 2].map((n) => (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {[0, 1, 2, 3].map((n) => (
             <div
               key={n}
-              className="flex items-center justify-between gap-4 py-1"
+              className="surface-card rounded-xl p-3.5 space-y-3"
             >
-              <div className="space-y-1.5">
-                <div className="skeleton-box h-3.5 w-36 rounded" />
-                <div className="skeleton-box h-3 w-48 rounded" />
+              <div className="flex items-center justify-between gap-3">
+                <div className="skeleton-box h-3.5 w-32 rounded" />
+                <div className="skeleton-box h-5 w-20 rounded-full" />
               </div>
-              <div className="skeleton-box h-7 w-24 rounded-lg" />
+              <div className="skeleton-box h-3 w-44 rounded" />
+              <div className="flex items-center gap-2 pt-0.5">
+                <div className="skeleton-box h-7 w-20 rounded-lg" />
+              </div>
             </div>
           ))}
+        </div>
+      ) : enabledGames && enabledGames.length === 0 ? (
+        <div className="surface-card rounded-xl px-5 py-7 text-center text-[12.5px] text-[var(--text-muted)]">
+          No games are currently enabled. Turn on games in{" "}
+          <strong className="text-[var(--text-primary)]">Settings → Games &amp; Paths</strong>{" "}
+          to track client updates here.
         </div>
       ) : orderedInfos.length === 0 ? (
         <div className="surface-card rounded-xl px-5 py-7 text-center text-[12.5px] text-[var(--text-muted)]">
           Click <strong className="text-[var(--text-primary)]">Check all games</strong> to inspect installed game client versions and available patches.
         </div>
       ) : (
-        <div className="surface-card rounded-xl overflow-hidden divide-y divide-[var(--border-subtle)]">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {orderedInfos.map((info) => {
             const gameMeta = GAMES[info.game_id as GameId];
             const accent = gameMeta?.accent ?? "#d6b46a";
@@ -2379,6 +2465,12 @@ export function GameClientsUpdatesSection() {
             const completed = recentlyCompleted.get(info.game_id) ?? null;
             const isRunning = Boolean(job?.running);
             const isBusy = busyGameId === info.game_id;
+            const isInstalled = Boolean(info.install_dir || info.installed_version);
+            const isVerifiedUpToDate =
+              isInstalled &&
+              info.latest_version != null &&
+              info.provider !== "launcher" &&
+              info.provider !== "emulator";
             const providerShort =
               PROVIDER_SHORT_LABELS[info.provider] ?? info.provider;
             const statusSubtitle = info.status_note
@@ -2387,158 +2479,212 @@ export function GameClientsUpdatesSection() {
               ? "Client detected"
               : "Not detected";
 
-            return (
-              <div key={info.game_id} className="px-4 py-3 space-y-2.5">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex flex-1 items-center gap-3 min-w-0">
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: accent }}
-                    />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">
-                          {name}
-                        </span>
-                        <span className="shrink-0 rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-subtle)]">
-                          {providerShort}
-                        </span>
-                        <span className="shrink-0 font-mono-tech text-[10px] uppercase text-[var(--text-subtle)]">
-                          {info.region}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 min-w-0 text-[11.5px] text-[var(--text-muted)]">
-                        {info.update_available && info.latest_version ? (
-                          <div className="font-mono-tech tabular-nums-ui truncate">
-                            {info.installed_version
-                              ? `v${info.installed_version}`
-                              : "Not installed"}{" "}
-                            <span className="text-[var(--text-subtle)]">→</span>{" "}
-                            <span className="font-medium text-[#e6c989]">
-                              v{info.latest_version}
-                            </span>
-                            {info.download_bytes > 0 && (
-                              <span className="ml-1.5 text-[var(--text-subtle)]">
-                                ({formatUpdaterBytes(info.download_bytes)})
-                              </span>
-                            )}
-                          </div>
-                        ) : info.installed_version ? (
-                          <div className="font-mono-tech tabular-nums-ui truncate">
-                            v{info.installed_version}
-                            {info.predownload_available && info.predownload_version && (
-                              <span className="ml-2 text-[#9db6d6]">
-                                · Pre-download v{info.predownload_version}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <div
-                            className="truncate text-[var(--text-subtle)]"
-                            title={statusSubtitle}
-                          >
-                            {statusSubtitle}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
+            const hasNativeUpdateAction =
+              info.supports_native_update && info.update_available;
+            const hasNativePredownloadAction =
+              info.supports_predownload && info.predownload_available;
+            const hasNativeVerifyAction = Boolean(
+              info.supports_verify && info.install_dir
+            );
+            const hasSteamUpdateAction =
+              info.provider === "steam" && info.update_available;
+            const hasSteamVerifyAction = info.provider === "steam";
+            const hasLauncherAction =
+              info.provider === "launcher" && isInstalled;
+            const hasAnyAction =
+              !isRunning &&
+              (hasNativeUpdateAction ||
+                hasNativePredownloadAction ||
+                hasNativeVerifyAction ||
+                hasSteamUpdateAction ||
+                hasSteamVerifyAction ||
+                hasLauncherAction);
 
-                  {/* Status badge + quick actions */}
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+            return (
+              <div
+                key={info.game_id}
+                className={cn(
+                  "surface-card rounded-xl p-3.5 flex flex-col justify-between gap-2.5",
+                  (isRunning || completed) && "md:col-span-2"
+                )}
+              >
+                {/* Header row: game identity on left, truthful status pill on right */}
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: accent }}
+                      />
+                      <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                        {name}
+                      </span>
+                    </div>
+
                     {!isRunning && (
-                      <>
+                      <div className="shrink-0">
                         {info.update_available ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#d6b46a]/14 px-2 py-0.5 text-[11px] font-medium text-[#e6c989]">
-                            <Download className="h-3 w-3" />
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#d6b46a]/14 px-2 py-0.5 text-[10.5px] font-medium text-[#e6c989]">
+                            <Download className="h-2.5 w-2.5" />
                             Update available
                           </span>
                         ) : info.predownload_available ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#7e97b8]/14 px-2 py-0.5 text-[11px] font-medium text-[#9db6d6]">
-                            <Download className="h-3 w-3" />
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#7e97b8]/14 px-2 py-0.5 text-[10.5px] font-medium text-[#9db6d6]">
+                            <Download className="h-2.5 w-2.5" />
                             Pre-download ready
                           </span>
-                        ) : info.install_dir || info.installed_version ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#82be90]/12 px-2 py-0.5 text-[11px] font-medium text-[#82be90]">
-                            <CheckCircle2 className="h-3 w-3" />
+                        ) : info.provider === "launcher" && isInstalled ? (
+                          <span className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glyph-well)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                            Launcher managed
+                          </span>
+                        ) : info.provider === "emulator" && isInstalled ? (
+                          <span className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glyph-well)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                            Emulator managed
+                          </span>
+                        ) : isVerifiedUpToDate ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#82be90]/12 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-success)]">
+                            <CheckCircle2 className="h-2.5 w-2.5" />
                             Up to date
                           </span>
+                        ) : isInstalled ? (
+                          <span className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glyph-well)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                            Installed
+                          </span>
                         ) : (
-                          <span className="inline-flex items-center rounded-full bg-white/[0.05] px-2 py-0.5 text-[11px] text-[var(--text-subtle)]">
+                          <span className="inline-flex items-center rounded-full bg-[var(--bg-glyph-well)] px-2 py-0.5 text-[10.5px] text-[var(--text-subtle)]">
                             Not installed
                           </span>
                         )}
+                      </div>
+                    )}
+                  </div>
 
-                        {info.supports_native_update && info.update_available && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleStartSingle(info.game_id, "update")}
-                            className="btn-press btn-tactile inline-flex h-7.5 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-2.5 text-[11.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
-                          >
-                            <Download className="h-3 w-3" />
-                            <span>Update</span>
-                          </button>
-                        )}
+                  {/* Provider / region + version or status line */}
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[var(--text-muted)] min-w-0">
+                    <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-glyph-well)] px-1.5 py-[1px] text-[10px] font-medium text-[var(--text-subtle)]">
+                      {providerShort} · {info.region.toUpperCase()}
+                    </span>
 
-                        {info.supports_predownload && info.predownload_available && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              void handleStartSingle(info.game_id, "predownload")
-                            }
-                            className="btn-press inline-flex h-7.5 items-center gap-1.5 rounded-lg border border-[#7e97b8]/35 bg-[#7e97b8]/14 px-2.5 text-[11.5px] font-medium text-[#a8c1e0] hover:bg-[#7e97b8]/22 disabled:opacity-45"
-                          >
-                            <Download className="h-3 w-3" />
-                            <span>Pre-download</span>
-                          </button>
+                    {info.update_available && info.latest_version ? (
+                      <span className="font-mono-tech tabular-nums-ui truncate">
+                        {info.installed_version
+                          ? `v${info.installed_version}`
+                          : "Not installed"}{" "}
+                        <span className="text-[var(--text-subtle)]">→</span>{" "}
+                        <span className="font-medium text-[#e6c989]">
+                          v{info.latest_version}
+                        </span>
+                        {info.download_bytes > 0 && (
+                          <span className="ml-1.5 text-[var(--text-subtle)]">
+                            ({formatUpdaterBytes(info.download_bytes)})
+                          </span>
                         )}
-
-                        {info.supports_verify && info.install_dir && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleVerifySingle(info.game_id)}
-                            title="Verify & repair game files"
-                            className="btn-press inline-flex h-7.5 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45"
-                          >
-                            <ShieldCheck className="h-3 w-3" />
-                            <span>Verify</span>
-                          </button>
+                      </span>
+                    ) : info.installed_version ? (
+                      <span className="font-mono-tech tabular-nums-ui truncate">
+                        v{info.installed_version}
+                        {info.predownload_available && info.predownload_version && (
+                          <span className="ml-1.5 text-[#9db6d6]">
+                            · Pre-download v{info.predownload_version}
+                          </span>
                         )}
-
-                        {info.provider === "steam" && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              void handlePlatformAction(info.game_id, "verify")
-                            }
-                            className="btn-press inline-flex h-7.5 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45"
-                          >
-                            <ShieldCheck className="h-3 w-3" />
-                            <span>Verify in Steam</span>
-                          </button>
-                        )}
-
-                        {info.provider === "launcher" && info.update_available && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              void handlePlatformAction(info.game_id, "update")
-                            }
-                            className="btn-press inline-flex h-7.5 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45"
-                          >
-                            <ExternalLink className="h-3 w-3" />
-                            <span>Open Launcher</span>
-                          </button>
-                        )}
-                      </>
+                      </span>
+                    ) : (
+                      <span
+                        className="truncate text-[var(--text-subtle)]"
+                        title={statusSubtitle}
+                      >
+                        {statusSubtitle}
+                      </span>
                     )}
                   </div>
                 </div>
+
+                {/* Compact action bar */}
+                {hasAnyAction && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {hasNativeUpdateAction && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleStartSingle(info.game_id, "update")}
+                        className="btn-press btn-tactile inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-2.5 text-[11.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>Update</span>
+                      </button>
+                    )}
+
+                    {hasNativePredownloadAction && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void handleStartSingle(info.game_id, "predownload")
+                        }
+                        className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg border border-[#7e97b8]/35 bg-[#7e97b8]/14 px-2.5 text-[11.5px] font-medium text-[#a8c1e0] hover:bg-[#7e97b8]/22 disabled:opacity-45"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>Pre-download</span>
+                      </button>
+                    )}
+
+                    {hasNativeVerifyAction && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleVerifySingle(info.game_id)}
+                        title="Verify & repair game files"
+                        className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                      >
+                        <ShieldCheck className="h-3 w-3" />
+                        <span>Verify</span>
+                      </button>
+                    )}
+
+                    {hasSteamUpdateAction && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void handlePlatformAction(info.game_id, "update")
+                        }
+                        className="btn-press btn-tactile inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-2.5 text-[11.5px] font-medium text-[var(--btn-primary-text)] hover:bg-[var(--btn-primary-hover)] disabled:opacity-45"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>Update in Steam</span>
+                      </button>
+                    )}
+
+                    {hasSteamVerifyAction && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void handlePlatformAction(info.game_id, "verify")
+                        }
+                        className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                      >
+                        <ShieldCheck className="h-3 w-3" />
+                        <span>Verify in Steam</span>
+                      </button>
+                    )}
+
+                    {hasLauncherAction && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void handlePlatformAction(info.game_id, "update")
+                        }
+                        className="btn-press inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>Open launcher</span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Live inline job progress & completion dwell */}
                 <MeasuredCollapsePanel

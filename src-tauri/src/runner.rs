@@ -58,6 +58,75 @@ pub struct EnvironmentScan {
     pub games: Vec<GameProbe>,
 }
 
+fn deserialize_cleaned_procs<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(val) = opt else {
+        return Ok(None);
+    };
+    match val {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        serde_json::Value::Array(items) => {
+            let parts: Vec<String> = items
+                .into_iter()
+                .filter_map(|item| match item {
+                    serde_json::Value::String(s) => {
+                        let trimmed = s.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    }
+                    serde_json::Value::Null => None,
+                    other => {
+                        let s = other.to_string();
+                        if s.is_empty() { None } else { Some(s) }
+                    }
+                })
+                .collect();
+            if parts.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(parts.join(", ")))
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if map.is_empty() {
+                return Ok(None);
+            }
+            if let Some(arr) = map.get("value").and_then(|v| v.as_array()) {
+                let parts: Vec<String> = arr
+                    .iter()
+                    .filter_map(|v| {
+                        v.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    })
+                    .collect();
+                return Ok(if parts.is_empty() {
+                    None
+                } else {
+                    Some(parts.join(", "))
+                });
+            }
+            Ok(None)
+        }
+        other => Ok(Some(other.to_string())),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct GameRunResult {
@@ -67,8 +136,15 @@ pub struct GameRunResult {
     pub exit_code: Option<i32>,
     pub duration_sec: Option<f64>,
     pub screenshot_path: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_cleaned_procs")]
     pub cleaned_procs: Option<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub done_capture: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub done_capture_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1081,7 +1157,11 @@ pub(crate) fn spawn_bot_window_hider(root_pid: u32, game: &str) -> BotWindowHide
     #[cfg(windows)]
     {
         BotWindowHiderGuard {
-            _hider: crate::win32_native::spawn_bot_window_hider(root_pid, bot_exes_for_game(game)),
+            _hider: crate::win32_native::spawn_bot_window_hider(
+                root_pid,
+                bot_exes_for_game(game),
+                crate::game_meta::focus_handoff_exes_for_game(game),
+            ),
         }
     }
     #[cfg(not(windows))]
@@ -1507,7 +1587,9 @@ pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
     let bots = crate::setup_manager::bots_dir();
     let target: PathBuf = match game.as_str() {
         "GenshinImpact" => {
-            let dir = bots.join("BetterGI").join("BetterGI").join("log");
+            let dir = crate::bot_config::resolve_bettergi_root_dir()
+                .unwrap_or_else(|| bots.join("BetterGI").join("BetterGI"))
+                .join("log");
             let mut files: Vec<PathBuf> = fs::read_dir(&dir)
                 .map_err(|_| "BetterGI log folder not found".to_string())?
                 .filter_map(|e| {
@@ -1526,36 +1608,58 @@ pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
                 .ok_or_else(|| "No BetterGI log files found".to_string())?
         }
         "StarRail" => {
-            let dir = bots
-                .join("March7thAssistant")
-                .join("March7thAssistant_full")
-                .join("logs");
-            let mut files: Vec<PathBuf> = fs::read_dir(&dir)
-                .map_err(|_| "March7thAssistant logs folder not found".to_string())?
-                .filter_map(|e| {
-                    let p = e.ok()?.path();
-                    if p.extension().and_then(|s| s.to_str()) == Some("log") {
-                        Some(p)
-                    } else {
-                        None
+            let root = crate::bot_config::resolve_march7th_root_dir().unwrap_or_else(|| {
+                bots.join("March7thAssistant")
+                    .join("March7thAssistant_full")
+            });
+            let log_dirs = [root.join("userdata").join("logs"), root.join("logs")];
+            let mut any_dir = false;
+            let mut files: Vec<PathBuf> = Vec::new();
+            for dir in &log_dirs {
+                if let Ok(entries) = fs::read_dir(dir) {
+                    any_dir = true;
+                    for e in entries.flatten() {
+                        let p = e.path();
+                        if p.file_name()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(is_m7a_daily_log_name)
+                        {
+                            files.push(p);
+                        }
                     }
-                })
-                .collect();
+                }
+            }
+            if !any_dir {
+                return Err("March7thAssistant logs folder not found".to_string());
+            }
             files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
             files
                 .into_iter()
                 .next()
                 .ok_or_else(|| "No March7thAssistant log files found".to_string())?
         }
-        "ZenlessZoneZero" => find_onedragon_dir()
-            .unwrap_or_else(|| {
-                bots.join("OneDragon-Env")
-                    .join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment")
-            })
-            .join(".log")
-            .join("log.txt"),
+        "ZenlessZoneZero" => {
+            let root = crate::bot_config::resolve_onedragon_root_dir()
+                .or_else(find_onedragon_dir)
+                .unwrap_or_else(|| {
+                    bots.join("OneDragon-Env")
+                        .join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment")
+                });
+            let primary = root.join(".log").join("log.txt");
+            if primary.exists() {
+                primary
+            } else {
+                let fallback = root.join("log").join("log.txt");
+                if fallback.exists() {
+                    fallback
+                } else {
+                    primary
+                }
+            }
+        }
         "Endfield" => {
-            let base = bots.join("MaaEnd");
+            let base = crate::bot_config::resolve_maaend_root_opt()
+                .unwrap_or_else(|| bots.join("MaaEnd"));
             let candidates = [
                 base.join("debug").join("maa.log"),
                 base.join("logs").join("maa.log"),
@@ -1566,7 +1670,8 @@ pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
                 .unwrap_or_else(|| base.join("debug").join("maa.log"))
         }
         "Arknights" => {
-            let base = bots.join("MAA");
+            let base =
+                crate::bot_config::resolve_maa_root_opt().unwrap_or_else(|| bots.join("MAA"));
             let candidates = [
                 base.join("debug").join("gui.log"),
                 base.join("debug").join("asst.log"),
@@ -1577,7 +1682,8 @@ pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
                 .unwrap_or_else(|| base.join("debug").join("gui.log"))
         }
         "Nikke" => {
-            let dir = find_nkas_root()
+            let dir = crate::bot_config::resolve_nkas_root_opt()
+                .or_else(find_nkas_root)
                 .map(|r| r.join("log"))
                 .unwrap_or_else(|| bots.join("NKAS").join("log"));
             let mut files: Vec<PathBuf> = fs::read_dir(&dir)
@@ -1602,7 +1708,8 @@ pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
                 .unwrap_or_else(|| dir.join("nkas.log"))
         }
         "FateGrandOrder" => {
-            let base = bots.join("MaaFgo");
+            let base = crate::bot_config::resolve_maafgo_root_opt()
+                .unwrap_or_else(|| bots.join("MaaFgo"));
             let candidates = [
                 base.join("debug").join("maa.log"),
                 base.join("logs").join("maa.log"),
@@ -1625,6 +1732,1292 @@ pub fn read_bot_log_sync(game: String) -> Result<LogFileContent, String> {
         path: target.to_string_lossy().to_string(),
         content,
     })
+}
+
+const MAX_LOG_SESSIONS: usize = 30;
+const MAX_RUN_RECORDS_FOR_SESSIONS: usize = 40;
+const MAX_BOT_LOG_FILES_PER_GAME: usize = 5;
+const SESSION_MAX_CONTENT_BYTES: usize = 256 * 1024;
+const SESSION_CORRELATION_MARGIN_SECS: i64 = 45;
+
+const AUTOMATED_LOG_GAMES: &[&str] = &[
+    "GenshinImpact",
+    "StarRail",
+    "ZenlessZoneZero",
+    "Endfield",
+    "Arknights",
+    "Nikke",
+    "FateGrandOrder",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LogSession {
+    pub id: String,
+    pub game: String,
+    pub source_path: String,
+    pub run_record: Option<RunRecord>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub duration_sec: Option<f64>,
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub error_summary: Option<String>,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub error_count: usize,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub warning_count: usize,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub line_count: usize,
+    pub content: String,
+    pub stale_bot_log_notice: Option<String>,
+}
+
+/// Returns true iff `name` matches March7thAssistant's daily log naming `YYYY-MM-DD.log`
+/// (case-insensitive extension), excluding `crash.log`, `config_diag.log`, etc.
+fn is_m7a_daily_log_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.len() != 14 {
+        return false;
+    }
+    bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+        && name[10..].eq_ignore_ascii_case(".log")
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (y, m as u32, d as u32)
+}
+
+fn parse_ascii_int(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse::<i64>().ok()
+}
+
+fn parse_ymd_hms_epoch(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> Option<i64> {
+    if !(1970..=2100).contains(&y)
+        || !(1..=12).contains(&mo)
+        || !(1..=31).contains(&d)
+        || !(0..=23).contains(&h)
+        || !(0..=59).contains(&mi)
+        || !(0..=60).contains(&s)
+    {
+        return None;
+    }
+    let days = crate::api_common::days_from_civil(y, mo, d);
+    Some(days * 86_400 + h * 3_600 + mi * 60 + s.min(59))
+}
+
+fn format_epoch_iso_local(epoch: i64) -> String {
+    let days = epoch.div_euclid(86_400);
+    let tod = epoch.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    let h = tod / 3_600;
+    let mi = (tod % 3_600) / 60;
+    let s = tod % 60;
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}")
+}
+
+fn next_calendar_date(date: (i64, i64, i64)) -> (i64, i64, i64) {
+    let days = crate::api_common::days_from_civil(date.0, date.1, date.2) + 1;
+    let (y, m, d) = civil_from_days(days);
+    (y, m as i64, d as i64)
+}
+
+fn parse_iso_local_epoch(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    let b = s.as_bytes();
+    if b.len() < 19 {
+        return None;
+    }
+    if !matches!(b[4], b'-' | b'/')
+        || !matches!(b[7], b'-' | b'/')
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let y = parse_ascii_int(&b[0..4])?;
+    let mo = parse_ascii_int(&b[5..7])?;
+    let d = parse_ascii_int(&b[8..10])?;
+    let h = parse_ascii_int(&b[11..13])?;
+    let mi = parse_ascii_int(&b[14..16])?;
+    let sec = parse_ascii_int(&b[17..19])?;
+    parse_ymd_hms_epoch(y, mo, d, h, mi, sec)
+}
+
+fn extract_date_from_filename(path: &Path) -> Option<(i64, i64, i64)> {
+    let name = path.file_name()?.to_str()?;
+    let b = name.as_bytes();
+    // 1. YYYY-MM-DD
+    if b.len() >= 10 {
+        for i in 0..=b.len() - 10 {
+            if b[i + 4] == b'-' && b[i + 7] == b'-' {
+                if let (Some(y), Some(mo), Some(d)) = (
+                    parse_ascii_int(&b[i..i + 4]),
+                    parse_ascii_int(&b[i + 5..i + 7]),
+                    parse_ascii_int(&b[i + 8..i + 10]),
+                ) {
+                    if (2020..=2100).contains(&y)
+                        && (1..=12).contains(&mo)
+                        && (1..=31).contains(&d)
+                    {
+                        return Some((y, mo, d));
+                    }
+                }
+            }
+        }
+    }
+    // 2. YYYYMMDD (e.g. better-genshin-impact20260412.log)
+    if b.len() >= 8 {
+        for i in 0..=b.len() - 8 {
+            let prev_ok = i == 0 || !b[i - 1].is_ascii_digit();
+            let next_ok = i + 8 == b.len() || !b[i + 8].is_ascii_digit();
+            if !prev_ok || !next_ok {
+                continue;
+            }
+            if let (Some(y), Some(mo), Some(d)) = (
+                parse_ascii_int(&b[i..i + 4]),
+                parse_ascii_int(&b[i + 4..i + 6]),
+                parse_ascii_int(&b[i + 6..i + 8]),
+            ) {
+                if (2020..=2100).contains(&y)
+                    && (1..=12).contains(&mo)
+                    && (1..=31).contains(&d)
+                {
+                    return Some((y, mo, d));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_run_filename_epoch(path_str: &str) -> Option<i64> {
+    let name = Path::new(path_str).file_name()?.to_str()?;
+    let rest = name.strip_prefix("run_")?;
+    let b = rest.as_bytes();
+    if b.len() < 15 || b[8] != b'_' {
+        return None;
+    }
+    let y = parse_ascii_int(&b[0..4])?;
+    let mo = parse_ascii_int(&b[4..6])?;
+    let d = parse_ascii_int(&b[6..8])?;
+    let h = parse_ascii_int(&b[9..11])?;
+    let mi = parse_ascii_int(&b[11..13])?;
+    let sec = parse_ascii_int(&b[13..15])?;
+    parse_ymd_hms_epoch(y, mo, d, h, mi, sec)
+}
+
+#[derive(Debug, Clone)]
+struct LineTimestamp {
+    epoch: i64,
+    date: (i64, i64, i64),
+    explicit_date: bool,
+    iso: String,
+}
+
+fn extract_line_timestamp(
+    line: &str,
+    current_date: Option<(i64, i64, i64)>,
+) -> Option<LineTimestamp> {
+    let b = line.as_bytes();
+    if b.is_empty() || b[0] == b' ' || b[0] == b'\t' {
+        return None;
+    }
+    let scan_end = b.len().min(48);
+
+    // 1. Full YYYY-MM-DD[T ]HH:MM:SS or YYYY/MM/DD[T ]HH:MM:SS near start of line
+    if scan_end >= 19 {
+        let limit = (scan_end - 19).min(24);
+        for i in 0..=limit {
+            if matches!(b[i + 4], b'-' | b'/')
+                && matches!(b[i + 7], b'-' | b'/')
+                && matches!(b[i + 10], b'T' | b't' | b' ')
+                && b[i + 13] == b':'
+                && b[i + 16] == b':'
+            {
+                if let (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(sec)) = (
+                    parse_ascii_int(&b[i..i + 4]),
+                    parse_ascii_int(&b[i + 5..i + 7]),
+                    parse_ascii_int(&b[i + 8..i + 10]),
+                    parse_ascii_int(&b[i + 11..i + 13]),
+                    parse_ascii_int(&b[i + 14..i + 16]),
+                    parse_ascii_int(&b[i + 17..i + 19]),
+                ) {
+                    if let Some(epoch) = parse_ymd_hms_epoch(y, mo, d, h, mi, sec) {
+                        return Some(LineTimestamp {
+                            epoch,
+                            date: (y, mo, d),
+                            explicit_date: true,
+                            iso: format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}"),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Time-only HH:MM:SS at offset 0..=4 (e.g. "[04:01:23.456]" or "04:01:23.456 |")
+    let (y, mo, d) = current_date?;
+    if b.len() >= 8 {
+        let limit = (b.len() - 8).min(4);
+        for i in 0..=limit {
+            if b[i + 2] == b':' && b[i + 5] == b':' {
+                let after_ok = i + 8 == b.len()
+                    || matches!(b[i + 8], b'.' | b',' | b']' | b' ' | b'|' | b'\t');
+                if !after_ok {
+                    continue;
+                }
+                if let (Some(h), Some(mi), Some(sec)) = (
+                    parse_ascii_int(&b[i..i + 2]),
+                    parse_ascii_int(&b[i + 3..i + 5]),
+                    parse_ascii_int(&b[i + 6..i + 8]),
+                ) {
+                    if let Some(epoch) = parse_ymd_hms_epoch(y, mo, d, h, mi, sec) {
+                        return Some(LineTimestamp {
+                            epoch,
+                            date: (y, mo, d),
+                            explicit_date: false,
+                            iso: format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}"),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_bettergi_pid_tick(line: &str) -> Option<&str> {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i + 4 < b.len() {
+        if b[i] == b'P' && (i == 0 || !b[i - 1].is_ascii_alphanumeric()) {
+            let mut j = i + 1;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > i + 1 && j + 2 < b.len() && b[j] == b':' && b[j + 1] == b'T' {
+                let mut k = j + 2;
+                while k < b.len() && b[k].is_ascii_digit() {
+                    k += 1;
+                }
+                if k > j + 2 && (k == b.len() || !b[k].is_ascii_alphanumeric()) {
+                    return Some(&line[i..k]);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn classify_log_line(line: &str) -> (bool, bool) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return (false, false);
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let is_error = upper.contains("[ERR]")
+        || upper.contains("[ERROR]")
+        || upper.contains("[FTL]")
+        || upper.contains("[FATAL]")
+        || upper.contains("[CRITICAL]")
+        || upper.contains("| ERROR")
+        || upper.contains("| CRITICAL")
+        || upper.contains(" - ERROR -")
+        || upper.contains(" - CRITICAL -")
+        || upper.contains("ERROR |")
+        || trimmed.starts_with("Traceback (most recent call last):")
+        || trimmed.starts_with("Error:")
+        || trimmed.starts_with("Exception:")
+        || trimmed.starts_with("RuntimeError:")
+        || trimmed.starts_with("ValueError:")
+        || trimmed.starts_with("FileNotFoundError:")
+        || trimmed.starts_with("OSError:")
+        || upper.contains("UNHANDLED EXCEPTION");
+
+    if is_error {
+        return (true, false);
+    }
+
+    let is_warning = upper.contains("[WRN]")
+        || upper.contains("[WARN]")
+        || upper.contains("[WARNING]")
+        || upper.contains("| WARNING")
+        || upper.contains("| WARN")
+        || upper.contains(" - WARNING -")
+        || upper.contains("WARNING |");
+
+    (false, is_warning)
+}
+
+fn cap_session_content(content: &str, max_bytes: usize) -> String {
+    if content.len() <= max_bytes {
+        return content.to_string();
+    }
+    let head_budget = (max_bytes / 8).min(32 * 1024);
+    let marker_reserve = 128;
+    let tail_budget = max_bytes.saturating_sub(head_budget + marker_reserve);
+
+    let mut head_end = head_budget.min(content.len());
+    while head_end > 0 && !content.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    if let Some(nl) = content[..head_end].rfind('\n') {
+        head_end = nl;
+    }
+
+    let mut tail_start = content.len().saturating_sub(tail_budget);
+    while tail_start < content.len() && !content.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    if let Some(nl) = content[tail_start..].find('\n') {
+        tail_start += nl + 1;
+    }
+
+    if tail_start <= head_end {
+        return content[..head_end].to_string();
+    }
+    let omitted = tail_start - head_end;
+    format!(
+        "{}\n... [truncated {} bytes to fit 256 KiB session limit] ...\n{}",
+        &content[..head_end],
+        omitted,
+        &content[tail_start..]
+    )
+}
+
+fn read_log_file_bounded(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|e| format!("Failed to open log file: {e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("Failed to inspect log file: {e}"))?
+        .len();
+    if file_len == 0 {
+        return Ok(String::new());
+    }
+    let mut buf = Vec::new();
+    let truncated = file_len > max_bytes;
+    if truncated {
+        file.seek(SeekFrom::End(-(max_bytes as i64)))
+            .map_err(|e| format!("Failed to seek log file: {e}"))?;
+        file.take(max_bytes)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed to read log file: {e}"))?;
+    } else {
+        buf.reserve(file_len as usize);
+        file.read_to_end(&mut buf)
+            .map_err(|e| format!("Failed to read log file: {e}"))?;
+    }
+    let slice = if truncated {
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            &buf[pos + 1..]
+        } else {
+            &buf[..]
+        }
+    } else {
+        &buf[..]
+    };
+    Ok(String::from_utf8_lossy(slice)
+        .trim_start_matches('\u{feff}')
+        .to_string())
+}
+
+#[derive(Debug, Clone)]
+struct RawLogSegment {
+    game: String,
+    source_path: String,
+    lines: Vec<String>,
+    start_epoch: Option<i64>,
+    end_epoch: Option<i64>,
+    started_at: Option<String>,
+    ended_at: Option<String>,
+}
+
+impl RawLogSegment {
+    fn new(game: &str, source_path: &str) -> Self {
+        Self {
+            game: game.to_string(),
+            source_path: source_path.to_string(),
+            lines: Vec::new(),
+            start_epoch: None,
+            end_epoch: None,
+            started_at: None,
+            ended_at: None,
+        }
+    }
+
+    fn push_line(&mut self, line: &str, ts: Option<&LineTimestamp>) {
+        self.lines.push(line.to_string());
+        if let Some(t) = ts {
+            if self.start_epoch.is_none() {
+                self.start_epoch = Some(t.epoch);
+                self.started_at = Some(t.iso.clone());
+            }
+            self.end_epoch = Some(t.epoch);
+            self.ended_at = Some(t.iso.clone());
+        }
+    }
+
+    fn merge_from(&mut self, mut other: RawLogSegment) {
+        self.lines.append(&mut other.lines);
+        if self.start_epoch.is_none() {
+            self.start_epoch = other.start_epoch;
+            self.started_at = other.started_at;
+        }
+        if other.end_epoch.is_some() {
+            self.end_epoch = other.end_epoch;
+            self.ended_at = other.ended_at;
+        }
+    }
+}
+
+fn segment_bot_log_text(
+    game: &str,
+    source_path: &str,
+    text: &str,
+    fallback_date: Option<(i64, i64, i64)>,
+) -> Vec<RawLogSegment> {
+    let mut segments: Vec<RawLogSegment> = Vec::new();
+    let mut current = RawLogSegment::new(game, source_path);
+    let mut current_date = fallback_date;
+    let mut prev_ts: Option<LineTimestamp> = None;
+    let mut cur_bgi_pid_tick: Option<String> = None;
+    let mut cur_startup_epoch: Option<i64> = None;
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let mut ts = extract_line_timestamp(line, current_date);
+
+        // Handle midnight rollover for time-only logs (non-OneDragon; OneDragon uses backward jump as split)
+        if let (Some(t), Some(prev)) = (&mut ts, &prev_ts) {
+            if !t.explicit_date && game != "ZenlessZoneZero" {
+                let prev_tod = prev.epoch.rem_euclid(86_400);
+                let cur_tod = t.epoch.rem_euclid(86_400);
+                if prev_tod >= 22 * 3_600 && cur_tod <= 2 * 3_600 {
+                    let next_d = next_calendar_date(t.date);
+                    current_date = Some(next_d);
+                    if let Some(new_epoch) = parse_ymd_hms_epoch(
+                        next_d.0,
+                        next_d.1,
+                        next_d.2,
+                        cur_tod / 3_600,
+                        (cur_tod % 3_600) / 60,
+                        cur_tod % 60,
+                    ) {
+                        t.date = next_d;
+                        t.epoch = new_epoch;
+                        t.iso = format_epoch_iso_local(new_epoch);
+                    }
+                }
+            } else if t.explicit_date {
+                current_date = Some(t.date);
+            }
+        } else if let Some(ref t) = ts {
+            if t.explicit_date {
+                current_date = Some(t.date);
+            }
+        }
+
+        let should_split = if current.lines.is_empty() {
+            false
+        } else {
+            match game {
+                "GenshinImpact" => {
+                    let pid_tick = extract_bettergi_pid_tick(line);
+                    let pid_changed = match (pid_tick, cur_bgi_pid_tick.as_deref()) {
+                        (Some(new_pt), Some(old_pt)) => new_pt != old_pt,
+                        _ => false,
+                    };
+                    let is_boot_marker =
+                        line.contains("主窗体实例化") || line.contains("InstanceService");
+                    let boot_split = if is_boot_marker {
+                        match (pid_tick, cur_bgi_pid_tick.as_deref()) {
+                            (Some(new_pt), Some(old_pt)) if new_pt == old_pt => {
+                                // Same process: avoid splitting two boot lines within 5s of session start
+                                match (ts.as_ref().map(|t| t.epoch), cur_startup_epoch) {
+                                    (Some(now), Some(start)) => (now - start).abs() > 5,
+                                    _ => false,
+                                }
+                            }
+                            _ => match (ts.as_ref().map(|t| t.epoch), cur_startup_epoch) {
+                                (Some(now), Some(start)) => (now - start).abs() > 5,
+                                _ => true,
+                            },
+                        }
+                    } else {
+                        false
+                    };
+                    pid_changed || boot_split
+                }
+                "StarRail" => line.contains("开始运行"),
+                "ZenlessZoneZero" => {
+                    let is_boot_marker = line.contains("application_factory_manager")
+                        || line.contains("onnx_ocr_matcher");
+                    let boot_split = if is_boot_marker {
+                        match (ts.as_ref().map(|t| t.epoch), cur_startup_epoch) {
+                            (Some(now), Some(start)) => (now - start).abs() > 15,
+                            _ => true,
+                        }
+                    } else {
+                        false
+                    };
+                    let ts_split = match (ts.as_ref(), prev_ts.as_ref()) {
+                        (Some(cur), Some(prev)) => {
+                            cur.epoch < prev.epoch - 5 || cur.epoch - prev.epoch > 300
+                        }
+                        _ => false,
+                    };
+                    boot_split || ts_split
+                }
+                _ => match (ts.as_ref(), prev_ts.as_ref()) {
+                    (Some(cur), Some(prev)) => {
+                        let date_rollover = cur.explicit_date && prev.explicit_date && cur.date != prev.date;
+                        cur.epoch - prev.epoch > 180 || cur.epoch < prev.epoch - 5 || date_rollover
+                    }
+                    _ => false,
+                },
+            }
+        };
+
+        if should_split {
+            segments.push(current);
+            current = RawLogSegment::new(game, source_path);
+            cur_bgi_pid_tick = None;
+            cur_startup_epoch = None;
+        }
+
+        if game == "GenshinImpact" {
+            if let Some(pt) = extract_bettergi_pid_tick(line) {
+                if cur_bgi_pid_tick.is_none() {
+                    cur_bgi_pid_tick = Some(pt.to_string());
+                }
+            }
+            if cur_startup_epoch.is_none()
+                && (line.contains("主窗体实例化") || line.contains("InstanceService"))
+            {
+                cur_startup_epoch = ts.as_ref().map(|t| t.epoch);
+            }
+        } else if game == "ZenlessZoneZero"
+            && cur_startup_epoch.is_none()
+            && (line.contains("application_factory_manager") || line.contains("onnx_ocr_matcher"))
+        {
+            cur_startup_epoch = ts.as_ref().map(|t| t.epoch);
+        }
+
+        if let Some(ref t) = ts {
+            prev_ts = Some(t.clone());
+        }
+        current.push_line(line, ts.as_ref());
+    }
+
+    if !current.lines.is_empty() {
+        segments.push(current);
+    }
+
+    // For March7thAssistant, merge consecutive sub-runs within 20s into one session.
+    if game == "StarRail" && segments.len() > 1 {
+        let mut merged: Vec<RawLogSegment> = Vec::with_capacity(segments.len());
+        for seg in segments {
+            let should_merge = if let Some(prev) = merged.last() {
+                match (prev.end_epoch, seg.start_epoch) {
+                    (Some(prev_end), Some(next_start)) => {
+                        let gap = next_start - prev_end;
+                        (-5..=20).contains(&gap)
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            if should_merge {
+                if let Some(prev) = merged.last_mut() {
+                    prev.merge_from(seg);
+                }
+            } else {
+                merged.push(seg);
+            }
+        }
+        return merged;
+    }
+
+    segments
+}
+
+#[derive(Debug, Clone)]
+struct IndexedGameRunWindow {
+    run_idx: usize,
+    result_idx: usize,
+    game: String,
+    start_epoch: i64,
+    end_epoch: i64,
+}
+
+fn compute_run_windows(runs: &[RunRecord]) -> Vec<IndexedGameRunWindow> {
+    let mut windows = Vec::new();
+    for (run_idx, rec) in runs.iter().enumerate() {
+        let total_dur: f64 = rec
+            .results
+            .iter()
+            .filter_map(|r| r.duration_sec)
+            .filter(|d| *d >= 0.0)
+            .sum();
+        let end_from_ts = rec.timestamp.as_deref().and_then(parse_iso_local_epoch);
+        let start_from_name = rec
+            .log_file
+            .as_deref()
+            .and_then(extract_run_filename_epoch);
+
+        let (rec_start, rec_end) = match (start_from_name, end_from_ts) {
+            (Some(s), Some(e)) => (s.min(e), e.max(s)),
+            (Some(s), None) => (s, s + total_dur.round() as i64),
+            (None, Some(e)) => (e - total_dur.round() as i64, e),
+            (None, None) => continue,
+        };
+
+        let mut cursor = rec_start;
+        for (result_idx, res) in rec.results.iter().enumerate() {
+            let dur = res.duration_sec.unwrap_or(0.0).max(0.0).round() as i64;
+            let g_start = cursor.min(rec_end);
+            let g_end = if result_idx + 1 == rec.results.len() && dur == 0 {
+                rec_end
+            } else {
+                (g_start + dur).min(rec_end.max(g_start + dur))
+            };
+            cursor = g_end;
+            windows.push(IndexedGameRunWindow {
+                run_idx,
+                result_idx,
+                game: res.game.clone(),
+                start_epoch: g_start,
+                end_epoch: g_end,
+            });
+        }
+    }
+    windows
+}
+
+fn build_session_from_segment(
+    seg: &RawLogSegment,
+    seg_ordinal: usize,
+    matched: Option<(&RunRecord, &GameRunResult)>,
+    fallback_epoch: i64,
+) -> (i64, LogSession) {
+    let mut error_count = 0usize;
+    let mut warning_count = 0usize;
+    let mut last_error_line: Option<String> = None;
+
+    for line in &seg.lines {
+        let (is_err, is_warn) = classify_log_line(line);
+        if is_err {
+            error_count += 1;
+            last_error_line = Some(line.trim().chars().take(220).collect());
+        } else if is_warn {
+            warning_count += 1;
+        }
+    }
+
+    let line_count = seg.lines.len();
+    let raw_content = seg.lines.join("\n");
+    let content = cap_session_content(&raw_content, SESSION_MAX_CONTENT_BYTES);
+
+    let start_epoch = seg.start_epoch.unwrap_or(fallback_epoch);
+    let started_at = seg
+        .started_at
+        .clone()
+        .or_else(|| matched.and_then(|(rec, _)| rec.timestamp.clone()))
+        .unwrap_or_else(|| format_epoch_iso_local(start_epoch));
+    let ended_at = seg
+        .ended_at
+        .clone()
+        .or_else(|| matched.and_then(|(rec, _)| rec.timestamp.clone()));
+
+    let duration_sec = matched
+        .and_then(|(_, res)| res.duration_sec)
+        .or_else(|| match (seg.start_epoch, seg.end_epoch) {
+            (Some(s), Some(e)) if e >= s => Some((e - s) as f64),
+            _ => None,
+        });
+
+    let status = if let Some((_, res)) = matched {
+        res.status.clone()
+    } else if error_count > 0 {
+        "error".to_string()
+    } else {
+        "success".to_string()
+    };
+
+    let exit_code = matched.and_then(|(rec, res)| res.exit_code.or(rec.exit_code));
+    let error_summary = matched
+        .and_then(|(_, res)| res.error.clone())
+        .or(last_error_line);
+
+    let file_stem = Path::new(&seg.source_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("log");
+    let id = format!("seg-{}-{}-{}-{}", seg.game, file_stem, start_epoch, seg_ordinal);
+
+    let sort_epoch = seg.end_epoch.unwrap_or(start_epoch);
+    (
+        sort_epoch,
+        LogSession {
+            id,
+            game: seg.game.clone(),
+            source_path: seg.source_path.clone(),
+            run_record: matched.map(|(rec, _)| rec.clone()),
+            started_at,
+            ended_at,
+            duration_sec,
+            status,
+            exit_code,
+            error_summary,
+            error_count,
+            warning_count,
+            line_count,
+            content,
+            stale_bot_log_notice: None,
+        },
+    )
+}
+
+fn correlate_and_build_sessions(
+    raw_segments: Vec<RawLogSegment>,
+    runs: &[RunRecord],
+    game_filter: Option<&str>,
+    restrict_to_run_idx: Option<usize>,
+) -> Vec<LogSession> {
+    let windows = compute_run_windows(runs);
+
+    // First pass: assign each raw segment to its best matching (run_idx, result_idx) within ±45s
+    let mut seg_matches: Vec<(RawLogSegment, Option<(usize, usize)>)> = raw_segments
+        .into_iter()
+        .map(|seg| {
+            let best = if let (Some(s_start), Some(s_end)) = (seg.start_epoch, seg.end_epoch) {
+                windows
+                    .iter()
+                    .filter(|w| w.game.eq_ignore_ascii_case(&seg.game))
+                    .filter(|w| {
+                        s_start <= w.end_epoch + SESSION_CORRELATION_MARGIN_SECS
+                            && s_end >= w.start_epoch - SESSION_CORRELATION_MARGIN_SECS
+                    })
+                    .min_by_key(|w| {
+                        (s_start - w.start_epoch).abs() + (s_end - w.end_epoch).abs()
+                    })
+                    .map(|w| (w.run_idx, w.result_idx))
+            } else {
+                None
+            };
+            (seg, best)
+        })
+        .collect();
+
+    // Merge consecutive March7thAssistant segments from the same file that matched the same run window
+    let mut merged_matches: Vec<(RawLogSegment, Option<(usize, usize)>)> =
+        Vec::with_capacity(seg_matches.len());
+    for (seg, matched_key) in seg_matches.drain(..) {
+        let should_merge = if seg.game == "StarRail" && matched_key.is_some() {
+            merged_matches.last().is_some_and(|(prev_seg, prev_key)| {
+                prev_seg.game == "StarRail"
+                    && prev_seg.source_path == seg.source_path
+                    && *prev_key == matched_key
+            })
+        } else {
+            false
+        };
+        if should_merge {
+            if let Some((prev_seg, _)) = merged_matches.last_mut() {
+                prev_seg.merge_from(seg);
+            }
+        } else {
+            merged_matches.push((seg, matched_key));
+        }
+    }
+
+    let mut matched_run_results: std::collections::HashSet<(usize, usize)> =
+        std::collections::HashSet::new();
+    let mut built: Vec<(i64, LogSession)> = Vec::new();
+
+    for (idx, (seg, matched_key)) in merged_matches.iter().enumerate() {
+        if let Some(target_run) = restrict_to_run_idx {
+            if matched_key.map(|(r, _)| r) != Some(target_run) {
+                continue;
+            }
+        }
+        if let Some(key) = matched_key {
+            matched_run_results.insert(*key);
+        }
+        let matched = matched_key.and_then(|(ri, res_i)| {
+            let rec = runs.get(ri)?;
+            let res = rec.results.get(res_i)?;
+            Some((rec, res))
+        });
+        let fallback_epoch = matched_key
+            .and_then(|(ri, res_i)| {
+                windows
+                    .iter()
+                    .find(|w| w.run_idx == ri && w.result_idx == res_i)
+                    .map(|w| w.start_epoch)
+            })
+            .unwrap_or(0);
+        built.push(build_session_from_segment(seg, idx, matched, fallback_epoch));
+    }
+
+    // Emit synthetic sessions for any run_*.json GameRunResult that has no matching bot log lines
+    // (e.g., ZZZ exit 103 or missing executable before the bot wrote anything).
+    for (run_idx, rec) in runs.iter().enumerate() {
+        if let Some(target_run) = restrict_to_run_idx {
+            if run_idx != target_run {
+                continue;
+            }
+        }
+        let rec_tag = rec
+            .log_file
+            .as_deref()
+            .and_then(|p| Path::new(p).file_stem().and_then(|s| s.to_str()))
+            .unwrap_or("run");
+
+        if rec.results.is_empty() {
+            let game_matches = game_filter.is_none()
+                || game_filter.is_some_and(|g| g.eq_ignore_ascii_case("All"));
+            if game_matches && (rec.exit_code.unwrap_or(0) != 0 || restrict_to_run_idx.is_some()) {
+                let ts_epoch = rec
+                    .timestamp
+                    .as_deref()
+                    .and_then(parse_iso_local_epoch)
+                    .or_else(|| rec.log_file.as_deref().and_then(extract_run_filename_epoch))
+                    .unwrap_or(0);
+                let started_at = rec
+                    .timestamp
+                    .clone()
+                    .unwrap_or_else(|| format_epoch_iso_local(ts_epoch));
+                let status = if rec.exit_code == Some(0) {
+                    "success".to_string()
+                } else {
+                    "error".to_string()
+                };
+                let notice = format!(
+                    "Runner exited with code {} before launching any bot.",
+                    rec.exit_code.unwrap_or(-1)
+                );
+                built.push((
+                    ts_epoch,
+                    LogSession {
+                        id: format!("run-{rec_tag}-all"),
+                        game: "All".to_string(),
+                        source_path: rec.log_file.clone().unwrap_or_default(),
+                        run_record: Some(rec.clone()),
+                        started_at: started_at.clone(),
+                        ended_at: Some(started_at),
+                        duration_sec: Some(0.0),
+                        status,
+                        exit_code: rec.exit_code,
+                        error_summary: Some(notice.clone()),
+                        error_count: if rec.exit_code == Some(0) { 0 } else { 1 },
+                        warning_count: 0,
+                        line_count: 1,
+                        content: notice.clone(),
+                        stale_bot_log_notice: Some(notice),
+                    },
+                ));
+            }
+            continue;
+        }
+
+        for (result_idx, res) in rec.results.iter().enumerate() {
+            if matched_run_results.contains(&(run_idx, result_idx)) {
+                continue;
+            }
+            if let Some(gf) = game_filter {
+                if !gf.eq_ignore_ascii_case("All") && !res.game.eq_ignore_ascii_case(gf) {
+                    continue;
+                }
+            }
+            let win = windows
+                .iter()
+                .find(|w| w.run_idx == run_idx && w.result_idx == result_idx);
+            let start_epoch = win.map(|w| w.start_epoch).unwrap_or_else(|| {
+                rec.timestamp
+                    .as_deref()
+                    .and_then(parse_iso_local_epoch)
+                    .unwrap_or(0)
+            });
+            let end_epoch = win.map(|w| w.end_epoch).unwrap_or(start_epoch);
+            let started_at = format_epoch_iso_local(start_epoch);
+            let ended_at = Some(
+                rec.timestamp
+                    .clone()
+                    .unwrap_or_else(|| format_epoch_iso_local(end_epoch)),
+            );
+
+            let bot_name = crate::game_meta::bot_display_name(&res.game);
+            let notice = match res.exit_code {
+                Some(code) if code != 0 => format!(
+                    "{bot_name} exited with code {code} before writing to its log file. Any bot log currently on disk is from an earlier run."
+                ),
+                _ => format!(
+                    "{bot_name} did not write matching log entries during this run window. Any bot log currently on disk may be from an earlier run."
+                ),
+            };
+            let mut summary_lines = vec![format!(
+                "[Halcyon] {} ({}) — status: {}, exit code: {}",
+                res.display_name.as_deref().unwrap_or(&res.game),
+                bot_name,
+                res.status,
+                res.exit_code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "unknown".to_string())
+            )];
+            if let Some(ref err) = res.error {
+                summary_lines.push(format!("[Halcyon] Error: {err}"));
+            }
+            summary_lines.push(format!("[Halcyon] {notice}"));
+            let content = summary_lines.join("\n");
+            let is_err = res.status != "success" || res.exit_code.unwrap_or(0) != 0;
+
+            built.push((
+                end_epoch,
+                LogSession {
+                    id: format!("run-{rec_tag}-{}-{result_idx}", res.game),
+                    game: res.game.clone(),
+                    source_path: rec.log_file.clone().unwrap_or_default(),
+                    run_record: Some(rec.clone()),
+                    started_at,
+                    ended_at,
+                    duration_sec: res.duration_sec,
+                    status: res.status.clone(),
+                    exit_code: res.exit_code.or(rec.exit_code),
+                    error_summary: res.error.clone().or_else(|| {
+                        if is_err { Some(notice.clone()) } else { None }
+                    }),
+                    error_count: if is_err { 1 } else { 0 },
+                    warning_count: 0,
+                    line_count: summary_lines.len(),
+                    content,
+                    stale_bot_log_notice: Some(notice),
+                },
+            ));
+        }
+    }
+
+    // Sort newest-first
+    built.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.started_at.cmp(&a.1.started_at))
+            .then_with(|| b.1.id.cmp(&a.1.id))
+    });
+    built.truncate(MAX_LOG_SESSIONS);
+    built.into_iter().map(|(_, s)| s).collect()
+}
+
+fn collect_recent_bot_log_files(game: &str, max_files: usize) -> Vec<PathBuf> {
+    let bots = crate::setup_manager::bots_dir();
+    let mut files: Vec<PathBuf> = Vec::new();
+    match game {
+        "GenshinImpact" => {
+            let dir = crate::bot_config::resolve_bettergi_root_dir()
+                .unwrap_or_else(|| bots.join("BetterGI").join("BetterGI"))
+                .join("log");
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.is_file()
+                        && p.extension()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+                    {
+                        files.push(p);
+                    }
+                }
+            }
+            files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        }
+        "StarRail" => {
+            let root = crate::bot_config::resolve_march7th_root_dir().unwrap_or_else(|| {
+                bots.join("March7thAssistant")
+                    .join("March7thAssistant_full")
+            });
+            let mut seen = std::collections::HashSet::new();
+            for dir in [root.join("userdata").join("logs"), root.join("logs")] {
+                if let Ok(entries) = fs::read_dir(&dir) {
+                    for e in entries.flatten() {
+                        let p = e.path();
+                        if !p.is_file() {
+                            continue;
+                        }
+                        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                            if is_m7a_daily_log_name(name) && seen.insert(name.to_ascii_lowercase())
+                            {
+                                files.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+            files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        }
+        "ZenlessZoneZero" => {
+            let root = crate::bot_config::resolve_onedragon_root_dir()
+                .or_else(find_onedragon_dir)
+                .unwrap_or_else(|| {
+                    bots.join("OneDragon-Env")
+                        .join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment")
+                });
+            let mut seen = std::collections::HashSet::new();
+            for dir in [root.join(".log"), root.join("log")] {
+                if let Ok(entries) = fs::read_dir(&dir) {
+                    for e in entries.flatten() {
+                        let p = e.path();
+                        if !p.is_file() {
+                            continue;
+                        }
+                        let name = p
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if (name.starts_with("log.txt")
+                            || name.ends_with(".log")
+                            || name.ends_with(".txt"))
+                            && seen.insert(p.to_string_lossy().to_ascii_lowercase())
+                        {
+                            files.push(p);
+                        }
+                    }
+                }
+            }
+            files.sort_by(|a, b| {
+                let ma = crate::api_common::file_modified_unix_secs(a).unwrap_or(0);
+                let mb = crate::api_common::file_modified_unix_secs(b).unwrap_or(0);
+                mb.cmp(&ma).then_with(|| b.file_name().cmp(&a.file_name()))
+            });
+        }
+        "Endfield" => {
+            let base = crate::bot_config::resolve_maaend_root_opt()
+                .unwrap_or_else(|| bots.join("MaaEnd"));
+            for dir in [base.join("debug"), base.join("logs")] {
+                if let Ok(entries) = fs::read_dir(&dir) {
+                    for e in entries.flatten() {
+                        let p = e.path();
+                        let name = p
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if p.is_file()
+                            && name.ends_with(".log")
+                            && !name.starts_with("recognition-")
+                        {
+                            files.push(p);
+                        }
+                    }
+                }
+            }
+            files.sort_by(|a, b| {
+                let ma = crate::api_common::file_modified_unix_secs(a).unwrap_or(0);
+                let mb = crate::api_common::file_modified_unix_secs(b).unwrap_or(0);
+                mb.cmp(&ma).then_with(|| b.file_name().cmp(&a.file_name()))
+            });
+        }
+        "Arknights" => {
+            let base =
+                crate::bot_config::resolve_maa_root_opt().unwrap_or_else(|| bots.join("MAA"));
+            for cand in [
+                base.join("debug").join("gui.log"),
+                base.join("debug").join("asst.log"),
+            ] {
+                if cand.is_file() {
+                    files.push(cand);
+                }
+            }
+        }
+        "Nikke" => {
+            let dir = crate::bot_config::resolve_nkas_root_opt()
+                .or_else(find_nkas_root)
+                .map(|r| r.join("log"))
+                .unwrap_or_else(|| bots.join("NKAS").join("log"));
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for e in entries.flatten() {
+                    let p = e.path();
+                    let name = p
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if p.is_file()
+                        && (name.ends_with(".txt") || name.ends_with(".log"))
+                        && !name.ends_with("_installer.txt")
+                        && !name.ends_with("_webui.txt")
+                    {
+                        files.push(p);
+                    }
+                }
+            }
+            files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        }
+        "FateGrandOrder" => {
+            let base = crate::bot_config::resolve_maafgo_root_opt()
+                .unwrap_or_else(|| bots.join("MaaFgo"));
+            for dir in [base.join("debug"), base.join("logs")] {
+                if let Ok(entries) = fs::read_dir(&dir) {
+                    for e in entries.flatten() {
+                        let p = e.path();
+                        let name = p
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if p.is_file()
+                            && name.ends_with(".log")
+                            && !name.starts_with("recognition-")
+                        {
+                            files.push(p);
+                        }
+                    }
+                }
+            }
+            files.sort_by(|a, b| {
+                let ma = crate::api_common::file_modified_unix_secs(a).unwrap_or(0);
+                let mb = crate::api_common::file_modified_unix_secs(b).unwrap_or(0);
+                mb.cmp(&ma).then_with(|| b.file_name().cmp(&a.file_name()))
+            });
+        }
+        _ => {}
+    }
+    files.truncate(max_files);
+    files
+}
+
+fn file_fallback_date(path: &Path) -> Option<(i64, i64, i64)> {
+    extract_date_from_filename(path).or_else(|| {
+        let secs = crate::api_common::file_modified_unix_secs(path)?;
+        let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+        Some((y, m as i64, d as i64))
+    })
+}
+
+pub fn get_log_sessions_sync(
+    game: Option<&str>,
+    run_file: Option<&str>,
+) -> Result<Vec<LogSession>, String> {
+    let logs_root = crate::setup_manager::logs_dir();
+    let game_clean = game
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("All"));
+
+    let mut runs: Vec<RunRecord> = Vec::new();
+    let mut restrict_to_run_idx: Option<usize> = None;
+
+    if let Some(rf) = run_file.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = if Path::new(rf).is_absolute() {
+            PathBuf::from(rf)
+        } else {
+            logs_root.join(rf)
+        };
+        let target = crate::security::canonical_child_of(&logs_root, &candidate)?;
+        let rec = parse_run_file(&target)
+            .ok_or_else(|| format!("Could not parse run record at {}", target.display()))?;
+        runs.push(rec);
+        restrict_to_run_idx = Some(0);
+    } else {
+        let mut run_files: Vec<PathBuf> = fs::read_dir(&logs_root)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let p = entry.ok()?.path();
+                let name = p.file_name()?.to_str()?;
+                if name.starts_with("run_") && name.ends_with(".json") {
+                    Some(p)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        run_files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        for p in run_files.into_iter().take(MAX_RUN_RECORDS_FOR_SESSIONS) {
+            if let Some(rec) = parse_run_file(&p) {
+                runs.push(rec);
+            }
+        }
+    }
+
+    let target_games: Vec<String> = if let Some(g) = game_clean {
+        vec![g.to_string()]
+    } else if let Some(rec) = restrict_to_run_idx.and_then(|i| runs.get(i)) {
+        let mut set = Vec::new();
+        for res in &rec.results {
+            if !set.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&res.game)) {
+                set.push(res.game.clone());
+            }
+        }
+        if set.is_empty() {
+            AUTOMATED_LOG_GAMES.iter().map(|s| (*s).to_string()).collect()
+        } else {
+            set
+        }
+    } else {
+        AUTOMATED_LOG_GAMES.iter().map(|s| (*s).to_string()).collect()
+    };
+
+    let mut raw_segments: Vec<RawLogSegment> = Vec::new();
+    for g in &target_games {
+        for log_path in collect_recent_bot_log_files(g, MAX_BOT_LOG_FILES_PER_GAME) {
+            let Ok(text) = read_log_file_bounded(&log_path, LOG_MAX_READ_BYTES) else {
+                continue;
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
+            let fallback_date = file_fallback_date(&log_path);
+            let source_str = log_path.to_string_lossy().to_string();
+            let mut segs = segment_bot_log_text(g, &source_str, &text, fallback_date);
+            raw_segments.append(&mut segs);
+        }
+    }
+
+    Ok(correlate_and_build_sessions(
+        raw_segments,
+        &runs,
+        game_clean,
+        restrict_to_run_idx,
+    ))
+}
+
+pub fn export_log_text_to_file_sync(
+    default_filename: &str,
+    content: &str,
+) -> Result<Option<String>, String> {
+    let chosen = crate::setup_manager::pick_save_file_with_filter(
+        default_filename,
+        "Log files (*.log)",
+        "*.log",
+        "log",
+    )?;
+    let Some(dest) = chosen else {
+        return Ok(None);
+    };
+    crate::http_client::atomic_write(Path::new(&dest), content.as_bytes())
+        .map_err(|e| format!("Failed to write log file to {dest}: {e}"))?;
+    Ok(Some(dest))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2456,11 +3849,20 @@ fn extract_archive_with_progress(
                 .spawn()
                 .map_err(|e| format!("Failed to extract {asset_name} with Windows tar: {e}"))?;
 
-            let mut stderr_pipe = child.stderr.take();
+            let stderr_reader = child.stderr.take().map(|mut pipe| {
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = pipe.read_to_end(&mut buf);
+                    buf
+                })
+            });
             let status = loop {
                 if control.is_some_and(|c| c.is_cancelled()) {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(handle) = stderr_reader {
+                        let _ = handle.join();
+                    }
                     return Err(crate::http_client::DOWNLOAD_CANCELLED.to_string());
                 }
                 match child.try_wait() {
@@ -2488,15 +3890,17 @@ fn extract_archive_with_progress(
                     Err(e) => {
                         let _ = child.kill();
                         let _ = child.wait();
+                        if let Some(handle) = stderr_reader {
+                            let _ = handle.join();
+                        }
                         return Err(format!("Failed waiting for Windows tar on {asset_name}: {e}"));
                     }
                 }
             };
+            let err_buf = stderr_reader
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
             if !status.success() {
-                let mut err_buf = Vec::new();
-                if let Some(ref mut pipe) = stderr_pipe {
-                    let _ = pipe.read_to_end(&mut err_buf);
-                }
                 let err = String::from_utf8_lossy(&err_buf).trim().to_string();
                 return Err(if err.is_empty() {
                     format!("Failed to extract {asset_name} with Windows tar.")
@@ -3105,11 +4509,20 @@ fn try_update_onedragon_via_git(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to run git fetch for OneDragon: {e}"))?;
-    let mut fetch_stderr = fetch_child.stderr.take();
+    let stderr_reader = fetch_child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
     let fetch_status = loop {
         if control.is_some_and(|c| c.is_cancelled()) {
             let _ = fetch_child.kill();
             let _ = fetch_child.wait();
+            if let Some(handle) = stderr_reader {
+                let _ = handle.join();
+            }
             return Err(crate::http_client::DOWNLOAD_CANCELLED.to_string());
         }
         match fetch_child.try_wait() {
@@ -3137,15 +4550,17 @@ fn try_update_onedragon_via_git(
             Err(e) => {
                 let _ = fetch_child.kill();
                 let _ = fetch_child.wait();
+                if let Some(handle) = stderr_reader {
+                    let _ = handle.join();
+                }
                 return Err(format!("Failed waiting for git fetch for OneDragon: {e}"));
             }
         }
     };
+    let err_buf = stderr_reader
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
     if !fetch_status.success() {
-        let mut err_buf = Vec::new();
-        if let Some(ref mut pipe) = fetch_stderr {
-            let _ = pipe.read_to_end(&mut err_buf);
-        }
         let err = String::from_utf8_lossy(&err_buf).trim().to_string();
         return Err(format_friendly_updater_error("OneDragon", &err));
     }
@@ -3283,11 +4698,13 @@ fn update_bot_silent_sync(
     let outcome = (|| -> Result<String, String> {
         match game.as_str() {
             "ZenlessZoneZero" => {
-                let dir = find_onedragon_dir().unwrap_or_else(|| {
-                    crate::setup_manager::bots_dir()
-                        .join("OneDragon-Env")
-                        .join("ZenlessZoneZero-OneDragon")
-                });
+                let dir = crate::bot_config::resolve_onedragon_root_dir()
+                    .or_else(find_onedragon_dir)
+                    .unwrap_or_else(|| {
+                        crate::setup_manager::bots_dir()
+                            .join("OneDragon-Env")
+                            .join("ZenlessZoneZero-OneDragon")
+                    });
                 let has_git_repo = dir.join(".git").exists();
                 let has_git_exe = hidden_git_cmd()
                     .arg("--version")
@@ -3346,9 +4763,11 @@ fn update_bot_silent_sync(
                 Ok(res)
             }
             "StarRail" => {
-                let target = crate::setup_manager::bots_dir()
-                    .join("March7thAssistant")
-                    .join("March7thAssistant_full");
+                let target = crate::bot_config::resolve_march7th_root_dir().unwrap_or_else(|| {
+                    crate::setup_manager::bots_dir()
+                        .join("March7thAssistant")
+                        .join("March7thAssistant_full")
+                });
                 if !target.exists() {
                     return Err("March7thAssistant folder not found.".to_string());
                 }
@@ -3359,7 +4778,7 @@ fn update_bot_silent_sync(
                     &target,
                     "March7th Assistant.exe",
                     |name| name.eq_ignore_ascii_case("update.7z"),
-                    &["config.yaml", "logs"],
+                    &["config.yaml", "logs", "userdata"],
                     mirror_ref,
                     events,
                     control,
@@ -3371,9 +4790,11 @@ fn update_bot_silent_sync(
                 Ok(res)
             }
             "GenshinImpact" => {
-                let target = crate::setup_manager::bots_dir()
-                    .join("BetterGI")
-                    .join("BetterGI");
+                let target = crate::bot_config::resolve_bettergi_root_dir().unwrap_or_else(|| {
+                    crate::setup_manager::bots_dir()
+                        .join("BetterGI")
+                        .join("BetterGI")
+                });
                 if !target.exists() {
                     return Err("BetterGI folder not found.".to_string());
                 }
@@ -3391,7 +4812,8 @@ fn update_bot_silent_sync(
                 )
             }
             "Endfield" => {
-                let target = crate::setup_manager::bots_dir().join("MaaEnd");
+                let target = crate::bot_config::resolve_maaend_root_opt()
+                    .unwrap_or_else(|| crate::setup_manager::bots_dir().join("MaaEnd"));
                 if !target.exists() {
                     fs::create_dir_all(&target)
                         .map_err(|e| format!("Failed to create MaaEnd folder: {e}"))?;
@@ -3413,7 +4835,8 @@ fn update_bot_silent_sync(
                 )
             }
             "Arknights" => {
-                let target = crate::setup_manager::bots_dir().join("MAA");
+                let target = crate::bot_config::resolve_maa_root_opt()
+                    .unwrap_or_else(|| crate::setup_manager::bots_dir().join("MAA"));
                 if !target.exists() {
                     fs::create_dir_all(&target)
                         .map_err(|e| format!("Failed to create MAA folder: {e}"))?;
@@ -3435,7 +4858,8 @@ fn update_bot_silent_sync(
                 )
             }
             "Nikke" => {
-                let target = find_nkas_root()
+                let target = crate::bot_config::resolve_nkas_root_opt()
+                    .or_else(find_nkas_root)
                     .unwrap_or_else(|| crate::setup_manager::bots_dir().join("NKAS"));
                 if !target.exists() {
                     fs::create_dir_all(&target)
@@ -3458,7 +4882,8 @@ fn update_bot_silent_sync(
                 )
             }
             "FateGrandOrder" => {
-                let target = crate::setup_manager::bots_dir().join("MaaFgo");
+                let target = crate::bot_config::resolve_maafgo_root_opt()
+                    .unwrap_or_else(|| crate::setup_manager::bots_dir().join("MaaFgo"));
                 if !target.exists() {
                     fs::create_dir_all(&target)
                         .map_err(|e| format!("Failed to create MaaFgo folder: {e}"))?;
@@ -3485,9 +4910,7 @@ fn update_bot_silent_sync(
 
     match outcome {
         Ok(msg) => {
-            if activity_key.is_none() {
-                let _ = crate::bot_config::ensure_bot_runtime_config_ready(&game);
-            }
+            let _ = crate::bot_config::ensure_bot_runtime_config_ready(&game);
             Ok(msg)
         }
         Err(err) if crate::http_client::is_cancelled_err(&err) => {
@@ -3510,18 +4933,26 @@ fn update_bot_silent_sync(
 
 fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
     let bots = crate::setup_manager::bots_dir();
-    let od_dir = find_onedragon_dir().unwrap_or_else(|| {
-        bots.join("OneDragon-Env")
-            .join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment")
-    });
-    let nkas_dir = find_nkas_root().unwrap_or_else(|| bots.join("NKAS"));
+    let od_dir = crate::bot_config::resolve_onedragon_root_dir()
+        .or_else(find_onedragon_dir)
+        .unwrap_or_else(|| {
+            bots.join("OneDragon-Env")
+                .join("ZenlessZoneZero-OneDragon-v2.6.1-Full-Environment")
+        });
+    let nkas_dir = crate::bot_config::resolve_nkas_root_opt()
+        .or_else(find_nkas_root)
+        .unwrap_or_else(|| bots.join("NKAS"));
     let (exe, workdir, label): (PathBuf, PathBuf, &str) = match game.as_str() {
         "GenshinImpact" => {
-            let d = bots.join("BetterGI").join("BetterGI");
+            let d = crate::bot_config::resolve_bettergi_root_dir()
+                .unwrap_or_else(|| bots.join("BetterGI").join("BetterGI"));
             (d.join("BetterGI.update.exe"), d, "BetterGI Updater")
         }
         "StarRail" => {
-            let d = bots.join("March7thAssistant").join("March7thAssistant_full");
+            let d = crate::bot_config::resolve_march7th_root_dir().unwrap_or_else(|| {
+                bots.join("March7thAssistant")
+                    .join("March7thAssistant_full")
+            });
             (d.join("March7th Updater.exe"), d, "March7th Updater")
         }
         "ZenlessZoneZero" => {
@@ -3534,16 +4965,19 @@ fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
             (exe, od_dir, "OneDragon Launcher")
         }
         "Endfield" => {
-            let d = bots.join("MaaEnd");
+            let d = crate::bot_config::resolve_maaend_root_opt()
+                .unwrap_or_else(|| bots.join("MaaEnd"));
             (d.join("MaaEnd.exe"), d, "MaaEnd")
         }
         "Arknights" => {
-            let d = bots.join("MAA");
+            let d =
+                crate::bot_config::resolve_maa_root_opt().unwrap_or_else(|| bots.join("MAA"));
             (d.join("MAA.Updater.exe"), d, "MAA Updater")
         }
         "Nikke" => (nkas_dir.join("nkas.exe"), nkas_dir, "NIKKEAutoScript"),
         "FateGrandOrder" => {
-            let d = bots.join("MaaFgo");
+            let d = crate::bot_config::resolve_maafgo_root_opt()
+                .unwrap_or_else(|| bots.join("MaaFgo"));
             (d.join("MaaFgo.exe"), d, "MaaFgo")
         }
         _ => return Err(format!("Unknown game: {game}")),
@@ -3705,11 +5139,16 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
     let bots = crate::setup_manager::bots_dir();
     match game_id {
         "GenshinImpact" => {
-            let exe = bots.join("BetterGI").join("BetterGI").join("BetterGI.exe");
+            let base = crate::bot_config::resolve_bettergi_root_dir()
+                .unwrap_or_else(|| bots.join("BetterGI").join("BetterGI"));
+            let exe = base.join("BetterGI.exe");
             probe_exe_version(&exe.to_string_lossy())
         }
         "StarRail" => {
-            let base = bots.join("March7thAssistant").join("March7thAssistant_full");
+            let base = crate::bot_config::resolve_march7th_root_dir().unwrap_or_else(|| {
+                bots.join("March7thAssistant")
+                    .join("March7thAssistant_full")
+            });
             let ver_file = base.join("assets").join("config").join("version.txt");
             if let Ok(raw) = fs::read_to_string(&ver_file) {
                 let trimmed = raw.trim();
@@ -3721,7 +5160,9 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
             probe_exe_version(&exe.to_string_lossy())
         }
         "ZenlessZoneZero" => {
-            if let Some(dir) = find_onedragon_dir() {
+            if let Some(dir) =
+                crate::bot_config::resolve_onedragon_root_dir().or_else(find_onedragon_dir)
+            {
                 let marker_ver = read_halcyon_version_marker(&dir);
                 let git_ver = hidden_git_cmd()
                     .args([
@@ -3756,7 +5197,8 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
             None
         }
         "Endfield" => {
-            let base = bots.join("MaaEnd");
+            let base = crate::bot_config::resolve_maaend_root_opt()
+                .unwrap_or_else(|| bots.join("MaaEnd"));
             let iface = base.join("interface.json");
             if let Ok(raw) = fs::read_to_string(&iface) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -3771,7 +5213,8 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
             probe_exe_version(&base.join("MaaEnd.exe").to_string_lossy())
         }
         "Arknights" => {
-            let base = bots.join("MAA");
+            let base =
+                crate::bot_config::resolve_maa_root_opt().unwrap_or_else(|| bots.join("MAA"));
             let ver_file = base.join("resource").join("version.json");
             if let Ok(raw) = fs::read_to_string(&ver_file) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -3786,7 +5229,9 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
             probe_exe_version(&base.join("MAA.exe").to_string_lossy())
         }
         "Nikke" => {
-            if let Some(root) = find_nkas_root() {
+            if let Some(root) =
+                crate::bot_config::resolve_nkas_root_opt().or_else(find_nkas_root)
+            {
                 let marker_ver = read_halcyon_version_marker(&root);
                 let git_ver = hidden_git_cmd()
                     .args(["-C", &root.to_string_lossy(), "describe", "--tags", "--abbrev=0"])
@@ -3813,7 +5258,8 @@ fn detect_installed_version(game_id: &str) -> Option<String> {
             None
         }
         "FateGrandOrder" => {
-            let base = bots.join("MaaFgo");
+            let base = crate::bot_config::resolve_maafgo_root_opt()
+                .unwrap_or_else(|| bots.join("MaaFgo"));
             let iface = base.join("interface.json");
             if let Ok(raw) = fs::read_to_string(&iface) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -4946,6 +6392,7 @@ impl RunLaunch {
             None
         };
 
+        let run_started_at = std::time::SystemTime::now();
         let mut child = match hidden_cmd(pwsh)
             .args(&args)
             .current_dir(&root_dir)
@@ -5059,7 +6506,12 @@ impl RunLaunch {
                     message: finish_msg.clone(),
                     had_failure: exit_code != Some(0),
                 });
-                crate::discord_webhook::notify_run_finished_async(game, exit_code, finish_msg);
+                crate::discord_webhook::notify_run_finished_with_start_async(
+                    game,
+                    exit_code,
+                    finish_msg,
+                    Some(run_started_at),
+                );
             });
         if let Err(e) = waiter {
             // The waiter closure (and the guard in it) is gone; do not leave an orphaned bot.
@@ -5544,11 +6996,13 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.6.15";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.0";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **ZZZ Daily Routine Modules & Config Tab Save Persistence (All Bots)** — Fixed ZZZ (`OneDragon`) fresh installs rendering empty Daily Routine Modules and silently skipping `charge_plan.yml` on Save; Halcyon now seeds default `_group.yml` / `charge_plan.yml` modules, parses `.cmd` wrapper targets (`run_zzz_onedragon.cmd` / `run_hsr_dailies.cmd`), fixes Star Rail (`March7thAssistant`) Target stage saves when `instance_names:` is missing, and re-syncs Config tab state from disk after every Save.
-- **Zero Re-Prompt Chinese ToS Across ZZZ, Star Rail & Genshin** — Automatically mirrors already-accepted non-`zh-cn` miHoYo SDK Terms of Service registry keys into their Unity-hashed `_zh-cn` counterparts before launching in Simplified Chinese (in both Rust and `run_gacha_dailies.ps1` v12) so first-time Chinese bot runs never stall on the ToS dialog."#;
+- **Midnight Blue-Slate Overhaul & 60fps+ Sidebar:** Refreshed the entire desktop palette to match `halcyonhub.github.io`, replaced sidebar layout-width thrashing with a zero-reflow GPU curtain, moved Updates next to the new Broom process-cleanup icon with a T3-style 2-state icon + dismissible dot, and revamped both the Bot Config and Updates pages into 2-column hubs filtered to your selected games.
+- **Genshin Impact Team Rotation Builder & Full Farming Support:** Built a visual + raw `.txt` combat rotation editor backed by BetterGI's live `combat_avatar.json`, added missing `自动幽境危战` (Stygian Onslaught), added MaaFgo v2.0.48 apple refill fallback & event banner position (#3, thanks @zequen), and exposed full Config + Visual Routine per-step controls for Genshin Ley Lines, World Bosses (47 bosses), Stygian Onslaught, HSR Echo of War / Divergent Universe / Currency Wars, ZZZ Notorious Hunt / Lost Void / Drive Discs, NIKKE Interception / Sim Room, and native bot config syncing for FGO, MAA, MaaEnd, and NKAS.
+- **Per-Run Log Viewer & Routine Discord Screenshots:** Segmented BetterGI, March7thAssistant, and OneDragon logs into per-run troubleshooting sessions with `Jump to first error`, `Shift+Click` line selection, privacy-sanitized `Copy summary`, and native `Save .log` export — and attached downscaled per-step completion screenshots to Visual Routine Discord webhooks.
+- **Major Automation & Reliability Fixes:** Auto-migrated legacy ZZZ `.venv` wrappers onto `OneDragon-RuntimeLauncher.exe` (fixing `exit_code: 103`), auto-upgraded legacy pre-rename runner scripts to v14, enabled BetterGI focus recovery (`restoreFocusOnLostEnabled`), removed fake `领取纪行奖励` task & hardened BetterGI/ZZZ log failure detection, fixed March7thAssistant `userdata/config.yaml` migration, fixed PS 5.1 `cleaned_procs` breaking Run History & Discord webhooks, fixed `-Game All` skipping Arknights/Endfield/NIKKE/FGO, fixed Game Updater settings `snake_case` keys & 8× speed-limit unit mismatch, fixed headless `--run-routine` exit & Win32 true Sleep, fixed ZZZ Profile infinite HoYoLAB loop, and fixed 20+ additional frontend/backend edge cases."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -5662,51 +7116,58 @@ pub fn parse_semver_tuple(v: &str) -> SemverKey {
 }
 
 fn fetch_halcyon_release_json() -> Option<serde_json::Value> {
-    if let Ok(resp) = crate::http_client::get(
-        "https://api.github.com/repos/halcyonhub/Halcyon/releases/latest",
-        &[
-            ("Accept", "application/vnd.github+json"),
-            ("User-Agent", "Halcyon-Hub"),
-        ],
-        10,
-    ) {
-        if (200..300).contains(&resp.status) {
-            let raw = resp.text_lossy();
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
-                if json.get("tag_name").and_then(|v| v.as_str()).is_some() {
-                    return Some(json);
+    (|| {
+        if let Ok(resp) = crate::http_client::get(
+            "https://api.github.com/repos/halcyonhub/Halcyon/releases/latest",
+            &[
+                ("Accept", "application/vnd.github+json"),
+                ("User-Agent", "Halcyon-Hub"),
+            ],
+            10,
+        ) {
+            if (200..300).contains(&resp.status) {
+                let raw = resp.text_lossy();
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
+                    if json.get("tag_name").and_then(|v| v.as_str()).is_some() {
+                        return Some(json);
+                    }
                 }
             }
         }
-    }
 
-    // Fallback for private repositories when GitHub CLI is authenticated locally
-    if let Ok(o) = hidden_cmd("gh")
-        .args(["api", "repos/halcyonhub/Halcyon/releases/latest"])
-        .output()
-    {
-        if o.status.success() {
-            let raw = String::from_utf8_lossy(&o.stdout);
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
-                if json.get("tag_name").and_then(|v| v.as_str()).is_some() {
-                    return Some(json);
+        // Fallback for private repositories when GitHub CLI is authenticated locally
+        if let Ok(o) = hidden_cmd("gh")
+            .args(["api", "repos/halcyonhub/Halcyon/releases/latest"])
+            .output()
+        {
+            if o.status.success() {
+                let raw = String::from_utf8_lossy(&o.stdout);
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
+                    if json.get("tag_name").and_then(|v| v.as_str()).is_some() {
+                        return Some(json);
+                    }
                 }
             }
         }
-    }
 
-    None
+        None
+    })()
+    .or_else(|| fetch_release_json_via_expanded_assets(HALCYON_GITHUB_REPO))
 }
 
-pub fn check_halcyon_update_sync() -> HalcyonUpdateInfo {
-    let current = HALCYON_DISPLAY_VERSION.to_string();
-    let fallback_url = "https://github.com/halcyonhub/Halcyon/releases".to_string();
+const HALCYON_GITHUB_REPO: &str = "halcyonhub/Halcyon";
+
+fn build_halcyon_update_info_from_release(
+    current: &str,
+    release: Option<GhRelease>,
+) -> HalcyonUpdateInfo {
+    let fallback_url = format!("https://github.com/{HALCYON_GITHUB_REPO}/releases");
     let bundled_notes = Some(HALCYON_BUNDLED_NOTES.to_string());
 
-    let Some(json) = fetch_halcyon_release_json() else {
+    let Some(rel) = release else {
         return HalcyonUpdateInfo {
-            current_version: current.clone(),
-            latest_version: Some(current),
+            current_version: current.to_string(),
+            latest_version: Some(current.to_string()),
             update_available: false,
             release_url: fallback_url,
             release_notes: bundled_notes,
@@ -5715,14 +7176,10 @@ pub fn check_halcyon_update_sync() -> HalcyonUpdateInfo {
         };
     };
 
-    let Some(tag) = json
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    else {
+    let Some(tag) = rel.tag_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return HalcyonUpdateInfo {
-            current_version: current.clone(),
-            latest_version: Some(current),
+            current_version: current.to_string(),
+            latest_version: Some(current.to_string()),
             update_available: false,
             release_url: fallback_url,
             release_notes: bundled_notes,
@@ -5732,33 +7189,35 @@ pub fn check_halcyon_update_sync() -> HalcyonUpdateInfo {
     };
 
     let latest = tag.trim_start_matches(['v', 'V']).to_string();
-    let update_available = parse_semver_tuple(&latest) > parse_semver_tuple(&current);
-    let release_url = json
-        .get("html_url")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
+    let update_available = parse_semver_tuple(&latest) > parse_semver_tuple(current);
+    let release_url = rel
+        .html_url
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or(fallback_url);
-    let release_notes = json
-        .get("body")
-        .and_then(|v| v.as_str())
+    let release_notes = rel
+        .body
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or(bundled_notes);
-    let published_at = json
-        .get("published_at")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
 
     HalcyonUpdateInfo {
-        current_version: current,
+        current_version: current.to_string(),
         latest_version: Some(latest),
         update_available,
         release_url,
         release_notes,
-        published_at,
+        published_at: rel.published_at,
         error: None,
     }
+}
+
+pub fn check_halcyon_update_sync() -> HalcyonUpdateInfo {
+    let release = fetch_halcyon_release_json()
+        .and_then(|json| serde_json::from_value::<GhRelease>(json).ok())
+        .filter(|rel| rel.tag_name.as_deref().is_some_and(|s| !s.trim().is_empty()))
+        .or_else(|| fetch_release_via_atom_fallback(HALCYON_GITHUB_REPO));
+
+    build_halcyon_update_info_from_release(HALCYON_DISPLAY_VERSION, release)
 }
 
 /// What a self-update attempt ended with. Only [`SelfUpdateOutcome::Launched`] means the
@@ -7528,6 +8987,244 @@ mod native_fast_path_tests {
         assert_eq!(find_maa_exe_in(&dir), Some(maa_exe));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_halcyon_update_info_detects_newer_release_and_clears_when_current() {
+        let newer = build_halcyon_update_info_from_release(
+            "0.7.0",
+            Some(GhRelease {
+                tag_name: Some("v0.7.1".to_string()),
+                html_url: Some("https://github.com/halcyonhub/Halcyon/releases/tag/v0.7.1".to_string()),
+                published_at: Some("2026-12-10T10:00:00Z".to_string()),
+                body: Some("### Highlights\n- Fix update badge".to_string()),
+            }),
+        );
+        assert!(newer.update_available);
+        assert_eq!(newer.current_version, "0.7.0");
+        assert_eq!(newer.latest_version.as_deref(), Some("0.7.1"));
+        assert_eq!(
+            newer.release_url,
+            "https://github.com/halcyonhub/Halcyon/releases/tag/v0.7.1"
+        );
+
+        let same = build_halcyon_update_info_from_release(
+            "0.7.0",
+            Some(GhRelease {
+                tag_name: Some("v0.7.0".to_string()),
+                html_url: None,
+                published_at: None,
+                body: None,
+            }),
+        );
+        assert!(!same.update_available);
+        assert_eq!(same.latest_version.as_deref(), Some("0.7.0"));
+        assert_eq!(
+            same.release_url,
+            "https://github.com/halcyonhub/Halcyon/releases"
+        );
+
+        let none = build_halcyon_update_info_from_release("0.7.0", None);
+        assert!(!none.update_available);
+        assert_eq!(none.latest_version.as_deref(), Some("0.7.0"));
+    }
+
+    #[test]
+    fn game_run_result_cleaned_procs_deserializes_all_ps51_shapes() {
+        // Empty JSON object `{}` (PS 5.1 ConvertTo-Json quirk on empty arrays)
+        let r_obj: GameRunResult = serde_json::from_str(
+            r#"{"game":"GenshinImpact","status":"success","cleaned_procs":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(r_obj.cleaned_procs, None);
+        assert_eq!(r_obj.done_capture, None);
+        assert_eq!(r_obj.done_capture_mode, None);
+
+        // Empty array `[]`
+        let r_empty: GameRunResult = serde_json::from_str(
+            r#"{"game":"StarRail","status":"success","cleaned_procs":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(r_empty.cleaned_procs, None);
+
+        // Array of strings `["a", "b"]`
+        let r_arr: GameRunResult = serde_json::from_str(
+            r#"{"game":"StarRail","status":"success","cleaned_procs":["StarRail (PID 100)","m7a (PID 200)"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r_arr.cleaned_procs.as_deref(),
+            Some("StarRail (PID 100), m7a (PID 200)")
+        );
+
+        // Single string `"a"`
+        let r_str: GameRunResult = serde_json::from_str(
+            r#"{"game":"ZenlessZoneZero","status":"success","cleaned_procs":"ZenlessZoneZero (PID 42)","done_capture":"C:\\shots\\zzz.png","done_capture_mode":"game"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r_str.cleaned_procs.as_deref(),
+            Some("ZenlessZoneZero (PID 42)")
+        );
+        assert_eq!(r_str.done_capture.as_deref(), Some(r"C:\shots\zzz.png"));
+        assert_eq!(r_str.done_capture_mode.as_deref(), Some("game"));
+
+        // Explicit `null`
+        let r_null: GameRunResult = serde_json::from_str(
+            r#"{"game":"Arknights","status":"success","cleaned_procs":null}"#,
+        )
+        .unwrap();
+        assert_eq!(r_null.cleaned_procs, None);
+
+        // Omitted field
+        let r_missing: GameRunResult =
+            serde_json::from_str(r#"{"game":"Nikke","status":"success"}"#).unwrap();
+        assert_eq!(r_missing.cleaned_procs, None);
+    }
+
+    #[test]
+    fn m7a_daily_log_name_filters_out_crash_and_diag_logs() {
+        assert!(is_m7a_daily_log_name("2026-04-12.log"));
+        assert!(is_m7a_daily_log_name("2026-12-31.LOG"));
+        assert!(!is_m7a_daily_log_name("crash.log"));
+        assert!(!is_m7a_daily_log_name("config_diag.log"));
+        assert!(!is_m7a_daily_log_name("2026-4-12.log"));
+        assert!(!is_m7a_daily_log_name("2026-04-12.txt"));
+    }
+
+    #[test]
+    fn log_sessions_segment_bettergi_m7a_onedragon_and_correlate_prelog_failures() {
+        // 1. BetterGI: split on P<PID>:T<StartTick> change & 主窗体实例化 / InstanceService
+        let bgi_log = "\
+[04:00:01.100] [INF] [P1001:T111] InstanceService started
+[04:00:02.000] [INF] [P1001:T111] 主窗体实例化
+[04:01:00.000] [INF] [P1001:T111] Daily commissions done
+[04:10:01.000] [INF] [P2002:T222] InstanceService started
+[04:10:05.000] [ERR] [P2002:T222] Timeout waiting for game window
+";
+        let bgi_segs = segment_bot_log_text(
+            "GenshinImpact",
+            r"C:\Halcyon\bots\BetterGI\BetterGI\log\better-genshin-impact20260412.log",
+            bgi_log,
+            Some((2026, 4, 12)),
+        );
+        assert_eq!(bgi_segs.len(), 2, "BetterGI must split on PID:StartTick change");
+        assert_eq!(bgi_segs[0].lines.len(), 3);
+        assert_eq!(bgi_segs[1].lines.len(), 2);
+
+        // 2. March7thAssistant: split on 开始运行, merge sub-runs within 20s, keep >20s separate
+        let m7a_log = "\
+2026-04-12 04:20:00 | INFO | 开始运行 完整运行
+2026-04-12 04:20:10 | INFO | Step 1 complete
+2026-04-12 04:20:18 | INFO | 开始运行 清体力
+2026-04-12 04:21:00 | INFO | All tasks done
+2026-04-12 05:00:00 | INFO | 开始运行 完整运行
+2026-04-12 05:01:00 | WARNING | Retrying login
+";
+        let m7a_segs = segment_bot_log_text(
+            "StarRail",
+            r"C:\Halcyon\bots\March7thAssistant\userdata\logs\2026-04-12.log",
+            m7a_log,
+            Some((2026, 4, 12)),
+        );
+        assert_eq!(
+            m7a_segs.len(),
+            2,
+            "M7A sub-runs within 20s must merge while later run stays separate"
+        );
+        assert_eq!(m7a_segs[0].lines.len(), 4);
+        assert_eq!(m7a_segs[1].lines.len(), 2);
+
+        // 3. OneDragon ZZZ: split on application_factory_manager / backward jump / >5m gap,
+        //    keeping continuation Traceback lines attached to the entry.
+        let od_log = "\
+04:30:01.000 | INFO | application_factory_manager init
+04:30:03.000 | INFO | onnx_ocr_matcher loaded
+04:30:10.000 | ERROR | Unhandled exception in task
+Traceback (most recent call last):
+  File \"app.py\", line 42, in run
+RuntimeError: boom
+04:40:00.000 | INFO | New run after >5m gap
+04:35:00.000 | INFO | Backward timestamp jump starts new session
+";
+        let od_segs = segment_bot_log_text(
+            "ZenlessZoneZero",
+            r"C:\Halcyon\bots\OneDragon\.log\log.txt",
+            od_log,
+            Some((2026, 4, 12)),
+        );
+        assert_eq!(od_segs.len(), 3, "OneDragon must split on >5m gap and backward jump");
+        assert_eq!(
+            od_segs[0].lines.len(),
+            6,
+            "Traceback continuation lines must remain attached to the first session"
+        );
+        assert!(od_segs[0].lines[3].starts_with("Traceback"));
+
+        // 4. Correlation + synthetic session for pre-log ZZZ exit 103 failure
+        let runs = vec![
+            RunRecord {
+                mode: Some("dailies".to_string()),
+                timestamp: Some("2026-04-12T04:01:15-07:00".to_string()),
+                exit_code: Some(0),
+                results: vec![GameRunResult {
+                    game: "GenshinImpact".to_string(),
+                    display_name: Some("Genshin Impact".to_string()),
+                    status: "success".to_string(),
+                    exit_code: Some(0),
+                    duration_sec: Some(74.0),
+                    screenshot_path: None,
+                    cleaned_procs: None,
+                    error: None,
+                    done_capture: None,
+                    done_capture_mode: None,
+                }],
+                log_file: Some(r"C:\Halcyon\logs\run_20260412_040001.json".to_string()),
+            },
+            RunRecord {
+                mode: Some("dailies".to_string()),
+                timestamp: Some("2026-04-12T06:00:05-07:00".to_string()),
+                exit_code: Some(1),
+                results: vec![GameRunResult {
+                    game: "ZenlessZoneZero".to_string(),
+                    display_name: Some("Zenless Zone Zero".to_string()),
+                    status: "bot_nonzero_exit".to_string(),
+                    exit_code: Some(103),
+                    duration_sec: Some(2.0),
+                    screenshot_path: None,
+                    cleaned_procs: None,
+                    error: Some("Process exited with code 103.".to_string()),
+                    done_capture: None,
+                    done_capture_mode: None,
+                }],
+                log_file: Some(r"C:\Halcyon\logs\run_20260412_060003.json".to_string()),
+            },
+        ];
+
+        let mut all_segs = Vec::new();
+        all_segs.extend(bgi_segs);
+        all_segs.extend(od_segs);
+        let sessions = correlate_and_build_sessions(all_segs, &runs, None, None);
+
+        // Newest session should be the 06:00 ZZZ exit 103 synthetic failure with stale_bot_log_notice
+        assert_eq!(sessions[0].game, "ZenlessZoneZero");
+        assert_eq!(sessions[0].exit_code, Some(103));
+        assert!(
+            sessions[0]
+                .stale_bot_log_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("103")),
+            "pre-log failure must include stale_bot_log_notice mentioning exit code"
+        );
+
+        // BetterGI 04:00 session must correlate with run_20260412_040001.json
+        let gi_first = sessions
+            .iter()
+            .find(|s| s.game == "GenshinImpact" && s.run_record.is_some())
+            .expect("BetterGI 04:00 session should correlate with run_*.json");
+        assert_eq!(gi_first.status, "success");
+        assert_eq!(gi_first.exit_code, Some(0));
+        assert!(gi_first.stale_bot_log_notice.is_none());
     }
 
     /// Manual benchmark (captures the real screen in memory, writes nothing):

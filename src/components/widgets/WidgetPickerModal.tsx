@@ -158,7 +158,7 @@ function FootprintMiniGrid({
               style={{
                 backgroundColor: lit
                   ? accent
-                  : "rgba(255, 248, 235, 0.08)",
+                  : "var(--border-hairline)",
                 opacity: lit ? 0.85 : 1,
               }}
             />
@@ -432,7 +432,7 @@ function WidgetSchematicPreview({
               className="absolute inset-0 opacity-25"
               style={{
                 backgroundImage:
-                  "repeating-linear-gradient(0deg, transparent, transparent 3px, rgba(236,231,223,0.16) 3px, rgba(236,231,223,0.16) 4px)",
+                  "repeating-linear-gradient(0deg, transparent, transparent 3px, rgba(186,214,245,0.16) 3px, rgba(186,214,245,0.16) 4px)",
               }}
             />
             <span className="absolute left-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--tone-success)]" />
@@ -528,7 +528,7 @@ function WidgetSchematicPreview({
               cy="16"
               r="12"
               fill="none"
-              stroke="rgba(255,248,235,0.09)"
+              stroke="var(--border-hairline)"
               strokeWidth="3"
             />
             <circle
@@ -551,7 +551,7 @@ function WidgetSchematicPreview({
               <span className="text-[8px] text-[var(--text-subtle)]">14m 10s total</span>
             </div>
             <div className="flex items-center gap-1">
-              {["#82be90", "#82be90", "#82be90", "rgba(255,248,235,0.14)"].map((c, i) => (
+              {["var(--tone-success)", "var(--tone-success)", "var(--tone-success)", "var(--border-strong)"].map((c, i) => (
                 <span
                   key={i}
                   className="h-1.5 w-1.5 rounded-full"
@@ -599,7 +599,7 @@ function WidgetSchematicPreview({
               key={i}
               className="relative h-[30px] flex-1 overflow-hidden rounded-[5px] border border-[var(--border-hairline)]"
               style={{
-                background: `linear-gradient(135deg, ${tone}22 0%, rgba(30,28,34,0.95) 75%)`,
+                background: `linear-gradient(135deg, ${tone}22 0%, var(--bg-surface) 75%)`,
               }}
             >
               <span

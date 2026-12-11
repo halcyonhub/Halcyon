@@ -11,6 +11,7 @@ use crate::ui_state::UiStateStore;
 
 pub const DEFAULT_MUTEX_NAME: &str = r"Local\HalcyonDesktopSingleInstance";
 pub const DEFAULT_WAKE_EVENT_NAME: &str = r"Local\HalcyonDesktopWakeEvent";
+pub const AUTOMATION_RUN_MUTEX_NAME: &str = r"Local\HalcyonAutomationRunMutex";
 
 /* ===========================
    CLI PARSING
@@ -409,6 +410,26 @@ pub fn signal_running_instance_wake() -> bool {
     signal_wake_event(DEFAULT_WAKE_EVENT_NAME)
 }
 
+/// Acquire the cross-process automation run mutex so overlapping headless `--run-routine`
+/// triggers and active desktop runs cannot clobber shared override/display-env backups.
+pub fn acquire_automation_run_guard() -> Result<SingleInstanceGuard, SingleInstanceError> {
+    SingleInstanceGuard::acquire_with_name(AUTOMATION_RUN_MUTEX_NAME, false)
+}
+
+/// Non-blocking check whether another process currently holds a named mutex.
+pub fn is_named_mutex_held(name: &str) -> bool {
+    matches!(
+        SingleInstanceGuard::acquire_with_name(name, false),
+        Err(SingleInstanceError::AlreadyRunning)
+    )
+}
+
+/// Non-blocking check whether another Halcyon process currently holds the cross-process
+/// automation run mutex.
+pub fn is_automation_run_active() -> bool {
+    is_named_mutex_held(AUTOMATION_RUN_MUTEX_NAME)
+}
+
 pub fn signal_wake_event(name: &str) -> bool {
     #[cfg(windows)]
     {
@@ -460,12 +481,44 @@ impl CoreServices {
         let events = EventSink::new();
         let ui_state = UiStateStore::open_default();
 
-        recover_on_startup(&routines);
+        // Only run crash-recovery when no other Halcyon process holds the cross-process
+        // automation run mutex, so starting the GUI while a headless scheduled routine is
+        // running cannot restore its in-flight override/display-env backups out from under it.
+        if !is_automation_run_active() {
+            recover_on_startup(&routines);
+        }
         // Automatically refresh existing users' run_gacha_dailies.ps1 on startup when a newer
         // runner template ships (preserves # HALCYON-CUSTOM / foreign scripts, creates nothing
         // if the user has not scaffolded a workspace yet).
         let _ = crate::setup_manager::upgrade_existing_runner_script_sync();
         GameTrackerState::spawn_watcher(Arc::clone(&game_tracker), events.clone());
+        crate::game_updater::register_ui_state(ui_state.clone());
+
+        Self {
+            runner,
+            routines,
+            discord_rpc,
+            game_tracker,
+            events,
+            ui_state,
+        }
+    }
+
+    /// Lightweight initialization for headless CLI routine runs (`--run-routine <id>`).
+    ///
+    /// Caller must hold the cross-process automation mutex before invoking this so
+    /// crash-recovery only cleans up truly orphaned backups from a prior crash.
+    /// Skips spawning the desktop game-runtime watcher thread.
+    pub fn init_headless_routine() -> Self {
+        let runner = Arc::new(RunnerState::default());
+        let routines = Arc::new(RoutineState::default());
+        let discord_rpc = Arc::new(DiscordRpcState::default());
+        let game_tracker = Arc::new(GameTrackerState::default());
+        let events = EventSink::new();
+        let ui_state = UiStateStore::open_default();
+
+        recover_on_startup(&routines);
+        let _ = crate::setup_manager::upgrade_existing_runner_script_sync();
         crate::game_updater::register_ui_state(ui_state.clone());
 
         Self {
@@ -624,5 +677,21 @@ mod tests {
         assert!(signal_wake_event(&name), "signaling open event succeeds");
         assert!(listener.wait_timeout_ms(200), "listener observes signal");
         assert!(!listener.wait_timeout_ms(10), "auto-reset returns to non-signaled");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn named_mutex_probe_reflects_live_automation_guard() {
+        let name = format!(r"Local\HalcyonTestAutoRun_{}", std::process::id());
+        assert!(!is_named_mutex_held(&name));
+        let guard = SingleInstanceGuard::acquire_with_name(&name, false)
+            .expect("first automation guard succeeds");
+        assert!(is_named_mutex_held(&name));
+        assert_eq!(
+            SingleInstanceGuard::acquire_with_name(&name, false).err(),
+            Some(SingleInstanceError::AlreadyRunning)
+        );
+        drop(guard);
+        assert!(!is_named_mutex_held(&name));
     }
 }

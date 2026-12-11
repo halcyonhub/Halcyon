@@ -4,11 +4,11 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::events::EventSink;
 
 use crate::bot_config::{
@@ -706,6 +706,31 @@ struct ActiveOverrideBackup {
     files: Vec<OverrideBackupFile>,
 }
 
+fn resolve_starrail_config_path() -> PathBuf {
+    if let Some(root) = crate::bot_config::resolve_march7th_root_dir() {
+        crate::bot_config::resolve_march7th_config_path(&root)
+    } else {
+        march7th_config_path()
+    }
+}
+
+fn override_i64(overrides: &Map<String, Value>, key: &str) -> Option<i64> {
+    let v = overrides.get(key)?;
+    if let Some(i) = v.as_i64() {
+        Some(i)
+    } else if let Some(u) = v.as_u64() {
+        i64::try_from(u).ok()
+    } else if let Some(f) = v.as_f64() {
+        if f.is_finite() {
+            Some(f.round() as i64)
+        } else {
+            None
+        }
+    } else {
+        v.as_str().and_then(|s| s.trim().parse::<i64>().ok())
+    }
+}
+
 fn backup_files_for_game(game: &str) -> Result<Vec<PathBuf>, String> {
     match game {
         "GenshinImpact" => {
@@ -715,18 +740,58 @@ fn backup_files_for_game(game: &str) -> Result<Vec<PathBuf>, String> {
             }
             Ok(paths)
         }
-        "StarRail" => Ok(vec![march7th_config_path()]),
+        "StarRail" => Ok(vec![resolve_starrail_config_path()]),
         "ZenlessZoneZero" => {
             let cfg_dir = resolve_onedragon_config_dir();
-            Ok(vec![
-                cfg_dir.join("one_dragon").join("charge_plan.yml"),
-                cfg_dir.join("one_dragon").join("_group.yml"),
-            ])
+            let od_dir = cfg_dir.join("one_dragon");
+            let mut paths = vec![
+                od_dir.join("charge_plan.yml"),
+                od_dir.join("_group.yml"),
+            ];
+            for aux in [
+                "notorious_hunt.yml",
+                "lost_void.yml",
+                "drive_disc_dismantle.yml",
+            ] {
+                paths.push(od_dir.join(aux));
+            }
+            Ok(paths)
         }
-        "Endfield" => Ok(vec![crate::bot_config::resolve_maaend_config_path()]),
-        "Arknights" => Ok(vec![crate::bot_config::resolve_maa_config_path()]),
-        "Nikke" => Ok(vec![crate::bot_config::resolve_nkas_config_path()]),
-        "FateGrandOrder" => Ok(vec![crate::bot_config::resolve_maafgo_config_path()]),
+        "Endfield" => {
+            let mut paths = vec![crate::bot_config::resolve_maaend_config_path()];
+            if let Some(root) = crate::bot_config::resolve_maaend_root_opt() {
+                let cfg_dir = root.join("config");
+                let mxu = cfg_dir.join("mxu-MaaEnd.json");
+                let legacy = cfg_dir.join("config.json");
+                if mxu.is_file() || !legacy.is_file() {
+                    paths.push(mxu);
+                } else {
+                    paths.push(legacy);
+                }
+            }
+            Ok(paths)
+        }
+        "Arknights" => {
+            let mut paths = vec![crate::bot_config::resolve_maa_config_path()];
+            if let Some(root) = crate::bot_config::resolve_maa_root_opt() {
+                paths.push(root.join("config").join("gui.json"));
+            }
+            Ok(paths)
+        }
+        "Nikke" => {
+            let mut paths = vec![crate::bot_config::resolve_nkas_config_path()];
+            if let Some(root) = crate::bot_config::resolve_nkas_root_opt() {
+                paths.push(root.join("config").join("nkas.json"));
+            }
+            Ok(paths)
+        }
+        "FateGrandOrder" => {
+            let mut paths = vec![crate::bot_config::resolve_maafgo_config_path()];
+            if let Some(root) = crate::bot_config::resolve_maafgo_root_opt() {
+                paths.push(root.join("config").join("mxu-MaaFgo.json"));
+            }
+            Ok(paths)
+        }
         _ => Err(format!("Unsupported game for overrides: {game}")),
     }
 }
@@ -850,310 +915,868 @@ impl Drop for OverrideGuard {
     }
 }
 
+/// Built-in BetterGI One-Dragon tasks toggleable from routine step overrides.
+/// Note: legacy `auto_domain` is processed before `od_auto_domain` so the explicit key wins if both exist.
+const BETTERGI_OD_OVERRIDE_TASKS: &[(&str, &str, &str)] = &[
+    ("od_claim_mail", "dad289ad-be02-43ef-ae72-3bde02b17cd3", "领取邮件"),
+    ("od_craft_resin", "77d7ebfa-b203-4901-ac96-c2ab2642b1eb", "合成树脂"),
+    ("auto_domain", "43b6b5aa-b1bd-4097-8972-8e39e2a080f5", "自动秘境"),
+    ("od_auto_domain", "43b6b5aa-b1bd-4097-8972-8e39e2a080f5", "自动秘境"),
+    ("od_auto_leyline", "8d1c7c6d-4b2a-4d7c-9c12-1f6b5a90e201", "自动地脉花"),
+    ("od_auto_boss", "9a3e2f4b-7c1d-4e8a-b210-6c4d8e1f3a02", "自动首领讨伐"),
+    ("od_auto_stygian", "c64d82e5-5a7f-4b1c-9e66-1f8d3a5b9c04", "自动幽境危战"),
+    ("od_claim_daily", "203d5e76-7d44-4464-a434-f6eceedbbfff", "领取每日奖励"),
+    ("od_serenitea_pot", "b52c91a4-3f6e-4a0b-8d55-9e7c2f4a8b03", "领取尘歌壶奖励"),
+];
+
+fn set_bettergi_one_dragon_task_enabled(
+    od_val: &mut Value,
+    default_id: &str,
+    task_name: &str,
+    enabled: bool,
+) {
+    let mut matched_ids: Vec<String> = Vec::new();
+    let has_defs = od_val
+        .get("TaskDefinitions")
+        .and_then(|x| x.as_object())
+        .is_some_and(|m| !m.is_empty());
+
+    if let Some(defs) = od_val.get("TaskDefinitions").and_then(|x| x.as_object()) {
+        for (id, val) in defs {
+            if val.as_str().map(str::trim) == Some(task_name) {
+                matched_ids.push(id.clone());
+            }
+        }
+    }
+
+    if matched_ids.is_empty() && !has_defs {
+        let legacy_present = od_val
+            .get("TaskEnabledList")
+            .and_then(|x| x.as_object())
+            .is_some_and(|m| m.contains_key(task_name))
+            || od_val
+                .get("TaskOrder")
+                .and_then(|x| x.as_array())
+                .is_some_and(|arr| arr.iter().any(|item| item.as_str() == Some(task_name)));
+        if legacy_present {
+            matched_ids.push(task_name.to_string());
+        }
+    }
+
+    if matched_ids.is_empty() {
+        j_set(od_val, &["TaskDefinitions", default_id], json!(task_name));
+        matched_ids.push(default_id.to_string());
+    }
+
+    for id in &matched_ids {
+        j_set(od_val, &["TaskEnabledList", id], json!(enabled));
+    }
+
+    if let Some(obj) = od_val.as_object_mut() {
+        let order_val = obj
+            .entry("TaskOrder".to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if !order_val.is_array() {
+            *order_val = Value::Array(Vec::new());
+        }
+        if let Some(order) = order_val.as_array_mut() {
+            for id in &matched_ids {
+                if !order.iter().any(|item| item.as_str() == Some(id.as_str())) {
+                    order.push(json!(id));
+                }
+            }
+        }
+    }
+}
+
+fn apply_genshin_overrides_to_paths(
+    config_path: &Path,
+    od_profile_path: Option<&Path>,
+    overrides: &Map<String, Value>,
+) -> Result<(), String> {
+    if !config_path.exists() {
+        return Err(format!(
+            "BetterGI config not found at {}",
+            config_path.display()
+        ));
+    }
+    let raw = fs::read_to_string(config_path)
+        .map_err(|e| format!("Failed to read BetterGI config: {e}"))?;
+    let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("Failed to parse BetterGI config.json: {e}"))?;
+
+    // Domain & Auto-Skip
+    let domain_override = overrides.get("domain_name").and_then(|x| x.as_str());
+    let party_override = overrides.get("party_name").and_then(|x| x.as_str());
+    if let Some(val) = domain_override {
+        j_set(&mut v, &["autoDomainConfig", "domainName"], json!(val));
+    }
+    if let Some(val) = party_override {
+        j_set(&mut v, &["autoDomainConfig", "partyName"], json!(val));
+    }
+    if let Some(val) = overrides
+        .get("training_guide_calc_runs")
+        .and_then(|x| x.as_bool())
+    {
+        j_set(
+            &mut v,
+            &["autoDomainConfig", "trainingGuideCalculateRunsEnabled"],
+            json!(val),
+        );
+    }
+    if let Some(val) = overrides.get("specify_resin_use").and_then(|x| x.as_bool()) {
+        j_set(&mut v, &["autoDomainConfig", "specifyResinUse"], json!(val));
+    }
+    if let Some(val) = overrides
+        .get("auto_artifact_salvage")
+        .and_then(|x| x.as_bool())
+    {
+        j_set(
+            &mut v,
+            &["autoDomainConfig", "autoArtifactSalvage"],
+            json!(val),
+        );
+    }
+    if let Some(val) = overrides
+        .get("auto_claim_daily_rewards")
+        .and_then(|x| x.as_bool())
+    {
+        j_set(
+            &mut v,
+            &["autoSkipConfig", "autoGetDailyRewardsEnabled"],
+            json!(val),
+        );
+    }
+    if let Some(val) = overrides.get("auto_re_explore").and_then(|x| x.as_bool()) {
+        j_set(
+            &mut v,
+            &["autoSkipConfig", "autoReExploreEnabled"],
+            json!(val),
+        );
+    }
+
+    // Combat Strategy (`autoFightConfig.*`)
+    if let Some(val) = overrides
+        .get("fight_strategy_name")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        j_set(&mut v, &["autoFightConfig", "strategyName"], json!(val));
+    }
+
+    // Ley Line (`autoLeyLineOutcropConfig.*` + OneDragon profile sync)
+    if let Some(val) = overrides
+        .get("leyline_type")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        j_set(
+            &mut v,
+            &["autoLeyLineOutcropConfig", "leyLineOutcropType"],
+            json!(val),
+        );
+    }
+    if let Some(val) = overrides
+        .get("leyline_country")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        j_set(&mut v, &["autoLeyLineOutcropConfig", "country"], json!(val));
+    }
+    let leyline_count_override = override_i64(overrides, "leyline_count").map(|n| n.max(0));
+    if let Some(val) = leyline_count_override {
+        j_set(&mut v, &["autoLeyLineOutcropConfig", "count"], json!(val));
+    }
+    let leyline_exhaustion_override = overrides
+        .get("leyline_resin_exhaustion")
+        .and_then(|x| x.as_bool());
+    if let Some(val) = leyline_exhaustion_override {
+        j_set(
+            &mut v,
+            &["autoLeyLineOutcropConfig", "isResinExhaustionMode"],
+            json!(val),
+        );
+    }
+    if let Some(val) = overrides
+        .get("leyline_use_transient_resin")
+        .and_then(|x| x.as_bool())
+    {
+        j_set(
+            &mut v,
+            &["autoLeyLineOutcropConfig", "useTransientResin"],
+            json!(val),
+        );
+    }
+    if let Some(val) = overrides
+        .get("leyline_use_fragile_resin")
+        .and_then(|x| x.as_bool())
+    {
+        j_set(
+            &mut v,
+            &["autoLeyLineOutcropConfig", "useFragileResin"],
+            json!(val),
+        );
+    }
+    if let Some(val) = overrides.get("leyline_team").and_then(|x| x.as_str()) {
+        j_set(&mut v, &["autoLeyLineOutcropConfig", "team"], json!(val));
+    }
+    if let Some(val) = overrides
+        .get("leyline_friendship_team")
+        .and_then(|x| x.as_str())
+    {
+        j_set(
+            &mut v,
+            &["autoLeyLineOutcropConfig", "friendshipTeam"],
+            json!(val),
+        );
+    }
+    if let Some(val) = overrides
+        .get("leyline_strategy_name")
+        .and_then(|x| x.as_str())
+    {
+        j_set(
+            &mut v,
+            &["autoLeyLineOutcropConfig", "fightConfig", "strategyName"],
+            json!(val),
+        );
+    }
+
+    // Boss (`autoBossConfig.*` + OneDragon profile `AutoBoss*` sync)
+    let boss_name_override = overrides.get("boss_name").and_then(|x| x.as_str());
+    let boss_strategy_override = overrides
+        .get("boss_strategy_name")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let boss_team_override = overrides.get("boss_team_name").and_then(|x| x.as_str());
+    let boss_specify_run_count_override = overrides
+        .get("boss_specify_run_count")
+        .and_then(|x| x.as_bool());
+    let boss_run_count_override = override_i64(overrides, "boss_run_count").map(|n| n.max(1));
+    let boss_use_transient_override = overrides
+        .get("boss_use_transient_resin")
+        .and_then(|x| x.as_bool());
+    let boss_use_fragile_override = overrides
+        .get("boss_use_fragile_resin")
+        .and_then(|x| x.as_bool());
+    let boss_return_statue_override = overrides
+        .get("boss_return_to_statue")
+        .and_then(|x| x.as_bool());
+
+    if let Some(val) = boss_name_override {
+        j_set(&mut v, &["autoBossConfig", "bossName"], json!(val));
+    }
+    if let Some(val) = boss_strategy_override {
+        j_set(&mut v, &["autoBossConfig", "strategyName"], json!(val));
+    }
+    if let Some(val) = boss_team_override {
+        j_set(&mut v, &["autoBossConfig", "teamName"], json!(val));
+    }
+    if let Some(val) = boss_specify_run_count_override {
+        j_set(&mut v, &["autoBossConfig", "specifyRunCount"], json!(val));
+    }
+    if let Some(val) = boss_run_count_override {
+        j_set(&mut v, &["autoBossConfig", "runCount"], json!(val));
+    }
+    if let Some(val) = boss_use_transient_override {
+        j_set(&mut v, &["autoBossConfig", "useTransientResin"], json!(val));
+    }
+    if let Some(val) = boss_use_fragile_override {
+        j_set(&mut v, &["autoBossConfig", "useFragileResin"], json!(val));
+    }
+    if let Some(val) = boss_return_statue_override {
+        j_set(
+            &mut v,
+            &["autoBossConfig", "returnToStatueAfterEachRound"],
+            json!(val),
+        );
+    }
+
+    // Stygian Onslaught (`autoStygianOnslaughtConfig.*`)
+    if let Some(val) = override_i64(overrides, "stygian_boss_num") {
+        j_set(
+            &mut v,
+            &["autoStygianOnslaughtConfig", "bossNum"],
+            json!(val.clamp(1, 3)),
+        );
+    }
+    if let Some(val) = overrides
+        .get("stygian_fight_team_name")
+        .and_then(|x| x.as_str())
+    {
+        j_set(
+            &mut v,
+            &["autoStygianOnslaughtConfig", "fightTeamName"],
+            json!(val),
+        );
+    }
+    if let Some(val) = overrides
+        .get("stygian_strategy_name")
+        .and_then(|x| x.as_str())
+    {
+        j_set(
+            &mut v,
+            &["autoStygianOnslaughtConfig", "strategyName"],
+            json!(val),
+        );
+    }
+    if let Some(val) = overrides
+        .get("stygian_auto_artifact_salvage")
+        .and_then(|x| x.as_bool())
+    {
+        j_set(
+            &mut v,
+            &["autoStygianOnslaughtConfig", "autoArtifactSalvage"],
+            json!(val),
+        );
+    }
+    if let Some(val) = overrides
+        .get("stygian_specify_resin_use")
+        .and_then(|x| x.as_bool())
+    {
+        j_set(
+            &mut v,
+            &["autoStygianOnslaughtConfig", "specifyResinUse"],
+            json!(val),
+        );
+    }
+
+    let out = serde_json::to_string_pretty(&v)
+        .map_err(|e| format!("Failed to serialize BetterGI config: {e}"))?;
+    crate::http_client::atomic_write(config_path, out.as_bytes())
+        .map_err(|e| format!("Failed to write BetterGI config: {e}"))?;
+
+    // Sync active One-Dragon profile (`User\OneDragon\<profile>.json`) for tasks, Domain/Party,
+    // Leyline, and Boss fields when any of them are overridden.
+    let od_task_toggles: Vec<(&str, &str, bool)> = BETTERGI_OD_OVERRIDE_TASKS
+        .iter()
+        .filter_map(|&(key, default_id, task_name)| {
+            overrides
+                .get(key)
+                .and_then(|x| x.as_bool())
+                .map(|enabled| (default_id, task_name, enabled))
+        })
+        .collect();
+
+    let needs_od_sync = !od_task_toggles.is_empty()
+        || domain_override.is_some()
+        || party_override.is_some()
+        || leyline_count_override.is_some()
+        || leyline_exhaustion_override.is_some()
+        || boss_name_override.is_some()
+        || boss_strategy_override.is_some()
+        || boss_team_override.is_some()
+        || boss_specify_run_count_override.is_some()
+        || boss_run_count_override.is_some()
+        || boss_use_transient_override.is_some()
+        || boss_use_fragile_override.is_some()
+        || boss_return_statue_override.is_some();
+
+    if needs_od_sync {
+        if let Some(od_path) = od_profile_path {
+            if let Ok(od_raw) = fs::read_to_string(od_path) {
+                if let Ok(mut od_val) =
+                    serde_json::from_str::<Value>(od_raw.trim_start_matches('\u{feff}'))
+                {
+                    for (default_id, task_name, enabled) in od_task_toggles {
+                        set_bettergi_one_dragon_task_enabled(
+                            &mut od_val,
+                            default_id,
+                            task_name,
+                            enabled,
+                        );
+                    }
+                    if let Some(val) = domain_override {
+                        j_set(&mut od_val, &["DomainName"], json!(val));
+                    }
+                    if let Some(val) = party_override {
+                        j_set(&mut od_val, &["PartyName"], json!(val));
+                    }
+                    if let Some(val) = leyline_count_override {
+                        j_set(&mut od_val, &["LeyLineRunCount"], json!(val));
+                    }
+                    if let Some(val) = leyline_exhaustion_override {
+                        j_set(&mut od_val, &["LeyLineResinExhaustionMode"], json!(val));
+                    }
+                    if let Some(val) = boss_name_override {
+                        j_set(&mut od_val, &["AutoBossName"], json!(val));
+                    }
+                    if let Some(val) = boss_strategy_override {
+                        j_set(&mut od_val, &["AutoBossStrategyName"], json!(val));
+                    }
+                    if let Some(val) = boss_team_override {
+                        j_set(&mut od_val, &["AutoBossTeamName"], json!(val));
+                    }
+                    if let Some(val) = boss_specify_run_count_override {
+                        j_set(&mut od_val, &["AutoBossSpecifyRunCount"], json!(val));
+                    }
+                    if let Some(val) = boss_run_count_override {
+                        j_set(&mut od_val, &["AutoBossRunCount"], json!(val));
+                    }
+                    if let Some(val) = boss_use_transient_override {
+                        j_set(&mut od_val, &["AutoBossUseTransientResin"], json!(val));
+                    }
+                    if let Some(val) = boss_use_fragile_override {
+                        j_set(&mut od_val, &["AutoBossUseFragileResin"], json!(val));
+                    }
+                    if let Some(val) = boss_return_statue_override {
+                        j_set(
+                            &mut od_val,
+                            &["AutoBossReturnToStatueAfterEachRound"],
+                            json!(val),
+                        );
+                    }
+                    let od_out = serde_json::to_string_pretty(&od_val).map_err(|e| {
+                        format!("Failed to serialize BetterGI One-Dragon profile: {e}")
+                    })?;
+                    crate::http_client::atomic_write(od_path, od_out.as_bytes()).map_err(|e| {
+                        format!("Failed to write BetterGI One-Dragon profile: {e}")
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_starrail_overrides_to_path(
+    path: &Path,
+    overrides: &Map<String, Value>,
+) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!(
+            "March7thAssistant config not found at {}",
+            path.display()
+        ));
+    }
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read March7thAssistant config.yaml: {e}"))?;
+
+    let b = |v: bool| if v { "true".to_string() } else { "false".to_string() };
+    let mut updates: Vec<(&str, String)> = Vec::new();
+
+    let bool_keys = [
+        "power_enable",
+        "daily_enable",
+        "weekly_divergent_enable",
+        "echo_of_war_enable",
+        "currencywars_enable",
+        "forgottenhall_enable",
+        "purefiction_enable",
+        "apocalyptic_enable",
+        "use_reserved_trailblaze_power",
+        "use_fuel",
+        "relic_bag_cleanup_enable",
+    ];
+    for k in bool_keys {
+        if let Some(val) = overrides.get(k).and_then(|x| x.as_bool()) {
+            updates.push((k, b(val)));
+        }
+    }
+
+    if let Some(val) = overrides
+        .get("weekly_divergent_type")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        updates.push(("weekly_divergent_type", format_yaml_scalar(val, false)));
+    }
+    if let Some(val) = override_i64(overrides, "weekly_divergent_level") {
+        updates.push(("weekly_divergent_level", val.clamp(1, 6).to_string()));
+    }
+    if let Some(val) = overrides
+        .get("currencywars_type")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        updates.push(("currencywars_type", format_yaml_scalar(val, false)));
+    }
+
+    let mut target_instance_type = overrides
+        .get("instance_type")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string());
+
+    if let Some(ref itype) = target_instance_type {
+        updates.push(("instance_type", format_yaml_scalar(itype, false)));
+    }
+
+    let mut updated = if updates.is_empty() {
+        raw.clone()
+    } else {
+        yaml_set_keys(&raw, &updates)
+    };
+
+    if let Some(iname) = overrides.get("instance_name").and_then(|x| x.as_str()) {
+        if !iname.trim().is_empty() {
+            if target_instance_type.is_none() {
+                for line in updated.lines() {
+                    if let Some(rest) = line.strip_prefix("instance_type:") {
+                        let clean = rest
+                            .split('#')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .trim_matches('\'')
+                            .trim_matches('"')
+                            .to_string();
+                        if !clean.is_empty() {
+                            target_instance_type = Some(clean);
+                        }
+                        break;
+                    }
+                }
+            }
+            if let Some(itype) = target_instance_type {
+                updated = yaml_set_nested_map_val(
+                    &updated,
+                    "instance_names",
+                    &itype,
+                    &format_yaml_scalar(iname, false),
+                );
+            }
+        }
+    }
+
+    if let Some(eow_name) = overrides
+        .get("echo_of_war_name")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        updated = yaml_set_nested_map_val(
+            &updated,
+            "instance_names",
+            "历战余响",
+            &format_yaml_scalar(eow_name, false),
+        );
+    }
+
+    crate::http_client::atomic_write(path, updated.as_bytes())
+        .map_err(|e| format!("Failed to write March7thAssistant config.yaml: {e}"))?;
+    Ok(())
+}
+
+/// Update (or insert) `auto_battle_config:` on the first entry in OneDragon's `charge_plan.yml` `plan_list:`.
+fn set_onedragon_first_plan_auto_battle(content: &str, auto_battle: &str) -> String {
+    let ab = auto_battle.trim();
+    if ab.is_empty() {
+        return content.to_string();
+    }
+    let nl = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let lines: Vec<&str> = content.lines().collect();
+
+    let Some(pl_idx) = lines.iter().position(|line| {
+        let trimmed = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        indent == 0 && trimmed.starts_with("plan_list:")
+    }) else {
+        return content.to_string();
+    };
+
+    let mut item_start: Option<usize> = None;
+    let mut item_dash_indent: usize = 0;
+    let mut item_end: usize = lines.len();
+    for (i, line) in lines.iter().enumerate().skip(pl_idx + 1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if item_start.is_none() {
+            if indent == 0 && !trimmed.starts_with('-') {
+                item_end = i;
+                break;
+            }
+            if trimmed.starts_with('-') {
+                item_start = Some(i);
+                item_dash_indent = indent;
+            }
+        } else if (indent == 0 && !trimmed.starts_with('-'))
+            || (indent <= item_dash_indent && trimmed.starts_with('-'))
+        {
+            item_end = i;
+            break;
+        }
+    }
+
+    let Some(start) = item_start else {
+        return content.to_string();
+    };
+
+    let key_indent = " ".repeat(item_dash_indent + 2);
+    let formatted = format_yaml_scalar(ab, true);
+    let mut out_lines: Vec<String> = lines[..start].iter().map(|s| (*s).to_string()).collect();
+    let mut seen_ab = false;
+
+    for (offset, line) in lines[start..item_end].iter().enumerate() {
+        let trimmed = line.trim();
+        let (prefix, body) = if offset == 0 && trimmed.starts_with('-') {
+            (
+                format!("{}- ", " ".repeat(item_dash_indent)),
+                trimmed.trim_start_matches('-').trim(),
+            )
+        } else {
+            (key_indent.clone(), trimmed)
+        };
+        if let Some(rest) = body.strip_prefix("auto_battle_config:") {
+            seen_ab = true;
+            let comment = rest
+                .find(" #")
+                .map(|idx| &rest[idx..])
+                .unwrap_or("");
+            out_lines.push(format!("{prefix}auto_battle_config: {formatted}{comment}"));
+        } else {
+            out_lines.push((*line).to_string());
+        }
+    }
+
+    if !seen_ab {
+        out_lines.push(format!("{key_indent}auto_battle_config: {formatted}"));
+    }
+    for line in &lines[item_end..] {
+        out_lines.push((*line).to_string());
+    }
+    format!("{}{nl}", out_lines.join(nl))
+}
+
+fn apply_onedragon_overrides_to_dir(
+    cfg_dir: &Path,
+    overrides: &Map<String, Value>,
+) -> Result<(), String> {
+    if !cfg_dir.exists() {
+        return Err(format!(
+            "OneDragon config folder not found: {}",
+            cfg_dir.display()
+        ));
+    }
+
+    let one_dragon_dir = cfg_dir.join("one_dragon");
+    let read_existing_app_yml = |name: &str| -> String {
+        let grouped = one_dragon_dir.join(name);
+        if grouped.is_file() {
+            fs::read_to_string(&grouped).unwrap_or_default()
+        } else {
+            fs::read_to_string(cfg_dir.join(name)).unwrap_or_default()
+        }
+    };
+
+    // 1. charge_plan.yml overrides
+    let charge_file = one_dragon_dir.join("charge_plan.yml");
+    let mut charge_updates: Vec<(&str, String)> = Vec::new();
+    if let Some(val) = overrides.get("charge_plan_loop").and_then(|x| x.as_bool()) {
+        charge_updates.push(("loop", if val { "true" } else { "false" }.to_string()));
+    }
+    if let Some(val) = overrides.get("restore_charge").and_then(|x| x.as_str()) {
+        charge_updates.push(("restore_charge", format_yaml_scalar(val, false)));
+    }
+    let has_stage_override = overrides.contains_key("charge_category")
+        || overrides.contains_key("charge_mission_type")
+        || overrides.contains_key("charge_mission_name");
+    let auto_battle_override = overrides
+        .get("charge_plan_auto_battle")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if (!charge_updates.is_empty() || has_stage_override || auto_battle_override.is_some())
+        && (charge_file.exists() || has_stage_override || !charge_updates.is_empty())
+    {
+        let charge_raw = fs::read_to_string(&charge_file).unwrap_or_default();
+        let mut charge_updated = if charge_updates.is_empty() {
+            charge_raw
+        } else {
+            yaml_set_keys(&charge_raw, &charge_updates)
+        };
+        if has_stage_override {
+            let (cur_cat, cur_type, cur_name) =
+                crate::bot_config::parse_onedragon_first_plan(&charge_updated);
+            let next_cat = overrides
+                .get("charge_category")
+                .and_then(|x| x.as_str())
+                .unwrap_or(&cur_cat);
+            let next_type = overrides
+                .get("charge_mission_type")
+                .and_then(|x| x.as_str())
+                .unwrap_or(&cur_type);
+            let next_name = overrides
+                .get("charge_mission_name")
+                .and_then(|x| x.as_str())
+                .unwrap_or(&cur_name);
+            charge_updated = crate::bot_config::update_onedragon_first_plan(
+                &charge_updated,
+                next_cat,
+                next_type,
+                next_name,
+            );
+        }
+        if let Some(ab) = auto_battle_override {
+            charge_updated = set_onedragon_first_plan_auto_battle(&charge_updated, ab);
+        }
+        if let Some(parent) = charge_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        crate::http_client::atomic_write(&charge_file, charge_updated.as_bytes())
+            .map_err(|e| format!("Failed to write charge_plan.yml: {e}"))?;
+    }
+
+    // 2. _group.yml app toggles
+    let group_app_keys = [
+        "hollow_zero",
+        "lost_void",
+        "ridu_weekly",
+        "charge_plan",
+        "coffee",
+        "scratch_card",
+        "daily_signin",
+        "city_fund",
+        "email",
+        "engagement_reward",
+        "commission_assistant",
+        "notorious_hunt",
+        "random_play",
+        "redemption_code",
+        "suibian_temple",
+        "drive_disc_dismantle",
+    ];
+    let mut app_overrides: Vec<(&str, bool)> = Vec::new();
+    for k in group_app_keys {
+        if let Some(val) = overrides.get(k).and_then(|x| x.as_bool()) {
+            app_overrides.push((k, val));
+        }
+    }
+
+    if !app_overrides.is_empty() {
+        let group_file = one_dragon_dir.join("_group.yml");
+        let group_raw = fs::read_to_string(&group_file).unwrap_or_default();
+        let mut apps = parse_onedragon_group_apps(&group_raw);
+        for (app_id, enabled) in app_overrides {
+            if let Some(existing) = apps.iter_mut().find(|a| a.app_id == app_id) {
+                existing.enabled = enabled;
+            } else if app_id == "hollow_zero" {
+                if let Some(lv) = apps.iter_mut().find(|a| a.app_id == "lost_void") {
+                    lv.enabled = enabled;
+                } else {
+                    apps.push(OneDragonAppToggle {
+                        app_id: app_id.to_string(),
+                        enabled,
+                    });
+                }
+            } else {
+                apps.push(OneDragonAppToggle {
+                    app_id: app_id.to_string(),
+                    enabled,
+                });
+            }
+        }
+        let mut group_out = String::from("app_list:\n");
+        for app in &apps {
+            group_out.push_str(&format!(
+                "  - app_id: {}\n    enabled: {}\n",
+                app.app_id,
+                if app.enabled { "true" } else { "false" }
+            ));
+        }
+        if let Some(parent) = group_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        crate::http_client::atomic_write(&group_file, group_out.as_bytes())
+            .map_err(|e| format!("Failed to write _group.yml: {e}"))?;
+    }
+
+    // 3. lost_void.yml (`lost_void_extra_task`)
+    if let Some(extra_task) = overrides
+        .get("lost_void_extra_task")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let lv_file = one_dragon_dir.join("lost_void.yml");
+        let lv_raw = read_existing_app_yml("lost_void.yml");
+        let lv_updated = yaml_set_keys(
+            &lv_raw,
+            &[("extra_task", format_yaml_scalar(extra_task, false))],
+        );
+        if let Some(parent) = lv_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        crate::http_client::atomic_write(&lv_file, lv_updated.as_bytes())
+            .map_err(|e| format!("Failed to write lost_void.yml: {e}"))?;
+    }
+
+    // 4. drive_disc_dismantle.yml (`drive_disc_dismantle_level`, `drive_disc_dismantle_abandon`)
+    let mut dismantle_updates: Vec<(&str, String)> = Vec::new();
+    if let Some(level) = overrides
+        .get("drive_disc_dismantle_level")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        dismantle_updates.push(("dismantle_level", format_yaml_scalar(level, false)));
+    }
+    if let Some(abandon) = overrides
+        .get("drive_disc_dismantle_abandon")
+        .and_then(|x| x.as_bool())
+    {
+        dismantle_updates.push((
+            "dismantle_abandon",
+            if abandon { "true" } else { "false" }.to_string(),
+        ));
+    }
+    if !dismantle_updates.is_empty() {
+        let dismantle_file = one_dragon_dir.join("drive_disc_dismantle.yml");
+        let dismantle_raw = read_existing_app_yml("drive_disc_dismantle.yml");
+        let dismantle_updated = yaml_set_keys(&dismantle_raw, &dismantle_updates);
+        if let Some(parent) = dismantle_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        crate::http_client::atomic_write(&dismantle_file, dismantle_updated.as_bytes())
+            .map_err(|e| format!("Failed to write drive_disc_dismantle.yml: {e}"))?;
+    }
+
+    // 5. notorious_hunt.yml (`notorious_hunt_start_weekday`)
+    if let Some(weekday) = override_i64(overrides, "notorious_hunt_start_weekday") {
+        let nh_file = one_dragon_dir.join("notorious_hunt.yml");
+        let nh_raw = read_existing_app_yml("notorious_hunt.yml");
+        let nh_updated = yaml_set_keys(
+            &nh_raw,
+            &[(
+                "weekly_challenge_start_weekday",
+                weekday.clamp(1, 7).to_string(),
+            )],
+        );
+        if let Some(parent) = nh_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        crate::http_client::atomic_write(&nh_file, nh_updated.as_bytes())
+            .map_err(|e| format!("Failed to write notorious_hunt.yml: {e}"))?;
+    }
+
+    Ok(())
+}
+
 fn mutate_bot_config_with_overrides(
     game: &str,
     overrides: &Map<String, Value>,
 ) -> Result<(), String> {
     match game {
         "GenshinImpact" => {
-            let path_buf = bettergi_config_path();
-            let path = path_buf.as_path();
-            if !path.exists() {
-                return Err(format!("BetterGI config not found at {}", path.display()));
-            }
-            let raw = fs::read_to_string(path)
-                .map_err(|e| format!("Failed to read BetterGI config: {e}"))?;
-            let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-                .map_err(|e| format!("Failed to parse BetterGI config.json: {e}"))?;
-
-            if let Some(val) = overrides.get("domain_name").and_then(|x| x.as_str()) {
-                j_set(&mut v, &["autoDomainConfig", "domainName"], json!(val));
-            }
-            if let Some(val) = overrides.get("party_name").and_then(|x| x.as_str()) {
-                j_set(&mut v, &["autoDomainConfig", "partyName"], json!(val));
-            }
-            if let Some(val) = overrides.get("auto_domain").and_then(|x| x.as_bool()) {
-                j_set(
-                    &mut v,
-                    &["autoDomainConfig", "trainingGuideCalculateRunsEnabled"],
-                    json!(val),
-                );
-            }
-            if let Some(val) = overrides
-                .get("training_guide_calc_runs")
-                .and_then(|x| x.as_bool())
-            {
-                j_set(
-                    &mut v,
-                    &["autoDomainConfig", "trainingGuideCalculateRunsEnabled"],
-                    json!(val),
-                );
-            }
-            if let Some(val) = overrides.get("specify_resin_use").and_then(|x| x.as_bool()) {
-                j_set(&mut v, &["autoDomainConfig", "specifyResinUse"], json!(val));
-            }
-            if let Some(val) = overrides
-                .get("auto_artifact_salvage")
-                .and_then(|x| x.as_bool())
-            {
-                j_set(
-                    &mut v,
-                    &["autoDomainConfig", "autoArtifactSalvage"],
-                    json!(val),
-                );
-            }
-            if let Some(val) = overrides
-                .get("auto_claim_daily_rewards")
-                .and_then(|x| x.as_bool())
-            {
-                j_set(
-                    &mut v,
-                    &["autoSkipConfig", "autoGetDailyRewardsEnabled"],
-                    json!(val),
-                );
-            }
-            if let Some(val) = overrides.get("auto_re_explore").and_then(|x| x.as_bool()) {
-                j_set(
-                    &mut v,
-                    &["autoSkipConfig", "autoReExploreEnabled"],
-                    json!(val),
-                );
-            }
-
-            let out = serde_json::to_string_pretty(&v)
-                .map_err(|e| format!("Failed to serialize BetterGI config: {e}"))?;
-            crate::http_client::atomic_write(path, out.as_bytes())
-                .map_err(|e| format!("Failed to write BetterGI config: {e}"))?;
-
-            // Keep active One-Dragon profile's DomainName / PartyName aligned when overridden.
-            let domain_override = overrides.get("domain_name").and_then(|x| x.as_str());
-            let party_override = overrides.get("party_name").and_then(|x| x.as_str());
-            if domain_override.is_some() || party_override.is_some() {
-                if let Some(od_path) = crate::bot_config::bettergi_active_one_dragon_profile_path() {
-                    if let Ok(od_raw) = fs::read_to_string(&od_path) {
-                        if let Ok(mut od_val) =
-                            serde_json::from_str::<Value>(od_raw.trim_start_matches('\u{feff}'))
-                        {
-                            if let Some(val) = domain_override {
-                                j_set(&mut od_val, &["DomainName"], json!(val));
-                            }
-                            if let Some(val) = party_override {
-                                j_set(&mut od_val, &["PartyName"], json!(val));
-                            }
-                            if let Ok(od_out) = serde_json::to_string_pretty(&od_val) {
-                                let _ = crate::http_client::atomic_write(&od_path, od_out.as_bytes());
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(())
+            let config_path = bettergi_config_path();
+            let od_path = crate::bot_config::bettergi_active_one_dragon_profile_path();
+            apply_genshin_overrides_to_paths(&config_path, od_path.as_deref(), overrides)
         }
         "StarRail" => {
-            let path_buf = march7th_config_path();
-            let path = path_buf.as_path();
-            if !path.exists() {
-                return Err(format!(
-                    "March7thAssistant config not found at {}",
-                    path.display()
-                ));
-            }
-            let raw = fs::read_to_string(path)
-                .map_err(|e| format!("Failed to read March7thAssistant config.yaml: {e}"))?;
-
-            let b = |v: bool| if v { "true".to_string() } else { "false".to_string() };
-            let mut updates: Vec<(&str, String)> = Vec::new();
-
-            let bool_keys = [
-                "power_enable",
-                "daily_enable",
-                "weekly_divergent_enable",
-                "echo_of_war_enable",
-                "currencywars_enable",
-                "forgottenhall_enable",
-                "purefiction_enable",
-                "apocalyptic_enable",
-                "use_reserved_trailblaze_power",
-                "use_fuel",
-                "relic_bag_cleanup_enable",
-            ];
-            for k in bool_keys {
-                if let Some(val) = overrides.get(k).and_then(|x| x.as_bool()) {
-                    updates.push((k, b(val)));
-                }
-            }
-
-            let mut target_instance_type = overrides
-                .get("instance_type")
-                .and_then(|x| x.as_str())
-                .map(|s| s.to_string());
-
-            if let Some(ref itype) = target_instance_type {
-                updates.push(("instance_type", format_yaml_scalar(itype, false)));
-            }
-
-            let mut updated = if updates.is_empty() {
-                raw.clone()
-            } else {
-                yaml_set_keys(&raw, &updates)
-            };
-
-            if let Some(iname) = overrides.get("instance_name").and_then(|x| x.as_str()) {
-                if !iname.trim().is_empty() {
-                    if target_instance_type.is_none() {
-                        // Read existing instance_type from file
-                        for line in updated.lines() {
-                            if let Some(rest) = line.strip_prefix("instance_type:") {
-                                let clean = rest
-                                    .split('#')
-                                    .next()
-                                    .unwrap_or("")
-                                    .trim()
-                                    .trim_matches('\'')
-                                    .trim_matches('"')
-                                    .to_string();
-                                if !clean.is_empty() {
-                                    target_instance_type = Some(clean);
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    if let Some(itype) = target_instance_type {
-                        updated = yaml_set_nested_map_val(
-                            &updated,
-                            "instance_names",
-                            &itype,
-                            &format_yaml_scalar(iname, false),
-                        );
-                    }
-                }
-            }
-
-            crate::http_client::atomic_write(path, updated.as_bytes())
-                .map_err(|e| format!("Failed to write March7thAssistant config.yaml: {e}"))?;
-            Ok(())
+            let path = resolve_starrail_config_path();
+            apply_starrail_overrides_to_path(&path, overrides)
         }
         "ZenlessZoneZero" => {
             let cfg_dir = resolve_onedragon_config_dir();
-            if !cfg_dir.exists() {
-                return Err(format!(
-                    "OneDragon config folder not found: {}",
-                    cfg_dir.display()
-                ));
-            }
-
-            // 1. charge_plan.yml overrides
-            let charge_file = cfg_dir.join("one_dragon").join("charge_plan.yml");
-            if charge_file.exists() {
-                let mut updates: Vec<(&str, String)> = Vec::new();
-                if let Some(val) = overrides.get("charge_plan_loop").and_then(|x| x.as_bool()) {
-                    updates.push((
-                        "loop",
-                        if val { "true" } else { "false" }.to_string(),
-                    ));
-                }
-                if let Some(val) = overrides.get("restore_charge").and_then(|x| x.as_str()) {
-                    updates.push(("restore_charge", format_yaml_scalar(val, false)));
-                }
-                let has_stage_override = overrides.contains_key("charge_category")
-                    || overrides.contains_key("charge_mission_type")
-                    || overrides.contains_key("charge_mission_name");
-                if !updates.is_empty() || has_stage_override {
-                    let charge_raw = fs::read_to_string(&charge_file).unwrap_or_default();
-                    let mut charge_updated = if updates.is_empty() {
-                        charge_raw
-                    } else {
-                        yaml_set_keys(&charge_raw, &updates)
-                    };
-                    if has_stage_override {
-                        let (cur_cat, cur_type, cur_name) =
-                            crate::bot_config::parse_onedragon_first_plan(&charge_updated);
-                        let next_cat = overrides
-                            .get("charge_category")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or(&cur_cat);
-                        let next_type = overrides
-                            .get("charge_mission_type")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or(&cur_type);
-                        let next_name = overrides
-                            .get("charge_mission_name")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or(&cur_name);
-                        charge_updated = crate::bot_config::update_onedragon_first_plan(
-                            &charge_updated,
-                            next_cat,
-                            next_type,
-                            next_name,
-                        );
-                    }
-                    crate::http_client::atomic_write(&charge_file, charge_updated.as_bytes())
-                        .map_err(|e| format!("Failed to write charge_plan.yml: {e}"))?;
-                }
-            }
-
-            // 2. _group.yml app toggles
-            let group_app_keys = [
-                "hollow_zero",
-                "lost_void",
-                "ridu_weekly",
-                "charge_plan",
-                "coffee",
-                "scratch_card",
-                "daily_signin",
-                "city_fund",
-                "email",
-                "engagement_reward",
-                "commission_assistant",
-            ];
-            let mut app_overrides: Vec<(&str, bool)> = Vec::new();
-            for k in group_app_keys {
-                if let Some(val) = overrides.get(k).and_then(|x| x.as_bool()) {
-                    app_overrides.push((k, val));
-                }
-            }
-
-            if !app_overrides.is_empty() {
-                let group_file = cfg_dir.join("one_dragon").join("_group.yml");
-                let group_raw = fs::read_to_string(&group_file).unwrap_or_default();
-                let mut apps = parse_onedragon_group_apps(&group_raw);
-                for (app_id, enabled) in app_overrides {
-                    if let Some(existing) = apps.iter_mut().find(|a| a.app_id == app_id) {
-                        existing.enabled = enabled;
-                    } else if app_id == "hollow_zero" {
-                        // OneDragon versions may use lost_void or hollow_zero
-                        if let Some(lv) = apps.iter_mut().find(|a| a.app_id == "lost_void") {
-                            lv.enabled = enabled;
-                        } else {
-                            apps.push(OneDragonAppToggle {
-                                app_id: app_id.to_string(),
-                                enabled,
-                            });
-                        }
-                    } else {
-                        apps.push(OneDragonAppToggle {
-                            app_id: app_id.to_string(),
-                            enabled,
-                        });
-                    }
-                }
-                let mut group_out = String::from("app_list:\n");
-                for app in &apps {
-                    group_out.push_str(&format!(
-                        "  - app_id: {}\n    enabled: {}\n",
-                        app.app_id,
-                        if app.enabled { "true" } else { "false" }
-                    ));
-                }
-                if let Some(parent) = group_file.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                crate::http_client::atomic_write(&group_file, group_out.as_bytes())
-                    .map_err(|e| format!("Failed to write _group.yml: {e}"))?;
-            }
-
-            Ok(())
+            apply_onedragon_overrides_to_dir(&cfg_dir, overrides)
         }
         "Endfield" | "Arknights" | "Nikke" | "FateGrandOrder" => {
             let path = match game {
@@ -1162,14 +1785,33 @@ fn mutate_bot_config_with_overrides(
                 "FateGrandOrder" => crate::bot_config::resolve_maafgo_config_path(),
                 _ => crate::bot_config::resolve_maaend_config_path(),
             };
-            let mut val: Value = if path.exists() {
-                fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|raw| serde_json::from_str(&raw).ok())
-                    .unwrap_or_else(|| json!({}))
-            } else {
-                json!({})
+            let mut val: Value = match game {
+                "Arknights" => serde_json::to_value(crate::bot_config::MaaSettings::default())
+                    .unwrap_or_else(|_| json!({})),
+                "Nikke" => serde_json::to_value(crate::bot_config::NkasSettings::default())
+                    .unwrap_or_else(|_| json!({})),
+                "FateGrandOrder" => {
+                    serde_json::to_value(crate::bot_config::MaaFgoSettings::default())
+                        .unwrap_or_else(|_| json!({}))
+                }
+                _ => serde_json::to_value(crate::bot_config::MaaEndSettings::default())
+                    .unwrap_or_else(|_| json!({})),
             };
+            if path.exists() {
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(existing) =
+                        serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
+                    {
+                        if let (Some(dst), Some(src)) =
+                            (val.as_object_mut(), existing.as_object())
+                        {
+                            for (k, v) in src {
+                                dst.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(obj) = val.as_object_mut() {
                 for (k, v) in overrides {
                     obj.insert(k.clone(), v.clone());
@@ -1182,6 +1824,39 @@ fn mutate_bot_config_with_overrides(
                 .map_err(|e| format!("Failed to serialize {game} overrides: {e}"))?;
             crate::http_client::atomic_write(&path, out.as_bytes())
                 .map_err(|e| format!("Failed to write {game} overrides: {e}"))?;
+
+            // Sync native bot config so routine overrides actually reach the bot executable.
+            match game {
+                "FateGrandOrder" => {
+                    if let Some(root) = crate::bot_config::resolve_maafgo_root_opt() {
+                        let s: crate::bot_config::MaaFgoSettings = serde_json::from_value(val)
+                            .map_err(|e| format!("Failed to deserialize MaaFgo settings: {e}"))?;
+                        crate::bot_config::sync_mxu_maafgo_config_at(&root, &s)?;
+                    }
+                }
+                "Endfield" => {
+                    if let Some(root) = crate::bot_config::resolve_maaend_root_opt() {
+                        let s: crate::bot_config::MaaEndSettings = serde_json::from_value(val)
+                            .map_err(|e| format!("Failed to deserialize MaaEnd settings: {e}"))?;
+                        crate::bot_config::sync_maaend_native_config(&root, &s)?;
+                    }
+                }
+                "Arknights" => {
+                    if let Some(root) = crate::bot_config::resolve_maa_root_opt() {
+                        let s: crate::bot_config::MaaSettings = serde_json::from_value(val)
+                            .map_err(|e| format!("Failed to deserialize MAA settings: {e}"))?;
+                        crate::bot_config::sync_maa_native_config(&root, &s)?;
+                    }
+                }
+                "Nikke" => {
+                    if let Some(root) = crate::bot_config::resolve_nkas_root_opt() {
+                        let s: crate::bot_config::NkasSettings = serde_json::from_value(val)
+                            .map_err(|e| format!("Failed to deserialize NKAS settings: {e}"))?;
+                        crate::bot_config::sync_nkas_native_config(&root, &s)?;
+                    }
+                }
+                _ => {}
+            }
             Ok(())
         }
         _ => Err(format!("Unsupported game: {game}")),
@@ -1680,6 +2355,102 @@ fn join_log_readers(
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct GameStepTelemetry {
+    display_name: Option<String>,
+    duration_sec: Option<f64>,
+    screenshot_path: Option<String>,
+    error: Option<String>,
+}
+
+struct GameStepOutcome {
+    result: Result<(), String>,
+    telemetry: GameStepTelemetry,
+}
+
+fn is_file_fresh_since(path: &Path, started_at: SystemTime) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    let threshold = started_at
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or(UNIX_EPOCH);
+    modified >= threshold
+}
+
+fn collect_step_telemetry_in(
+    logs_dir: &Path,
+    shots_dir: &Path,
+    game_id: &str,
+    step_started: SystemTime,
+) -> GameStepTelemetry {
+    let mut telemetry = GameStepTelemetry::default();
+    let latest_json = logs_dir.join("latest.json");
+
+    if is_file_fresh_since(&latest_json, step_started) {
+        if let Ok(raw) = fs::read_to_string(&latest_json) {
+            if let Ok(v) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) {
+                if let Some(entry) = v
+                    .get("results")
+                    .and_then(|r| r.as_array())
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|item| item.get("game").and_then(|g| g.as_str()) == Some(game_id))
+                    })
+                {
+                    telemetry.display_name = entry
+                        .get("display_name")
+                        .and_then(|x| x.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    telemetry.duration_sec = entry.get("duration_sec").and_then(|x| x.as_f64());
+                    telemetry.error = entry
+                        .get("error")
+                        .and_then(|x| x.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+
+                    for key in ["done_capture", "screenshot_path"] {
+                        if let Some(sp) = entry
+                            .get(key)
+                            .and_then(|x| x.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let candidate = Path::new(sp);
+                            if is_file_fresh_since(candidate, step_started) {
+                                telemetry.screenshot_path = Some(sp.to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if telemetry.screenshot_path.is_none() {
+        let fallback_shot = shots_dir.join(format!("latest_{game_id}.png"));
+        if is_file_fresh_since(&fallback_shot, step_started) {
+            telemetry.screenshot_path = Some(fallback_shot.to_string_lossy().into_owned());
+        }
+    }
+
+    if telemetry.duration_sec.is_none() {
+        telemetry.duration_sec = Some(step_started.elapsed().unwrap_or_default().as_secs_f64());
+    }
+
+    telemetry
+}
+
 fn run_single_game_step(
     events: &EventSink,
     guard: &ActiveSlotGuard,
@@ -1690,14 +2461,23 @@ fn run_single_game_step(
     hide_bot_windows: bool,
     auto_update: bool,
     on_status: &dyn Fn(String),
-) -> Result<(), String> {
+) -> GameStepOutcome {
+    let early_started = SystemTime::now();
+    let early_err = |msg: String| GameStepOutcome {
+        result: Err(msg),
+        telemetry: GameStepTelemetry {
+            duration_sec: Some(early_started.elapsed().unwrap_or_default().as_secs_f64()),
+            ..Default::default()
+        },
+    };
+
     let script_path = runner_script_path();
     let root_dir = automation_root_dir();
     if script_path.exists() {
         let _ = crate::setup_manager::ensure_workspace_scaffold(&root_dir);
     }
     if !script_path.exists() {
-        return Err(format!("Runner script not found at {}", script_path.display()));
+        return early_err(format!("Runner script not found at {}", script_path.display()));
     }
 
     // Pre-daily native game update (before config overrides and before the bot starts).
@@ -1714,14 +2494,14 @@ fn run_single_game_step(
             Ok(_) => on_status(format!("Running {game_id}...")),
             Err(e) => {
                 if guard.is_cancelled() || e == crate::game_updater::CANCELLED {
-                    return Err(STOPPED_BY_USER.to_string());
+                    return early_err(STOPPED_BY_USER.to_string());
                 }
-                return Err(format!("Pre-daily game update failed: {e}"));
+                return early_err(format!("Pre-daily game update failed: {e}"));
             }
         }
     }
     if guard.is_cancelled() {
-        return Err(STOPPED_BY_USER.to_string());
+        return early_err(STOPPED_BY_USER.to_string());
     }
 
     // Zero-touch bot config heal BEFORE OverrideGuard snapshots bot config files so
@@ -1738,7 +2518,10 @@ fn run_single_game_step(
             ),
             "stdout",
         );
-        Some(OverrideGuard::apply(game_id, routine_id, overrides)?)
+        match OverrideGuard::apply(game_id, routine_id, overrides) {
+            Ok(g) => Some(g),
+            Err(e) => return early_err(e),
+        }
     } else {
         None
     };
@@ -1804,13 +2587,21 @@ fn run_single_game_step(
         }
     }
 
-    let mut child = hidden_cmd(pwsh)
+    let step_started = SystemTime::now();
+    let mut child = match hidden_cmd(pwsh)
         .args(&args)
         .current_dir(&root_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Failed to spawn runner for {game_id}: {e}"))?;
+    {
+        Ok(c) => c,
+        Err(e) => {
+            drop(env_guard);
+            drop(override_guard);
+            return early_err(format!("Failed to spawn runner for {game_id}: {e}"));
+        }
+    };
 
     let pid = child.id();
     if !guard.attach_process(pid, Some(game_id)) {
@@ -1820,7 +2611,7 @@ fn run_single_game_step(
         let _ = child.wait();
         drop(env_guard);
         drop(override_guard);
-        return Err(STOPPED_BY_USER.to_string());
+        return early_err(STOPPED_BY_USER.to_string());
     }
     let bot_hider_guard = if hide_bot_windows {
         Some(spawn_bot_window_hider(pid, game_id))
@@ -1870,6 +2661,13 @@ fn run_single_game_step(
     drop(bot_hider_guard);
     guard.detach_process(pid);
 
+    let telemetry = collect_step_telemetry_in(
+        &crate::setup_manager::logs_dir(),
+        &crate::setup_manager::screenshots_dir(),
+        game_id,
+        step_started,
+    );
+
     // Restore game display/language settings (idempotent if run_gacha_dailies.ps1 already restored).
     if let Some(eg) = env_guard {
         match eg.restore_now() {
@@ -1909,17 +2707,21 @@ fn run_single_game_step(
     }
 
     if guard.is_cancelled() {
-        return Err(STOPPED_BY_USER.to_string());
+        return GameStepOutcome {
+            result: Err(STOPPED_BY_USER.to_string()),
+            telemetry,
+        };
     }
 
-    match status {
+    let result = match status {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!(
             "{game_id} exited with code {}",
             s.code().unwrap_or(-1)
         )),
         Err(e) => Err(format!("Failed waiting for {game_id}: {e}")),
-    }
+    };
+    GameStepOutcome { result, telemetry }
 }
 
 const STOPPED_BY_USER: &str = "Stopped by user";
@@ -1966,18 +2768,24 @@ fn execute_power_action_with_countdown(
 
     match action {
         "sleep" => {
-            hidden_cmd("rundll32.exe")
-                .args(["powrprof.dll,SetSuspendState", "0,1,0"])
-                .spawn()
+            crate::win32_native::suspend_system_sleep()
                 .map_err(|e| format!("Failed to put PC to sleep: {e}"))?;
             Ok(PowerStepOutcome::Executed("Putting PC to sleep".to_string()))
         }
         "shutdown" => {
-            hidden_cmd("shutdown.exe")
-                .args(["/s", "/t", "0"])
-                .spawn()
+            let status = hidden_cmd("shutdown.exe")
+                .args(["/s", "/t", "30"])
+                .status()
                 .map_err(|e| format!("Failed to shut down PC: {e}"))?;
-            Ok(PowerStepOutcome::Executed("Shutting down PC".to_string()))
+            if !status.success() {
+                return Err(format!(
+                    "Failed to shut down PC: shutdown.exe exited with code {}",
+                    status.code().unwrap_or(-1)
+                ));
+            }
+            Ok(PowerStepOutcome::Executed(
+                "Shutting down PC in 30s".to_string(),
+            ))
         }
         other => Err(format!("Unknown power action: {other}")),
     }
@@ -2074,6 +2882,25 @@ pub fn start_routine_internal(
     Ok(active_info)
 }
 
+/// Decide whether a game step should pass `-SkipCleanup` to the runner.
+/// Scoped strictly to this step's own cleanup setting or its direct `next_success_id` target
+/// so a `leave_last_open` action node on Branch A never disables cleanup on Branch B.
+fn should_skip_game_step_cleanup(
+    nodes: &[RoutineNode],
+    step_cleanup: &str,
+    next_success_id: Option<&str>,
+) -> bool {
+    if step_cleanup == "leave_open" {
+        return true;
+    }
+    next_success_id
+        .and_then(|tid| nodes.iter().find(|n| n.id == tid))
+        .is_some_and(|n| {
+            n.node_type == "action"
+                && n.data.get("actionType").and_then(|v| v.as_str()) == Some("leave_last_open")
+        })
+}
+
 /// Routine worker body. Owns the slot guard: it is released (and `running: false` emitted)
 /// only after the last step's overrides are restored and its bot process has exited.
 fn run_routine_graph(
@@ -2083,11 +2910,13 @@ fn run_routine_graph(
     trigger_node: RoutineNode,
     ui_state: UiStateStore,
 ) {
+    let routine_started = SystemTime::now();
     let mut awake_guard = Some(crate::win32_native::AwakeGuard::acquire());
     let events_ref = &events;
     let guard_ref = &guard;
     let mut had_failure = false;
     let mut visited: HashSet<String> = HashSet::new();
+    let mut detailed_steps: Vec<crate::discord_webhook::RoutineStepWebhookSummary> = Vec::new();
 
     // Mark all nodes pending initially
     for n in &routine.nodes {
@@ -2104,11 +2933,6 @@ fn run_routine_graph(
         Some("Triggered".to_string()),
     );
     visited.insert(trigger_node.id.clone());
-
-    let has_leave_last_action = routine.nodes.iter().any(|n| {
-        n.node_type == "action"
-            && n.data.get("actionType").and_then(|v| v.as_str()) == Some("leave_last_open")
-    });
 
     let mut current_id = find_next_node_id(&routine.edges, &trigger_node.id, &["out"], true);
 
@@ -2182,16 +3006,13 @@ fn run_routine_graph(
                     .and_then(|v| v.as_str())
                     .unwrap_or("close");
 
-                // Check if the next node is an Action node (making this the final game)
                 let next_success_id =
                     find_next_node_id(&routine.edges, &node.id, &["success", "out"], true);
-                let next_is_terminal_action = next_success_id
-                    .as_ref()
-                    .and_then(|tid| routine.nodes.iter().find(|n| &n.id == tid))
-                    .map(|n| n.node_type == "action")
-                    .unwrap_or(true);
-                let skip_cleanup = step_cleanup == "leave_open"
-                    || (has_leave_last_action && next_is_terminal_action);
+                let skip_cleanup = should_skip_game_step_cleanup(
+                    &routine.nodes,
+                    step_cleanup,
+                    next_success_id.as_deref(),
+                );
 
                 emit_node_state(
                     events_ref,
@@ -2226,7 +3047,7 @@ fn run_routine_graph(
                         Some(detail),
                     );
                 };
-                let res = run_single_game_step(
+                let outcome = run_single_game_step(
                     events_ref,
                     guard_ref,
                     &routine.id,
@@ -2237,9 +3058,21 @@ fn run_routine_graph(
                     auto_update,
                     &on_status,
                 );
+                let display_name = outcome
+                    .telemetry
+                    .display_name
+                    .unwrap_or_else(|| crate::game_meta::display_name(game_id).to_string());
 
-                match res {
+                match outcome.result {
                     Ok(()) => {
+                        detailed_steps.push(crate::discord_webhook::RoutineStepWebhookSummary {
+                            game_id: game_id.to_string(),
+                            display_name,
+                            status: "success".to_string(),
+                            duration_sec: outcome.telemetry.duration_sec,
+                            screenshot_path: outcome.telemetry.screenshot_path,
+                            error: None,
+                        });
                         emit_node_state(
                             events_ref,
                             guard_ref,
@@ -2251,6 +3084,14 @@ fn run_routine_graph(
                         current_id = next_success_id;
                     }
                     Err(_) if guard.is_cancelled() => {
+                        detailed_steps.push(crate::discord_webhook::RoutineStepWebhookSummary {
+                            game_id: game_id.to_string(),
+                            display_name,
+                            status: "cancelled".to_string(),
+                            duration_sec: outcome.telemetry.duration_sec,
+                            screenshot_path: outcome.telemetry.screenshot_path,
+                            error: None,
+                        });
                         // A user stop is not a failed step: never follow the failure branch
                         // or advance to the next game / power action.
                         emit_node_state(
@@ -2265,6 +3106,14 @@ fn run_routine_graph(
                     }
                     Err(err) => {
                         had_failure = true;
+                        detailed_steps.push(crate::discord_webhook::RoutineStepWebhookSummary {
+                            game_id: game_id.to_string(),
+                            display_name,
+                            status: "failed".to_string(),
+                            duration_sec: outcome.telemetry.duration_sec,
+                            screenshot_path: outcome.telemetry.screenshot_path,
+                            error: outcome.telemetry.error.or_else(|| Some(err.clone())),
+                        });
                         emit_log(
                             events_ref,
                             game_id,
@@ -2348,14 +3197,17 @@ fn run_routine_graph(
                                 "success",
                                 Some("Closed all games & bots".to_string()),
                             ),
-                            Err(e) => emit_node_state(
-                                events_ref,
-                                guard_ref,
-                                &routine.id,
-                                &node.id,
-                                "failed",
-                                Some(e),
-                            ),
+                            Err(e) => {
+                                had_failure = true;
+                                emit_node_state(
+                                    events_ref,
+                                    guard_ref,
+                                    &routine.id,
+                                    &node.id,
+                                    "failed",
+                                    Some(e),
+                                );
+                            }
                         },
                         "leave_last_open" => {
                             emit_node_state(
@@ -2369,11 +3221,8 @@ fn run_routine_graph(
                         }
                         "lock_pc" => {
                             awake_guard.take();
-                            let res = hidden_cmd("rundll32.exe")
-                                .args(["user32.dll,LockWorkStation"])
-                                .spawn();
-                            match res {
-                                Ok(_) => emit_node_state(
+                            match crate::win32_native::lock_workstation() {
+                                Ok(()) => emit_node_state(
                                     events_ref,
                                     guard_ref,
                                     &routine.id,
@@ -2381,14 +3230,17 @@ fn run_routine_graph(
                                     "success",
                                     Some("Locked workstation".to_string()),
                                 ),
-                                Err(e) => emit_node_state(
-                                    events_ref,
-                                    guard_ref,
-                                    &routine.id,
-                                    &node.id,
-                                    "failed",
-                                    Some(format!("Lock PC failed: {e}")),
-                                ),
+                                Err(e) => {
+                                    had_failure = true;
+                                    emit_node_state(
+                                        events_ref,
+                                        guard_ref,
+                                        &routine.id,
+                                        &node.id,
+                                        "failed",
+                                        Some(format!("Lock PC failed: {e}")),
+                                    );
+                                }
                             }
                         }
                         "sleep" | "shutdown" => {
@@ -2415,14 +3267,17 @@ fn run_routine_graph(
                                     "skipped",
                                     Some(detail),
                                 ),
-                                Err(e) => emit_node_state(
-                                    events_ref,
-                                    guard_ref,
-                                    &routine.id,
-                                    &node.id,
-                                    "failed",
-                                    Some(e),
-                                ),
+                                Err(e) => {
+                                    had_failure = true;
+                                    emit_node_state(
+                                        events_ref,
+                                        guard_ref,
+                                        &routine.id,
+                                        &node.id,
+                                        "failed",
+                                        Some(e),
+                                    );
+                                }
                             }
                         }
                         _ => {
@@ -2483,30 +3338,7 @@ fn run_routine_graph(
         format!("Routine '{}' completed", routine.name)
     };
 
-    let step_summaries: Vec<(String, String)> = guard
-        .routine_snapshot()
-        .map(|run| {
-            routine
-                .nodes
-                .iter()
-                .filter(|n| n.node_type == "game")
-                .map(|n| {
-                    let g = n
-                        .data
-                        .get("gameId")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Game")
-                        .to_string();
-                    let st = run
-                        .node_states
-                        .get(&n.id)
-                        .cloned()
-                        .unwrap_or_else(|| "skipped".to_string());
-                    (g, st)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let total_duration_sec = Some(routine_started.elapsed().unwrap_or_default().as_secs_f64());
 
     // Releases the slot (only if it is still this run's) and emits routine/runner
     // `running: false`.
@@ -2518,15 +3350,14 @@ fn run_routine_graph(
         } else {
             0
         }),
-        message: final_msg.clone(),
+        message: final_msg,
         had_failure,
     });
-    crate::discord_webhook::notify_routine_finished_async(
+    crate::discord_webhook::notify_routine_finished_detailed_async(
         routine.name.clone(),
         had_failure,
-        was_cancelled,
-        final_msg,
-        step_summaries,
+        detailed_steps,
+        total_duration_sec,
     );
 }
 
@@ -2640,5 +3471,346 @@ mod tests {
             assert!(terminal_action_block_reason(label, false, false, true)
                 .is_some_and(|m| m.contains("stopped")));
         }
+    }
+
+    struct TestTempDir(PathBuf);
+
+    impl TestTempDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "halcyon_routines_test_{label}_{}_{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create test temp dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn genshin_overrides_sync_one_dragon_tasks_leyline_boss_stygian_and_combat() {
+        let tmp = TestTempDir::new("gi_overrides");
+        let cfg_path = tmp.path().join("config.json");
+        let od_path = tmp.path().join("默认配置.json");
+
+        fs::write(
+            &cfg_path,
+            serde_json::to_string_pretty(&json!({
+                "autoDomainConfig": {
+                    "domainName": "OldDomain",
+                    "partyName": "OldParty",
+                    "trainingGuideCalculateRunsEnabled": true
+                },
+                "extraKey": "preserve-me"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Seed profile with only Claim Mail + Auto Domain (missing Leyline, Boss, Stygian, Pot)
+        fs::write(
+            &od_path,
+            serde_json::to_string_pretty(&json!({
+                "Name": "默认配置",
+                "TaskDefinitions": {
+                    "dad289ad-be02-43ef-ae72-3bde02b17cd3": "领取邮件",
+                    "43b6b5aa-b1bd-4097-8972-8e39e2a080f5": "自动秘境"
+                },
+                "TaskEnabledList": {
+                    "dad289ad-be02-43ef-ae72-3bde02b17cd3": true,
+                    "43b6b5aa-b1bd-4097-8972-8e39e2a080f5": true
+                },
+                "TaskOrder": [
+                    "dad289ad-be02-43ef-ae72-3bde02b17cd3",
+                    "43b6b5aa-b1bd-4097-8972-8e39e2a080f5"
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let overrides: Map<String, Value> = serde_json::from_value(json!({
+            // Legacy `auto_domain: false` must toggle `自动秘境` in One-Dragon, NOT trainingGuideCalculateRunsEnabled
+            "auto_domain": false,
+            "od_claim_mail": false,
+            "od_auto_leyline": true,
+            "od_auto_boss": true,
+            "od_auto_stygian": true,
+            "od_serenitea_pot": true,
+            "fight_strategy_name": "那维莱特队",
+            "leyline_type": "启示之花",
+            "leyline_country": "枫丹",
+            "leyline_count": 4,
+            "leyline_resin_exhaustion": true,
+            "leyline_use_transient_resin": true,
+            "leyline_use_fragile_resin": false,
+            "leyline_team": "地脉队",
+            "leyline_friendship_team": "好感队",
+            "leyline_strategy_name": "水龙策略",
+            "boss_name": "纯水精灵",
+            "boss_strategy_name": "首领策略",
+            "boss_team_name": "首领队",
+            "boss_specify_run_count": true,
+            "boss_run_count": 3,
+            "boss_use_transient_resin": true,
+            "boss_use_fragile_resin": true,
+            "boss_return_to_statue": true,
+            "stygian_boss_num": 9,
+            "stygian_fight_team_name": "幽境队",
+            "stygian_strategy_name": "幽境策略",
+            "stygian_auto_artifact_salvage": true,
+            "stygian_specify_resin_use": true
+        }))
+        .unwrap();
+
+        apply_genshin_overrides_to_paths(&cfg_path, Some(&od_path), &overrides).unwrap();
+
+        let cfg: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        let od: Value = serde_json::from_str(&fs::read_to_string(&od_path).unwrap()).unwrap();
+
+        // Untouched & legacy auto_domain fix
+        assert_eq!(cfg["extraKey"], "preserve-me");
+        assert_eq!(
+            cfg["autoDomainConfig"]["trainingGuideCalculateRunsEnabled"],
+            true,
+            "legacy auto_domain must NOT overwrite trainingGuideCalculateRunsEnabled"
+        );
+
+        // Combat strategy
+        assert_eq!(cfg["autoFightConfig"]["strategyName"], "那维莱特队");
+
+        // Ley Line synced in both config.json and OneDragon profile
+        assert_eq!(cfg["autoLeyLineOutcropConfig"]["leyLineOutcropType"], "启示之花");
+        assert_eq!(cfg["autoLeyLineOutcropConfig"]["country"], "枫丹");
+        assert_eq!(cfg["autoLeyLineOutcropConfig"]["count"], 4);
+        assert_eq!(cfg["autoLeyLineOutcropConfig"]["isResinExhaustionMode"], true);
+        assert_eq!(cfg["autoLeyLineOutcropConfig"]["useTransientResin"], true);
+        assert_eq!(cfg["autoLeyLineOutcropConfig"]["useFragileResin"], false);
+        assert_eq!(cfg["autoLeyLineOutcropConfig"]["team"], "地脉队");
+        assert_eq!(cfg["autoLeyLineOutcropConfig"]["friendshipTeam"], "好感队");
+        assert_eq!(cfg["autoLeyLineOutcropConfig"]["fightConfig"]["strategyName"], "水龙策略");
+        assert_eq!(od["LeyLineRunCount"], 4);
+        assert_eq!(od["LeyLineResinExhaustionMode"], true);
+
+        // Boss synced in both config.json and OneDragon profile
+        assert_eq!(cfg["autoBossConfig"]["bossName"], "纯水精灵");
+        assert_eq!(cfg["autoBossConfig"]["strategyName"], "首领策略");
+        assert_eq!(cfg["autoBossConfig"]["teamName"], "首领队");
+        assert_eq!(cfg["autoBossConfig"]["specifyRunCount"], true);
+        assert_eq!(cfg["autoBossConfig"]["runCount"], 3);
+        assert_eq!(cfg["autoBossConfig"]["useTransientResin"], true);
+        assert_eq!(cfg["autoBossConfig"]["useFragileResin"], true);
+        assert_eq!(cfg["autoBossConfig"]["returnToStatueAfterEachRound"], true);
+        assert_eq!(od["AutoBossName"], "纯水精灵");
+        assert_eq!(od["AutoBossStrategyName"], "首领策略");
+        assert_eq!(od["AutoBossTeamName"], "首领队");
+        assert_eq!(od["AutoBossSpecifyRunCount"], true);
+        assert_eq!(od["AutoBossRunCount"], 3);
+        assert_eq!(od["AutoBossUseTransientResin"], true);
+        assert_eq!(od["AutoBossUseFragileResin"], true);
+        assert_eq!(od["AutoBossReturnToStatueAfterEachRound"], true);
+
+        // Stygian Onslaught (bossNum clamped to 1..=3)
+        assert_eq!(cfg["autoStygianOnslaughtConfig"]["bossNum"], 3);
+        assert_eq!(cfg["autoStygianOnslaughtConfig"]["fightTeamName"], "幽境队");
+        assert_eq!(cfg["autoStygianOnslaughtConfig"]["strategyName"], "幽境策略");
+        assert_eq!(cfg["autoStygianOnslaughtConfig"]["autoArtifactSalvage"], true);
+        assert_eq!(cfg["autoStygianOnslaughtConfig"]["specifyResinUse"], true);
+
+        // One-Dragon tasks toggled and missing built-ins inserted
+        assert_eq!(
+            od["TaskEnabledList"]["43b6b5aa-b1bd-4097-8972-8e39e2a080f5"],
+            false
+        );
+        assert_eq!(
+            od["TaskEnabledList"]["dad289ad-be02-43ef-ae72-3bde02b17cd3"],
+            false
+        );
+        for (uuid, name) in [
+            ("8d1c7c6d-4b2a-4d7c-9c12-1f6b5a90e201", "自动地脉花"),
+            ("9a3e2f4b-7c1d-4e8a-b210-6c4d8e1f3a02", "自动首领讨伐"),
+            ("c64d82e5-5a7f-4b1c-9e66-1f8d3a5b9c04", "自动幽境危战"),
+            ("b52c91a4-3f6e-4a0b-8d55-9e7c2f4a8b03", "领取尘歌壶奖励"),
+        ] {
+            assert_eq!(od["TaskDefinitions"][uuid], name);
+            assert_eq!(od["TaskEnabledList"][uuid], true);
+            assert!(
+                od["TaskOrder"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|x| x.as_str() == Some(uuid)),
+                "TaskOrder should contain {uuid} ({name})"
+            );
+        }
+    }
+
+    #[test]
+    fn leave_last_open_on_one_branch_does_not_disable_cleanup_on_other_branches() {
+        let make_node = |id: &str, node_type: &str, data: Value| RoutineNode {
+            id: id.to_string(),
+            node_type: node_type.to_string(),
+            position: RoutinePosition { x: 0.0, y: 0.0 },
+            data,
+        };
+
+        let nodes = vec![
+            make_node("g_branch_a", "game", json!({ "gameId": "GenshinImpact", "cleanup": "close" })),
+            make_node("a_leave", "action", json!({ "actionType": "leave_last_open" })),
+            make_node("g_branch_b", "game", json!({ "gameId": "StarRail", "cleanup": "close" })),
+            make_node("a_sleep", "action", json!({ "actionType": "sleep" })),
+            make_node("a_shutdown", "action", json!({ "actionType": "shutdown" })),
+        ];
+
+        // Branch A -> directly wired to leave_last_open => skip cleanup
+        assert!(should_skip_game_step_cleanup(&nodes, "close", Some("a_leave")));
+        // Branch B -> wired to sleep or shutdown => MUST NOT skip cleanup even though a_leave exists
+        assert!(!should_skip_game_step_cleanup(&nodes, "close", Some("a_sleep")));
+        assert!(!should_skip_game_step_cleanup(&nodes, "close", Some("a_shutdown")));
+        // Dangling terminal game step with cleanup="close" => MUST NOT skip cleanup
+        assert!(!should_skip_game_step_cleanup(&nodes, "close", None));
+        // Explicit per-step cleanup="leave_open" always skips cleanup
+        assert!(should_skip_game_step_cleanup(&nodes, "leave_open", Some("a_sleep")));
+        assert!(should_skip_game_step_cleanup(&nodes, "leave_open", None));
+    }
+
+    #[test]
+    fn starrail_and_zzz_new_overrides_persist_cleanly() {
+        let tmp = TestTempDir::new("hsr_zzz_overrides");
+
+        // HSR config.yaml
+        let m7a_cfg = tmp.path().join("config.yaml");
+        fs::write(
+            &m7a_cfg,
+            "instance_type: 侵蚀隧洞\nweekly_divergent_type: normal\nweekly_divergent_level: 2\ncurrencywars_type: standard\ninstance_names:\n  侵蚀隧洞: 旧遗器\n  历战余响: 旧周本\n",
+        )
+        .unwrap();
+        let hsr_ov: Map<String, Value> = serde_json::from_value(json!({
+            "echo_of_war_name": "贪欢的月亮",
+            "weekly_divergent_type": "cycle",
+            "weekly_divergent_level": 99,
+            "currencywars_type": "overclock"
+        }))
+        .unwrap();
+        apply_starrail_overrides_to_path(&m7a_cfg, &hsr_ov).unwrap();
+        let m7a_after = fs::read_to_string(&m7a_cfg).unwrap();
+        assert!(m7a_after.contains("weekly_divergent_type: cycle"));
+        assert!(m7a_after.contains("weekly_divergent_level: 6"));
+        assert!(m7a_after.contains("currencywars_type: overclock"));
+        assert!(m7a_after.contains("历战余响: 贪欢的月亮"));
+
+        // ZZZ OneDragon config dir
+        let od_cfg = tmp.path().join("od_01");
+        let od_group = od_cfg.join("one_dragon");
+        fs::create_dir_all(&od_group).unwrap();
+        fs::write(
+            od_group.join("charge_plan.yml"),
+            "loop: false\nplan_list:\n- tab_name: 训练\n  category_name: 定期清剿\n  mission_type_name: 怪物二重奏\n  mission_name: null\n  auto_battle_config: 全配队通用\n",
+        )
+        .unwrap();
+        fs::write(
+            od_group.join("_group.yml"),
+            "app_list:\n  - app_id: charge_plan\n    enabled: true\n",
+        )
+        .unwrap();
+
+        let zzz_ov: Map<String, Value> = serde_json::from_value(json!({
+            "charge_plan_auto_battle": "雅莱狼队",
+            "lost_void_extra_task": "刷满业绩点",
+            "drive_disc_dismantle_level": "S及以下",
+            "drive_disc_dismantle_abandon": true,
+            "notorious_hunt": true,
+            "random_play": false,
+            "redemption_code": true,
+            "suibian_temple": true,
+            "drive_disc_dismantle": true
+        }))
+        .unwrap();
+        apply_onedragon_overrides_to_dir(&od_cfg, &zzz_ov).unwrap();
+
+        let cp_after = fs::read_to_string(od_group.join("charge_plan.yml")).unwrap();
+        assert!(cp_after.contains("auto_battle_config: 雅莱狼队"));
+        let lv_after = fs::read_to_string(od_group.join("lost_void.yml")).unwrap();
+        assert!(lv_after.contains("extra_task: 刷满业绩点"));
+        let dd_after = fs::read_to_string(od_group.join("drive_disc_dismantle.yml")).unwrap();
+        assert!(dd_after.contains("dismantle_level: S及以下"));
+        assert!(dd_after.contains("dismantle_abandon: true"));
+        let group_after = parse_onedragon_group_apps(
+            &fs::read_to_string(od_group.join("_group.yml")).unwrap(),
+        );
+        for (id, expected) in [
+            ("notorious_hunt", true),
+            ("random_play", false),
+            ("redemption_code", true),
+            ("suibian_temple", true),
+            ("drive_disc_dismantle", true),
+        ] {
+            assert_eq!(
+                group_after.iter().find(|a| a.app_id == id).map(|a| a.enabled),
+                Some(expected),
+                "ZZZ _group.yml toggle {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn step_telemetry_prefers_fresh_done_capture_and_ignores_stale_logs() {
+        let tmp = TestTempDir::new("step_telemetry");
+        let logs = tmp.path().join("logs");
+        let shots = tmp.path().join("screenshots");
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir_all(&shots).unwrap();
+
+        let done_shot = shots.join("done_gi.png");
+        let plain_shot = shots.join("plain_gi.png");
+        let latest_shot = shots.join("latest_GenshinImpact.png");
+        fs::write(&done_shot, b"png1").unwrap();
+        fs::write(&plain_shot, b"png2").unwrap();
+        fs::write(&latest_shot, b"png3").unwrap();
+
+        let started = SystemTime::now();
+        fs::write(
+            logs.join("latest.json"),
+            serde_json::to_string(&json!({
+                "results": [{
+                    "game": "GenshinImpact",
+                    "display_name": "Genshin Impact",
+                    "duration_sec": 42.5,
+                    "done_capture": done_shot.to_string_lossy(),
+                    "screenshot_path": plain_shot.to_string_lossy(),
+                    "error": "Resin low"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let fresh = collect_step_telemetry_in(&logs, &shots, "GenshinImpact", started);
+        assert_eq!(fresh.duration_sec, Some(42.5));
+        assert_eq!(fresh.error.as_deref(), Some("Resin low"));
+        assert_eq!(
+            fresh.screenshot_path.as_deref(),
+            Some(done_shot.to_string_lossy().as_ref())
+        );
+
+        // If step_started is far in the future, stale latest.json & stale latest_*.png must be ignored
+        let future_start = SystemTime::now() + Duration::from_secs(60);
+        let stale = collect_step_telemetry_in(&logs, &shots, "GenshinImpact", future_start);
+        assert_eq!(stale.screenshot_path, None);
+        assert_eq!(stale.error, None);
+        assert!(stale.duration_sec.is_some());
     }
 }

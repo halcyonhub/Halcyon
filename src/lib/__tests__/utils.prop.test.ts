@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import {
+  countAvailableUpdates,
   formatCaptureDateHeading,
   formatCaptureDateTime,
   formatCaptureTime,
@@ -10,6 +11,7 @@ import {
   formatPlaytime,
   formatRelativeTimestamp,
   formatSessionClock,
+  formatUpdatesTooltip,
   getCaptureDateKey,
   parseCaptureTimestamp,
 } from "../utils";
@@ -319,5 +321,75 @@ describe("other pure helpers in src/lib/utils.ts", () => {
     expect(formatRelativeTimestamp("not-a-date")).toBe("not-a-date");
     expect(formatClockTime(null)).toBe("—");
     expect(formatClockTime("not-a-date")).toBe("not-a-date");
+  });
+
+  it("countAvailableUpdates and formatUpdatesTooltip include Halcyon app updates alongside bot updates", () => {
+    expect(countAvailableUpdates({ botUpdates: null, halcyonUpdate: null })).toBe(0);
+    expect(formatUpdatesTooltip({ botUpdates: null, halcyonUpdate: null })).toBe("Updates");
+
+    // Halcyon update alone triggers badge count = 1 and descriptive tooltip
+    expect(
+      countAvailableUpdates({
+        botUpdates: [{ update_available: false }, { update_available: false }],
+        halcyonUpdate: { update_available: true, latest_version: "0.7.1" },
+      })
+    ).toBe(1);
+    expect(
+      formatUpdatesTooltip({
+        botUpdates: [{ update_available: false }],
+        halcyonUpdate: { update_available: true, latest_version: "0.7.1" },
+      })
+    ).toBe("Updates (Halcyon v0.7.1 available)");
+
+    // Halcyon update without bot list loaded yet still triggers badge count = 1
+    expect(
+      countAvailableUpdates({
+        botUpdates: null,
+        halcyonUpdate: { update_available: true, latest_version: "v0.7.1" },
+      })
+    ).toBe(1);
+    expect(
+      formatUpdatesTooltip({
+        botUpdates: null,
+        halcyonUpdate: { update_available: true, latest_version: "v0.7.1" },
+      })
+    ).toBe("Updates (Halcyon v0.7.1 available)");
+
+    // Combined Halcyon + bot updates add cleanly
+    expect(
+      countAvailableUpdates({
+        botUpdates: [{ update_available: true }, { update_available: false }, { update_available: true }],
+        halcyonUpdate: { update_available: true, latest_version: "0.7.1" },
+      })
+    ).toBe(3);
+    expect(
+      formatUpdatesTooltip({
+        botUpdates: [{ update_available: true }, { update_available: true }],
+        halcyonUpdate: { update_available: true, latest_version: "0.7.1" },
+      })
+    ).toBe("Updates (Halcyon v0.7.1, 2 bots available)");
+
+    // Clears cleanly when Halcyon is already up to date
+    expect(
+      countAvailableUpdates({
+        botUpdates: [{ update_available: false }],
+        halcyonUpdate: { update_available: false, latest_version: "0.7.0" },
+      })
+    ).toBe(0);
+
+    fc.assert(
+      fc.property(
+        fc.array(fc.boolean(), { maxLength: 10 }),
+        fc.boolean(),
+        (botFlags, appAvailable) => {
+          const expected = botFlags.filter(Boolean).length + (appAvailable ? 1 : 0);
+          const count = countAvailableUpdates({
+            botUpdates: botFlags.map((update_available) => ({ update_available })),
+            halcyonUpdate: { update_available: appAvailable, latest_version: "0.7.1" },
+          });
+          expect(count).toBe(expected);
+        }
+      )
+    );
   });
 });

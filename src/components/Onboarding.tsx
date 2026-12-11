@@ -141,6 +141,8 @@ export function Onboarding({
   const stepDirRef = useRef<"forward" | "back" | "enter">("enter");
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const exitTimerRef = useRef<number | null>(null);
+  const batchRunIdRef = useRef(0);
+  const batchUnlistenRef = useRef<(() => void) | null>(null);
   const [exiting, setExiting] = useState(false);
 
   // Self-installer location state
@@ -168,6 +170,11 @@ export function Onboarding({
       if (exitTimerRef.current !== null) {
         window.clearTimeout(exitTimerRef.current);
         exitTimerRef.current = null;
+      }
+      batchRunIdRef.current += 1;
+      if (batchUnlistenRef.current) {
+        batchUnlistenRef.current();
+        batchUnlistenRef.current = null;
       }
     };
   }, []);
@@ -246,8 +253,6 @@ export function Onboarding({
   const [pkgFailedIndex, setPkgFailedIndex] = useState<number | null>(null);
   const [pkgSkipping, setPkgSkipping] = useState(false);
   const pkgSkipRef = useRef(false);
-  const batchRunIdRef = useRef(0);
-  const batchUnlistenRef = useRef<(() => void) | null>(null);
 
   const botDepIdForGame = (id: GameId): string | null => {
     switch (id) {
@@ -2579,8 +2584,8 @@ export function Onboarding({
                         onToggle: () => setOptAutoCheckins((v) => !v),
                       },
                       {
-                        title: "Check for bot updates on launch",
-                        desc: "Quietly checks for bot updates on startup so everything stays working after game patches.",
+                        title: "Check for updates on launch",
+                        desc: "Quietly checks for Halcyon and bot updates on startup so everything stays working after patches.",
                         checked: optCheckUpdates,
                         onToggle: () => setOptCheckUpdates((v) => !v),
                       },

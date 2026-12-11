@@ -28,6 +28,7 @@ pub(crate) const PEEK_JPEG_QUALITY: u8 = 78;
 /// names without `.exe`, matched exactly and case-insensitively like `Get-Process -Name`.
 pub(crate) const GLOBAL_CLEANUP_PROCS: &[&str] = &[
     "GenshinImpact",
+    "YuanShen",
     "StarRail",
     "ZenlessZoneZero",
     "Arknights",
@@ -41,6 +42,7 @@ pub(crate) const GLOBAL_CLEANUP_PROCS: &[&str] = &[
     "MAA",
     "BetterGI",
     "March7th Assistant",
+    "March7th Launcher",
     "m7a",
     "OneDragon-RuntimeLauncher",
     "OneDragon-Launcher",
@@ -383,6 +385,7 @@ pub(crate) struct TargetScratch {
     pub rows: Vec<ProcRow>,
     pub known: HashSet<u32>,
     pub targets: HashSet<u32>,
+    pub game_pids: HashSet<u32>,
     seen: HashSet<u32>,
     queue: Vec<u32>,
 }
@@ -392,6 +395,7 @@ impl TargetScratch {
         self.rows.clear();
         self.known.clear();
         self.targets.clear();
+        self.game_pids.clear();
     }
 
     pub(crate) fn push(&mut self, row: ProcRow) {
@@ -726,6 +730,30 @@ impl Drop for AwakeGuard {
     }
 }
 
+/// Put Windows into sleep (`powrprof.dll::SetSuspendState(0, 0, 0)` — true sleep, NOT hibernate).
+pub fn suspend_system_sleep() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        sys::suspend_system_sleep()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("System sleep requires Windows".to_string())
+    }
+}
+
+/// Lock the active Windows workstation (`user32.dll::LockWorkStation`).
+pub fn lock_workstation() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        sys::lock_workstation()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Locking the workstation requires Windows".to_string())
+    }
+}
+
 /* ===========================
    WINDOWS FFI + RAII GUARDS
 =========================== */
@@ -798,6 +826,9 @@ mod sys {
 
     pub const SW_HIDE: i32 = 0;
     pub const SW_SHOWNORMAL: i32 = 1;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+    const WS_EX_LAYERED: u32 = 0x0008_0000;
 
     const COINIT_MULTITHREADED: u32 = 0x0;
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
@@ -865,6 +896,26 @@ mod sys {
                 }
             }
         });
+    }
+
+    pub fn suspend_system_sleep() -> Result<(), String> {
+        // bHibernate = FALSE (0): true sleep (S3 / Modern Standby), NOT hibernate.
+        // bForce = FALSE (0), bWakeupEventsDisabled = FALSE (0) so scheduled wake timers still work.
+        let ok = unsafe { SetSuspendState(0, 0, 0) };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(format!("SetSuspendState failed (Win32 error {err})"));
+        }
+        Ok(())
+    }
+
+    pub fn lock_workstation() -> Result<(), String> {
+        let ok = unsafe { LockWorkStation() };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(format!("LockWorkStation failed (Win32 error {err})"));
+        }
+        Ok(())
     }
 
     /// Upper bound on waiting for terminated processes to actually exit.
@@ -1031,6 +1082,7 @@ mod sys {
         fn EnumWindows(enum_func: WndEnumProc, l_param: isize) -> i32;
         fn GetWindowThreadProcessId(hwnd: Hwnd, process_id: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: Hwnd) -> i32;
+        fn GetWindowLongW(hwnd: Hwnd, n_index: i32) -> i32;
         fn ShowWindowAsync(hwnd: Hwnd, cmd_show: i32) -> i32;
         fn GetAncestor(hwnd: Hwnd, flags: u32) -> Hwnd;
         pub fn SetWinEventHook(
@@ -1096,6 +1148,12 @@ mod sys {
             hwnd: Hwnd,
             lptpm: *mut c_void,
         ) -> i32;
+        fn LockWorkStation() -> i32;
+    }
+
+    #[link(name = "powrprof")]
+    unsafe extern "system" {
+        fn SetSuspendState(hibernate: u8, force_critical: u8, disable_wake_event: u8) -> u8;
     }
 
     #[link(name = "comctl32")]
@@ -1717,6 +1775,7 @@ mod sys {
     struct HiderState {
         root_pid: u32,
         extra_bot_exes: &'static [&'static str],
+        game_exes: &'static [&'static str],
         scratch: TargetScratch,
         /// A window of a process newer than the last snapshot was shown: re-snapshot soon.
         dirty: bool,
@@ -1729,12 +1788,16 @@ mod sys {
                 return false;
             };
             let extra = self.extra_bot_exes;
+            let games = self.game_exes;
             let scratch = &mut self.scratch;
             scratch.begin_snapshot();
             snapshot.for_each(|entry| {
                 let exe = trim_wide_nul(&entry.sz_exe_file);
                 let excluded = is_excluded_exe_wide(exe);
                 let bot_exe = !excluded && extra.iter().any(|n| wide_eq_ignore_ascii_case(exe, n));
+                if games.iter().any(|n| wide_eq_ignore_ascii_case(exe, n)) {
+                    scratch.game_pids.insert(entry.th32_process_id);
+                }
                 scratch.push(ProcRow {
                     pid: entry.th32_process_id,
                     ppid: entry.th32_parent_process_id,
@@ -1752,10 +1815,19 @@ mod sys {
                 return;
             }
             unsafe {
-                EnumWindows(
-                    enum_hide_target_window,
-                    (&self.scratch.targets as *const std::collections::HashSet<u32>) as isize,
-                );
+                let mut ctx = HidePassCtx {
+                    targets: &self.scratch.targets,
+                    game_pids: &self.scratch.game_pids,
+                    foreground: GetForegroundWindow(),
+                    hid_foreground: false,
+                    first_game_hwnd: null_mut(),
+                    first_game_pid: 0,
+                };
+                EnumWindows(enum_hide_target_window, (&mut ctx as *mut HidePassCtx) as isize);
+                if ctx.hid_foreground && !ctx.first_game_hwnd.is_null() {
+                    let _ = AllowSetForegroundWindow(ctx.first_game_pid);
+                    let _ = SetForegroundWindow(ctx.first_game_hwnd);
+                }
             }
         }
 
@@ -1764,6 +1836,65 @@ mod sys {
             self.last_sweep = Some(Instant::now());
             if self.refresh_targets() {
                 self.hide_visible_targets();
+            }
+        }
+    }
+
+    struct HidePassCtx<'a> {
+        targets: &'a std::collections::HashSet<u32>,
+        game_pids: &'a std::collections::HashSet<u32>,
+        foreground: Hwnd,
+        hid_foreground: bool,
+        first_game_hwnd: Hwnd,
+        first_game_pid: u32,
+    }
+
+    struct FindGameCtx<'a> {
+        game_pids: &'a std::collections::HashSet<u32>,
+        found_hwnd: Hwnd,
+        found_pid: u32,
+    }
+
+    /// Click-through layered overlays (`WS_EX_TRANSPARENT | WS_EX_LAYERED`, e.g. BetterGI's
+    /// `MaskWindow` or March7th's live log HUD) must not be hidden by the hider: doing so
+    /// fights the bot's overlay loop every frame and causes DWM focus churn.
+    unsafe fn is_click_through_overlay(hwnd: Hwnd) -> bool {
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        const OVERLAY_FLAGS: u32 = WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        (ex_style & OVERLAY_FLAGS) == OVERLAY_FLAGS
+    }
+
+    unsafe extern "system" fn enum_find_game_window(hwnd: Hwnd, l_param: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return 1;
+            }
+            let ctx = &mut *(l_param as *mut FindGameCtx<'_>);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != 0 && ctx.game_pids.contains(&pid) && !is_click_through_overlay(hwnd) {
+                ctx.found_hwnd = hwnd;
+                ctx.found_pid = pid;
+                return 0;
+            }
+        }
+        1
+    }
+
+    unsafe fn focus_first_game_window(game_pids: &std::collections::HashSet<u32>) {
+        if game_pids.is_empty() {
+            return;
+        }
+        let mut ctx = FindGameCtx {
+            game_pids,
+            found_hwnd: null_mut(),
+            found_pid: 0,
+        };
+        unsafe {
+            EnumWindows(enum_find_game_window, (&mut ctx as *mut FindGameCtx<'_>) as isize);
+            if !ctx.found_hwnd.is_null() {
+                let _ = AllowSetForegroundWindow(ctx.found_pid);
+                let _ = SetForegroundWindow(ctx.found_hwnd);
             }
         }
     }
@@ -1784,11 +1915,27 @@ mod sys {
             if IsWindowVisible(hwnd) == 0 {
                 return 1;
             }
-            let targets = &*(l_param as *const std::collections::HashSet<u32>);
+            let ctx = &mut *(l_param as *mut HidePassCtx<'_>);
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid != 0 && targets.contains(&pid) {
+            if pid == 0 {
+                return 1;
+            }
+            if ctx.targets.contains(&pid) {
+                if is_click_through_overlay(hwnd) {
+                    return 1;
+                }
+                if hwnd == ctx.foreground {
+                    ctx.hid_foreground = true;
+                }
                 ShowWindowAsync(hwnd, SW_HIDE);
+            } else if ctx.first_game_hwnd.is_null()
+                && ctx.game_pids.contains(&pid)
+                && IsIconic(hwnd) == 0
+                && !is_click_through_overlay(hwnd)
+            {
+                ctx.first_game_hwnd = hwnd;
+                ctx.first_game_pid = pid;
             }
         }
         1
@@ -1824,7 +1971,14 @@ mod sys {
             }
             with_hider_state(|state| {
                 if state.scratch.targets.contains(&pid) {
+                    if is_click_through_overlay(hwnd) {
+                        return;
+                    }
+                    let was_fg = GetForegroundWindow() == hwnd;
                     ShowWindowAsync(hwnd, SW_HIDE);
+                    if was_fg {
+                        focus_first_game_window(&state.scratch.game_pids);
+                    }
                 } else if !state.scratch.known.contains(&pid) {
                     state.dirty = true;
                 }
@@ -1835,6 +1989,7 @@ mod sys {
     fn hider_thread_main(
         root_pid: u32,
         extra_bot_exes: &'static [&'static str],
+        game_exes: &'static [&'static str],
         stop: Arc<AtomicBool>,
         ready_tx: mpsc::Sender<u32>,
         done_tx: mpsc::Sender<()>,
@@ -1849,6 +2004,7 @@ mod sys {
             *cell.borrow_mut() = Some(HiderState {
                 root_pid,
                 extra_bot_exes,
+                game_exes,
                 scratch: TargetScratch::default(),
                 dirty: false,
                 last_sweep: None,
@@ -1939,10 +2095,12 @@ mod sys {
         }
     }
 
-    /// Start the event-driven hider for `root_pid`'s bot tree plus `extra_bot_exes`.
+    /// Start the event-driven hider for `root_pid`'s bot tree plus `extra_bot_exes`, handing
+    /// foreground focus back to any running `game_exes` window if a hidden bot window was active.
     pub fn spawn_bot_window_hider(
         root_pid: u32,
         extra_bot_exes: &'static [&'static str],
+        game_exes: &'static [&'static str],
     ) -> Option<BotWindowHider> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel::<u32>();
@@ -1950,7 +2108,9 @@ mod sys {
         let stop_flag = Arc::clone(&stop);
         let handle = thread::Builder::new()
             .name("halcyon-bot-window-hider".to_string())
-            .spawn(move || hider_thread_main(root_pid, extra_bot_exes, stop_flag, ready_tx, done_tx))
+            .spawn(move || {
+                hider_thread_main(root_pid, extra_bot_exes, game_exes, stop_flag, ready_tx, done_tx)
+            })
             .ok()?;
         let thread_id = ready_rx.recv_timeout(HIDER_READY_TIMEOUT).unwrap_or(0);
         Some(BotWindowHider {
@@ -2692,13 +2852,18 @@ mod tests {
     fn cleanup_match_skips_self_pid_zero_and_protected_names() {
         let own = 4242;
         let stems = GLOBAL_CLEANUP_PROCS;
+        let bettergi_idx = stems.iter().position(|s| s.eq_ignore_ascii_case("BetterGI")).unwrap();
+        let m7a_idx = stems
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case("March7th Assistant"))
+            .unwrap();
         assert_eq!(
             cleanup_match(77, &wide("BetterGI.exe"), own, stems, PROTECTED_PROCS),
-            Some((12, "BetterGI".to_string()))
+            Some((bettergi_idx, "BetterGI".to_string()))
         );
         assert_eq!(
             cleanup_match(78, &wide("march7th assistant.EXE"), own, stems, PROTECTED_PROCS),
-            Some((13, "march7th assistant".to_string()))
+            Some((m7a_idx, "march7th assistant".to_string()))
         );
         // Our own PID is never a match, whatever its name.
         assert_eq!(cleanup_match(own, &wide("BetterGI.exe"), own, stems, PROTECTED_PROCS), None);
@@ -2884,7 +3049,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn bot_window_hider_stops_promptly_and_joins() {
-        let hider = spawn_bot_window_hider(u32::MAX - 7, &["halcyon-no-such-bot.exe"]).unwrap();
+        let hider = spawn_bot_window_hider(u32::MAX - 7, &["halcyon-no-such-bot.exe"], &[]).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(120));
         let started = std::time::Instant::now();
         drop(hider);
@@ -2989,7 +3154,7 @@ mod tests {
     fn hider_hides_a_new_descendant_window_via_the_event_path() {
         use std::io::BufRead;
         use std::time::{Duration, Instant};
-        let hider = spawn_bot_window_hider(std::process::id(), &[]).unwrap();
+        let hider = spawn_bot_window_hider(std::process::id(), &[], &[]).unwrap();
         std::thread::sleep(Duration::from_millis(80)); // initial sweep done
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([

@@ -18,9 +18,12 @@ use crate::arknights_api::{
     verify_arknights_email_code_sync,
 };
 use crate::bot_config::{
-    delete_fgo_battle_plan_sync, get_autostart_sync, get_bot_config_sync,
-    list_fgo_battle_plans_sync, load_fgo_battle_plan_sync, save_bot_config_sync,
-    save_fgo_battle_plan_sync, set_autostart_sync, FgoBattlePlan,
+    delete_bettergi_combat_strategy_sync, delete_fgo_battle_plan_sync, get_autostart_sync,
+    get_bot_config_sync, list_bettergi_avatars_sync, list_bettergi_bosses_sync,
+    list_bettergi_combat_strategies_sync, list_fgo_battle_plans_sync,
+    load_bettergi_combat_strategy_sync, load_fgo_battle_plan_sync,
+    save_bettergi_combat_strategy_sync, save_bot_config_sync, save_fgo_battle_plan_sync,
+    set_autostart_sync, FgoBattlePlan,
 };
 use crate::discord_rpc::{clear_discord_rpc_sync, set_discord_rpc_sync};
 use crate::discord_webhook::{
@@ -69,11 +72,11 @@ use crate::routines::{
 };
 use crate::runner::{
     capture_desktop_screen_base64_sync, check_bot_updates_sync, check_halcyon_update_sync,
-    install_halcyon_update_sync,
-    cleanup_processes_sync, get_run_history_sync, get_runner_status_sync, get_schedule_sync,
-    launch_bot_updater_sync, launch_game_sync, list_screenshots_sync, open_automation_folder_sync,
-    read_bot_log_sync, read_run_log_sync, read_screenshot_base64_sync, scan_environment_sync,
-    set_schedule_sync, start_run_internal, stop_dailies_internal, SelfUpdateOutcome,
+    cleanup_processes_sync, get_log_sessions_sync, get_run_history_sync, get_runner_status_sync,
+    get_schedule_sync, install_halcyon_update_sync, launch_bot_updater_sync, launch_game_sync,
+    list_screenshots_sync, open_automation_folder_sync, read_bot_log_sync, read_run_log_sync,
+    read_screenshot_base64_sync, scan_environment_sync, set_schedule_sync, start_run_internal,
+    stop_dailies_internal,
 };
 use crate::setup_manager::{
     auto_detect_paths_sync, check_system_dependencies_sync,
@@ -207,6 +210,20 @@ fn try_acquire_slot(counter: &Arc<AtomicUsize>, limit: usize) -> Option<SlotGuar
 /// Returns `(bytes, mime_type)` if the asset exists.
 pub type AssetResolverFn = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
 
+/// Optional callback invoked when a bridge command requires the host desktop shell to exit
+/// cleanly (e.g. after launching an in-place Halcyon self-update).
+pub type DesktopExitFn = Arc<dyn Fn() + Send + Sync>;
+
+/// Optional callback invoked whenever browser-driven UI state updates change the
+/// `minimize_to_tray_on_close` preference so the desktop window's close policy stays in sync.
+pub type MinimizeToTraySyncFn = Arc<dyn Fn(bool) + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub struct DesktopBridgeHooks {
+    pub on_exit: Option<DesktopExitFn>,
+    pub on_minimize_to_tray: Option<MinimizeToTraySyncFn>,
+}
+
 fn format_sse_frame(event: &str, payload_json: &str) -> String {
     format!("event: {event}\ndata: {payload_json}\n\n")
 }
@@ -215,6 +232,7 @@ fn format_sse_frame(event: &str, payload_json: &str) -> String {
 struct BridgeContext {
     core: CoreServices,
     asset_resolver: Option<AssetResolverFn>,
+    hooks: DesktopBridgeHooks,
     desktop_embedded: bool,
     token: Arc<str>,
     active_workers: Arc<AtomicUsize>,
@@ -226,12 +244,14 @@ impl BridgeContext {
     fn new(
         core: CoreServices,
         asset_resolver: Option<AssetResolverFn>,
+        hooks: DesktopBridgeHooks,
         desktop_embedded: bool,
         shutdown: Arc<AtomicBool>,
     ) -> Self {
         Self {
             core,
             asset_resolver,
+            hooks,
             desktop_embedded,
             token: bridge_token(),
             active_workers: Arc::new(AtomicUsize::new(0)),
@@ -1007,6 +1027,25 @@ fn val_json<T: Serialize>(val: T) -> Result<Value, String> {
     serde_json::to_value(val).map_err(|e| format!("Serialization failed: {e}"))
 }
 
+fn schedule_process_exit(ctx: &BridgeContext) {
+    let on_exit = ctx.hooks.on_exit.clone();
+    let core = ctx.core.clone();
+    let shutdown = Arc::clone(&ctx.shutdown);
+    thread::spawn(move || {
+        // Allow the HTTP response to flush over TCP / Tailscale Serve before exiting so
+        // the spawned self-updater (`--update-target --wait-pid`) can replace Halcyon.exe.
+        thread::sleep(Duration::from_millis(600));
+        if let Some(exit_fn) = on_exit {
+            exit_fn();
+        } else {
+            let _ = clear_discord_rpc_sync(&core.discord_rpc);
+            let _ = core.ui_state.flush();
+            shutdown.store(true, Ordering::Release);
+            std::process::exit(0);
+        }
+    });
+}
+
 fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value, String> {
     let a = Args(&args);
     match cmd {
@@ -1014,6 +1053,12 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "get_run_history" => val_json(get_run_history_sync()),
         "read_run_log" => to_json(read_run_log_sync(a.str(&["path"])?)),
         "read_bot_log" => to_json(read_bot_log_sync(a.str(&["game"])?)),
+        "get_log_sessions" => {
+            let game = a.opt_str(&["game"]);
+            let run_file = a.opt_str(&["runFile", "run_file"]);
+            to_json(get_log_sessions_sync(game.as_deref(), run_file.as_deref()))
+        }
+        "export_log_text_to_file" => desktop_only("Native file save dialog"),
         "read_screenshot_base64" => to_json(read_screenshot_base64_sync(a.str(&["path"])?)),
         "capture_desktop_screen_base64" => to_json(capture_desktop_screen_base64_sync()),
         "list_screenshots" => val_json(list_screenshots_sync()),
@@ -1027,9 +1072,15 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "launch_game" => to_json(launch_game_sync(a.str(&["game"])?)),
         "check_bot_updates" => val_json(check_bot_updates_sync()),
         "check_halcyon_update" => val_json(check_halcyon_update_sync()),
-        "install_halcyon_update" => to_json(
-            install_halcyon_update_sync(Some(&ctx.core.events)).map(SelfUpdateOutcome::into_message),
-        ),
+        "install_halcyon_update" => {
+            let outcome = install_halcyon_update_sync(Some(&ctx.core.events))?;
+            let requires_exit = outcome.requires_exit();
+            let message = outcome.into_message();
+            if requires_exit {
+                schedule_process_exit(ctx);
+            }
+            val_json(message)
+        }
         "get_runner_status" => val_json(get_runner_status_sync(&ctx.core.runner)),
         "run_dailies" => {
             let hide_bot_windows = ctx.core.ui_state.get().prefs.hide_bot_windows;
@@ -1051,6 +1102,20 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         )),
         "get_bot_config" => get_bot_config_sync(&a.str(&["game"])?),
         "save_bot_config" => to_json(save_bot_config_sync(&a.str(&["game"])?, a.raw("settings")?)),
+        "list_bettergi_avatars" => to_json(list_bettergi_avatars_sync()),
+        "list_bettergi_bosses" => to_json(list_bettergi_bosses_sync()),
+        "list_bettergi_combat_strategies" => to_json(list_bettergi_combat_strategies_sync()),
+        "load_bettergi_combat_strategy" => {
+            to_json(load_bettergi_combat_strategy_sync(&a.str(&["name"])?))
+        }
+        "save_bettergi_combat_strategy" => to_json(save_bettergi_combat_strategy_sync(
+            &a.str(&["name"])?,
+            &a.str(&["rawText", "raw_text"])?,
+            a.opt_bool(&["setActive", "set_active"]).unwrap_or(false),
+        )),
+        "delete_bettergi_combat_strategy" => {
+            to_json(delete_bettergi_combat_strategy_sync(&a.str(&["name"])?))
+        }
         "get_autostart_status" => val_json(get_autostart_sync()),
         "set_autostart" => to_json(set_autostart_sync(a.bool(&["enabled"])?)),
         "get_game_display_lang" => to_json(get_game_display_lang_sync(&a.str(&["game"])?)),
@@ -1106,7 +1171,7 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         )),
         "get_admin_mode_status" => val_json(crate::installer::get_admin_mode_status_sync()),
         "set_admin_mode" => to_json(crate::installer::set_admin_mode_sync(a.bool(&["enabled"])?)),
-        "relaunch_as_admin" => to_json(crate::installer::relaunch_as_admin_sync()),
+        "relaunch_as_admin" => desktop_only("Relaunching Halcyon as administrator"),
         "check_game_update" => {
             to_json(crate::game_updater::check_game_update_sync(&a.str(&["gameId", "game_id"])?))
         }
@@ -1288,7 +1353,7 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "test_discord_webhook" => to_json(test_discord_webhook_sync(
             a.opt_str(&["url"]),
             a.opt_str(&["kind"]),
-            a.opt_json_ok::<WebhookConfig>("config"),
+            a.opt_json::<WebhookConfig>("config", "webhook config")?,
         )),
         "send_stamina_digest" => to_json(send_stamina_digest_sync(
             a.json::<Vec<StaminaDigestEntry>>("entries", "stamina digest entries")?,
@@ -1337,17 +1402,25 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "import_halcyon_backup" => {
             let json_str = a.str(&["jsonStr", "json_str", "json"])?;
             let passphrase = a.opt_str(&["passphrase"]);
-            to_json(import_halcyon_backup_with_passphrase_store(
+            let result = import_halcyon_backup_with_passphrase_store(
                 &json_str,
                 passphrase.as_deref(),
                 &ctx.core.ui_state,
-            ))
+            )?;
+            if let Some(ref on_tray) = ctx.hooks.on_minimize_to_tray {
+                on_tray(ctx.core.ui_state.get().prefs.minimize_to_tray_on_close);
+            }
+            val_json(result)
         }
         "get_ui_state" => ctx.core.ui_state.get_json_value(),
         "save_ui_state" => {
-            ctx.core
+            let updated = ctx
+                .core
                 .ui_state
                 .merge_json_value(args.get("state").cloned().unwrap_or(Value::Null))?;
+            if let Some(ref on_tray) = ctx.hooks.on_minimize_to_tray {
+                on_tray(updated.prefs.minimize_to_tray_on_close);
+            }
             Ok(Value::Null)
         }
         "get_remote_access_status" => val_json(query_remote_access_with_store(&ctx.core.ui_state)),
@@ -1402,10 +1475,17 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             a.opt_json_ok("buttons"),
         )),
         "clear_discord_rpc" => to_json(clear_discord_rpc_sync(&ctx.core.discord_rpc)),
-        // Desktop-window-only commands safely no-op in browser mode
-        "set_minimize_to_tray" | "set_window_size_preset" | "set_process_low_priority" => {
+        "set_minimize_to_tray" => {
+            if let (Some(enabled), Some(on_tray)) = (
+                a.opt_bool(&["enabled"]),
+                ctx.hooks.on_minimize_to_tray.as_ref(),
+            ) {
+                on_tray(enabled);
+            }
             Ok(Value::Null)
         }
+        // Desktop-window-only commands safely no-op in browser mode
+        "set_window_size_preset" | "set_process_low_priority" => Ok(Value::Null),
         _ => Err(format!("Unknown Halcyon bridge command: {cmd}")),
     }
 }
@@ -1618,15 +1698,21 @@ impl BridgeServerHandle {
 struct DesktopBridge {
     core: CoreServices,
     asset_resolver: Option<AssetResolverFn>,
+    hooks: DesktopBridgeHooks,
     handle: Mutex<Option<BridgeServerHandle>>,
 }
 
 /// Register the desktop GUI's services so the embedded bridge can be started on demand.
 /// Does not open a socket; see [`ensure_desktop_bridge_running`].
-pub fn register_desktop_bridge(core: CoreServices, asset_resolver: Option<AssetResolverFn>) {
+pub fn register_desktop_bridge(
+    core: CoreServices,
+    asset_resolver: Option<AssetResolverFn>,
+    hooks: DesktopBridgeHooks,
+) {
     let _ = DESKTOP_BRIDGE.set(DesktopBridge {
         core,
         asset_resolver,
+        hooks,
         handle: Mutex::new(None),
     });
 }
@@ -1654,6 +1740,7 @@ fn ensure_bridge_started(bridge: &DesktopBridge) -> bool {
     let ctx = BridgeContext::new(
         bridge.core.clone(),
         bridge.asset_resolver.clone(),
+        bridge.hooks.clone(),
         true,
         shutdown,
     );
@@ -1723,7 +1810,13 @@ pub fn run_headless_server(core: CoreServices) {
             "[Halcyon Bridge] No bridge token is available; every /api request will be refused."
         ),
     }
-    let ctx = BridgeContext::new(core, None, false, Arc::new(AtomicBool::new(false)));
+    let ctx = BridgeContext::new(
+        core,
+        None,
+        DesktopBridgeHooks::default(),
+        false,
+        Arc::new(AtomicBool::new(false)),
+    );
     serve_loop(listener, ctx);
     HEADLESS_BRIDGE_RUNNING.store(false, Ordering::Release);
 }
@@ -2270,6 +2363,7 @@ mod tests {
         let ctx = BridgeContext {
             core,
             asset_resolver: None,
+            hooks: DesktopBridgeHooks::default(),
             desktop_embedded: true,
             token: Arc::from(TOKEN),
             active_workers: Arc::new(AtomicUsize::new(0)),
@@ -2641,6 +2735,59 @@ mod tests {
             !wrong_err.contains(wrong_secret),
             "passphrase must never appear in error: {wrong_err}"
         );
+
+        drop(ctx);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn relaunch_as_admin_is_desktop_only_and_malformed_webhook_config_is_rejected() {
+        let (ctx, dir) = test_context("admin_webhook");
+
+        let admin_err = dispatch_command("relaunch_as_admin", json!({}), &ctx)
+            .expect_err("relaunch_as_admin must be desktop-only over the HTTP bridge");
+        assert!(admin_err.contains("desktop window"), "{admin_err}");
+
+        let webhook_err = dispatch_command(
+            "test_discord_webhook",
+            json!({ "config": { "enabled": "not-a-bool" } }),
+            &ctx,
+        )
+        .expect_err("malformed webhook config must fail validation instead of falling back");
+        assert!(
+            webhook_err.contains("Invalid webhook config"),
+            "got: {webhook_err}"
+        );
+
+        drop(ctx);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_ui_state_and_set_minimize_to_tray_sync_desktop_tray_hook() {
+        let (mut ctx, dir) = test_context("tray_sync");
+        let observed = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let observed_cb = Arc::clone(&observed);
+        ctx.hooks.on_minimize_to_tray = Some(Arc::new(move |enabled| {
+            observed_cb.lock().unwrap().push(enabled);
+        }));
+
+        dispatch_command(
+            "save_ui_state",
+            json!({ "state": { "prefs": { "minimizeToTrayOnClose": false } } }),
+            &ctx,
+        )
+        .expect("save_ui_state succeeds");
+        dispatch_command(
+            "save_ui_state",
+            json!({ "state": { "prefs": { "minimizeToTrayOnClose": true } } }),
+            &ctx,
+        )
+        .expect("save_ui_state succeeds");
+        dispatch_command("set_minimize_to_tray", json!({ "enabled": false }), &ctx)
+            .expect("set_minimize_to_tray succeeds");
+
+        assert_eq!(*observed.lock().unwrap(), vec![false, true, false]);
 
         drop(ctx);
         let _ = fs::remove_dir_all(dir);

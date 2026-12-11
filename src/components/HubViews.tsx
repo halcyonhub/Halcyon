@@ -65,7 +65,6 @@ import morimensImg from "../assets/morimens.webp";
 import wuwaImg from "../assets/wuwa.webp";
 import fgoImg from "../assets/fgo.webp";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
-import { DitherTexture } from "./DitherTexture";
 import { GameEnergyIcon } from "./GameEnergyIcon";
 import { LazySectionFallback } from "./LazySectionFallback";
 import { getRoutineColor, getRoutineIconComponent } from "../lib/routineIcons";
@@ -255,13 +254,19 @@ export { computeWuwaWaveplatesLive };
 
 const EMPTY_RUNNER_LOGS: RunnerLogEvent[] = [];
 
+function gridColLeft(col: number): string {
+  return col === 0
+    ? "0px"
+    : `calc(${col} * (100% + ${GRID_GAP}px) / ${GRID_COLS})`;
+}
+
+function gridSpanWidth(span: number): string {
+  return `calc(${span} * (100% + ${GRID_GAP}px) / ${GRID_COLS} - ${GRID_GAP}px)`;
+}
+
 interface SortableOverviewWidgetProps {
   widget: GridWidgetItem;
   index: number;
-  left: number;
-  top: number;
-  widthPx: number;
-  heightPx: number;
   displayW: number;
   displayH: number;
   editMode: boolean;
@@ -280,10 +285,6 @@ interface SortableOverviewWidgetProps {
 const SortableOverviewWidget = memo(function SortableOverviewWidget({
   widget,
   index,
-  left,
-  top,
-  widthPx,
-  heightPx,
   displayW,
   displayH,
   editMode,
@@ -308,7 +309,9 @@ const SortableOverviewWidget = memo(function SortableOverviewWidget({
   });
 
   const sortableTransform = CSS.Transform.toString(transform);
-  const layoutTransition = !enableAnimations
+  const layoutTransition = !editMode
+    ? undefined
+    : !enableAnimations
     ? "none"
     : isDragging
     ? undefined
@@ -320,6 +323,9 @@ const SortableOverviewWidget = memo(function SortableOverviewWidget({
         "height 180ms var(--ease-drawer)",
       ].join(", ");
 
+  const topPx = widget.y * (GRID_ROW_HEIGHT + GRID_GAP);
+  const heightPx = displayH * GRID_ROW_HEIGHT + (displayH - 1) * GRID_GAP;
+
   return (
     <div
       ref={setNodeRef}
@@ -327,22 +333,23 @@ const SortableOverviewWidget = memo(function SortableOverviewWidget({
       {...(editMode ? attributes : {})}
       {...(editMode ? listeners : {})}
       style={{
-        left: `${left}px`,
-        top: `${top}px`,
-        width: `${widthPx}px`,
+        left: gridColLeft(widget.x),
+        top: `${topPx}px`,
+        width: gridSpanWidth(displayW),
         height: `${heightPx}px`,
-        transform: sortableTransform,
+        transform: editMode ? sortableTransform : undefined,
         transition: layoutTransition,
-        willChange: isDragging || transform ? "transform" : undefined,
+        willChange: isDragging || (editMode && transform) ? "transform" : undefined,
+        contain: isDragging ? undefined : "layout style",
       }}
       className={cn(
         "absolute rounded-xl outline-none",
         isDragging
-          ? "z-10 opacity-35 border-2 border-dashed border-[#7E97B8]/55 bg-[#7E97B8]/8"
+          ? "z-10 opacity-35 border-2 border-dashed border-[var(--tone-info)]/55 bg-[var(--tone-info)]/8"
           : isResizing
-          ? "z-30 ring-2 ring-[#7E97B8]/75 shadow-2xl"
+          ? "z-30 ring-2 ring-[var(--tone-info)]/75 shadow-2xl"
           : editMode
-          ? "z-20 cursor-grab active:cursor-grabbing hover:ring-1 hover:ring-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[#7E97B8]/80"
+          ? "z-20 cursor-grab active:cursor-grabbing hover:ring-1 hover:ring-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--tone-info)]/80"
           : "z-10"
       )}
     >
@@ -407,7 +414,7 @@ const SortableOverviewWidget = memo(function SortableOverviewWidget({
           }}
           className="group/rs absolute bottom-0 right-0 z-30 flex h-7 w-7 cursor-nwse-resize items-end justify-end rounded-br-xl p-1.5"
         >
-          <span className="h-3 w-3 rounded-br-[5px] border-b-2 border-r-2 border-[var(--text-subtle)] transition-colors group-hover/rs:border-[#7E97B8]" />
+          <span className="h-3 w-3 rounded-br-[5px] border-b-2 border-r-2 border-[var(--text-subtle)] transition-colors group-hover/rs:border-[var(--tone-info)]" />
         </div>
       )}
 
@@ -458,7 +465,7 @@ const OverviewLiveRunBanner = memo(function OverviewLiveRunBanner({
             color={
               activeRunGame && activeRunGame in GAMES
                 ? GAMES[activeRunGame as GameId].accent
-                : "#7E97B8"
+                : "var(--tone-info)"
             }
             size={16}
           />
@@ -620,12 +627,12 @@ export const ScreenshotThumb = memo(function ScreenshotThumb({
               }}
             />
           )}
-          <span className="truncate text-[11px] font-medium text-[#ece7df]">
+          <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
             {label}
           </span>
         </span>
         {relativeTime && (
-          <span className="tabular-nums-ui shrink-0 text-[10px] text-[#ece7df]/75">
+          <span className="tabular-nums-ui shrink-0 text-[10px] text-[var(--text-primary)]/75">
             {relativeTime}
           </span>
         )}
@@ -942,10 +949,11 @@ export const OverviewView = memo(function OverviewView({
   const effectiveRuntimeSyncedAtMs =
     runtimeSyncedAtMs ?? fallbackRuntimeSyncRef.current;
 
-  const [gridWidth, setGridWidth] = useState<number>(920);
-  const [activeDragId, setActiveDragId] = useState<OverviewWidgetId | null>(
-    null
-  );
+  const [activeDrag, setActiveDrag] = useState<{
+    id: OverviewWidgetId;
+    containerWidth: number;
+  } | null>(null);
+  const activeDragId = activeDrag?.id ?? null;
   const [resizeInteraction, setResizeInteraction] = useState<{
     id: OverviewWidgetId;
     x: number;
@@ -986,30 +994,6 @@ export const OverviewView = memo(function OverviewView({
   const isRunning = activeRunGame !== null;
   const defaultRoutine =
     routines.find((r) => r.isDefault) ?? routines[0] ?? null;
-
-  useEffect(() => {
-    const el = gridContainerRef.current;
-    if (!el) return;
-    let rafId: number | null = null;
-    const commitWidth = () => {
-      rafId = null;
-      const w = Math.round(el.clientWidth);
-      if (w > 0) {
-        setGridWidth((prev) => (prev === w ? prev : w));
-      }
-    };
-    commitWidth();
-    const scheduleMeasure = () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-      rafId = window.requestAnimationFrame(commitWidth);
-    };
-    const ro = new ResizeObserver(scheduleMeasure);
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-    };
-  }, []);
 
   useEffect(() => {
     if (!routineMenuOpen) return;
@@ -1142,14 +1126,21 @@ export const OverviewView = memo(function OverviewView({
     }
   };
 
-  const handleUpdateWidgetConfig = (
-    id: OverviewWidgetId,
-    nextCfg: Record<string, unknown>
-  ) => {
-    onChangeWidgets(
-      safeWidgets.map((w) => (w.id === id ? { ...w, config: nextCfg } : w))
-    );
-  };
+  const widgetsRef = useRef(safeWidgets);
+  widgetsRef.current = safeWidgets;
+  const onChangeWidgetsRef = useRef(onChangeWidgets);
+  onChangeWidgetsRef.current = onChangeWidgets;
+
+  const handleUpdateWidgetConfig = useCallback(
+    (id: OverviewWidgetId, nextCfg: Record<string, unknown>) => {
+      onChangeWidgetsRef.current(
+        widgetsRef.current.map((w) =>
+          w.id === id ? { ...w, config: nextCfg } : w
+        )
+      );
+    },
+    []
+  );
 
   const handleApplyPreset = (presetId: string) => {
     if (onApplyLayoutPreset) {
@@ -1164,74 +1155,77 @@ export const OverviewView = memo(function OverviewView({
     setGalleryOpen(false);
   };
 
-  const handleRemoveWidget = (id: OverviewWidgetId) => {
-    onChangeWidgets(safeWidgets.filter((w) => w.id !== id));
-  };
+  const handleRemoveWidget = useCallback((id: OverviewWidgetId) => {
+    onChangeWidgetsRef.current(
+      widgetsRef.current.filter((w) => w.id !== id)
+    );
+  }, []);
 
-  const widgetsRef = useRef(safeWidgets);
-  widgetsRef.current = safeWidgets;
-  const onChangeWidgetsRef = useRef(onChangeWidgets);
-  onChangeWidgetsRef.current = onChangeWidgets;
-  const gridWidthRef = useRef(gridWidth);
-  gridWidthRef.current = gridWidth;
+  const handleDragStart = useCallback((event: DragStartEvent) => {
+    const containerWidth = Math.max(
+      320,
+      gridContainerRef.current?.clientWidth ?? 920
+    );
+    setActiveDrag({
+      id: String(event.active.id) as OverviewWidgetId,
+      containerWidth,
+    });
+  }, []);
 
-  const handleDragStart = (event: DragStartEvent) => {
-    setActiveDragId(String(event.active.id) as OverviewWidgetId);
-  };
-
-  const handleDragEnd = (event: DragEndEvent) => {
+  const handleDragEnd = useCallback((event: DragEndEvent) => {
     const { active, over } = event;
-    setActiveDragId(null);
+    setActiveDrag(null);
     if (!over || active.id === over.id) return;
-    const oldIndex = safeWidgets.findIndex((w) => w.id === active.id);
-    const newIndex = safeWidgets.findIndex((w) => w.id === over.id);
+    const currentWidgets = widgetsRef.current;
+    const oldIndex = currentWidgets.findIndex((w) => w.id === active.id);
+    const newIndex = currentWidgets.findIndex((w) => w.id === over.id);
     if (oldIndex === -1 || newIndex === -1) return;
 
-    const activeWidget = safeWidgets[oldIndex];
-    const overWidget = safeWidgets[newIndex];
+    const activeWidget = currentWidgets[oldIndex];
+    const overWidget = currentWidgets[newIndex];
     if (activeWidget.w === overWidget.w && activeWidget.h === overWidget.h) {
-      onChangeWidgets(
+      onChangeWidgetsRef.current(
         reorderGridWidgets(
-          safeWidgets,
+          currentWidgets,
           activeWidget.id,
           overWidget.id,
           getWidgetLimits
         )
       );
     } else {
-      const reordered = arrayMove(safeWidgets, oldIndex, newIndex);
-      onChangeWidgets(reflowGridWidgets(reordered, getWidgetLimits));
+      const reordered = arrayMove(currentWidgets, oldIndex, newIndex);
+      onChangeWidgetsRef.current(reflowGridWidgets(reordered, getWidgetLimits));
     }
-  };
+  }, []);
 
-  const handleDragCancel = () => {
-    setActiveDragId(null);
-  };
+  const handleDragCancel = useCallback(() => {
+    setActiveDrag(null);
+  }, []);
 
-  const handleStartResize = (
-    w: GridWidgetItem,
-    e: ReactPointerEvent<HTMLDivElement>
-  ) => {
-    resizeInteractionRef.current = {
-      id: w.id,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origX: w.x,
-      origY: w.y,
-      origW: w.w,
-      origH: w.h,
-      targetW: w.w,
-      targetH: w.h,
-      active: false,
-    };
-  };
+  const handleStartResize = useCallback(
+    (w: GridWidgetItem, e: ReactPointerEvent<HTMLDivElement>) => {
+      resizeInteractionRef.current = {
+        id: w.id,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origX: w.x,
+        origY: w.y,
+        origW: w.w,
+        origH: w.h,
+        targetW: w.w,
+        targetH: w.h,
+        active: false,
+      };
+    },
+    []
+  );
 
   // Bottom-right corner drag-to-resize (snaps cleanly to 6-column grid cells)
   useEffect(() => {
     if (!editMode) {
       resizeInteractionRef.current = null;
       setResizeInteraction(null);
-      setActiveDragId(null);
+      setActiveDrag(null);
       return;
     }
 
@@ -1247,9 +1241,12 @@ export const OverviewView = memo(function OverviewView({
         justActivated = true;
       }
 
+      const measuredWidth = Math.max(
+        320,
+        gridContainerRef.current?.clientWidth ?? 920
+      );
       const colWidth =
-        (Math.max(320, gridWidthRef.current) - GRID_GAP * (GRID_COLS - 1)) /
-        GRID_COLS;
+        (measuredWidth - GRID_GAP * (GRID_COLS - 1)) / GRID_COLS;
       const stepX = colWidth + GRID_GAP;
       const stepY = GRID_ROW_HEIGHT + GRID_GAP;
 
@@ -2800,9 +2797,15 @@ export const OverviewView = memo(function OverviewView({
           }}
         >
           {showDitherTextures && (
-            <DitherTexture
-              variant="sidebar"
-              className="absolute inset-x-0 bottom-0 h-56 w-full opacity-55"
+            <div
+              aria-hidden="true"
+              className="chrome-dither pointer-events-none absolute inset-x-0 bottom-0 h-56 w-full opacity-55"
+              style={{
+                maskImage:
+                  "linear-gradient(to top, black 0%, rgba(0, 0, 0, 0.45) 55%, transparent 100%)",
+                WebkitMaskImage:
+                  "linear-gradient(to top, black 0%, rgba(0, 0, 0, 0.45) 55%, transparent 100%)",
+              }}
             />
           )}
           {showBrailleArt && (
@@ -3062,16 +3065,17 @@ export const OverviewView = memo(function OverviewView({
           getGridRowCount(safeWidgets, extraRows),
           resizeExtra
         );
-        const colW =
-          (Math.max(320, gridWidth) - GRID_GAP * (GRID_COLS - 1)) / GRID_COLS;
-        const stepX = colW + GRID_GAP;
         const stepY = GRID_ROW_HEIGHT + GRID_GAP;
         const canvasHeight =
           totalRows * GRID_ROW_HEIGHT + Math.max(0, totalRows - 1) * GRID_GAP;
         const isInteracting = activeDragId !== null || resizeInteraction !== null;
-        const overlayWidthPx = activeDragWidget
-          ? activeDragWidget.w * colW + (activeDragWidget.w - 1) * GRID_GAP
+        const dragColW = activeDrag
+          ? (activeDrag.containerWidth - GRID_GAP * (GRID_COLS - 1)) / GRID_COLS
           : 0;
+        const overlayWidthPx =
+          activeDrag && activeDragWidget
+            ? activeDragWidget.w * dragColW + (activeDragWidget.w - 1) * GRID_GAP
+            : 0;
         const overlayHeightPx = activeDragWidget
           ? activeDragWidget.h * GRID_ROW_HEIGHT +
             (activeDragWidget.h - 1) * GRID_GAP
@@ -3104,9 +3108,9 @@ export const OverviewView = memo(function OverviewView({
                         row < w.y + w.h
                     );
                     const slotStyle = {
-                      left: `${col * stepX}px`,
+                      left: gridColLeft(col),
                       top: `${row * stepY}px`,
-                      width: `${colW}px`,
+                      width: gridSpanWidth(1),
                       height: `${GRID_ROW_HEIGHT}px`,
                     };
 
@@ -3146,20 +3150,17 @@ export const OverviewView = memo(function OverviewView({
                   <div
                     aria-hidden="true"
                     style={{
-                      left: `${resizeInteraction.x * stepX}px`,
+                      left: gridColLeft(resizeInteraction.x),
                       top: `${resizeInteraction.y * stepY}px`,
-                      width: `${
-                        resizeInteraction.targetW * colW +
-                        (resizeInteraction.targetW - 1) * GRID_GAP
-                      }px`,
+                      width: gridSpanWidth(resizeInteraction.targetW),
                       height: `${
                         resizeInteraction.targetH * GRID_ROW_HEIGHT +
                         (resizeInteraction.targetH - 1) * GRID_GAP
                       }px`,
                     }}
-                    className="pointer-events-none absolute z-10 flex items-end justify-end rounded-xl border-2 border-dashed border-[#7E97B8]/70 bg-[#7E97B8]/10 p-2.5 transition-[left,top,width,height] duration-[120ms] ease-[var(--ease-out)]"
+                    className="pointer-events-none absolute z-10 flex items-end justify-end rounded-xl border-2 border-dashed border-[var(--tone-info)]/70 bg-[var(--tone-info)]/10 p-2.5 transition-[left,top,width,height] duration-[120ms] ease-[var(--ease-out)]"
                   >
-                    <span className="tabular-nums-ui rounded-md border border-[#7E97B8]/45 bg-[var(--bg-sidebar)]/90 px-2 py-0.5 text-[10.5px] font-medium text-[#7E97B8] shadow-sm">
+                    <span className="tabular-nums-ui rounded-md border border-[var(--tone-info)]/45 bg-[var(--bg-sidebar)]/90 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-info)] shadow-sm">
                       {resizeInteraction.targetW}×{resizeInteraction.targetH}
                     </span>
                   </div>
@@ -3179,22 +3180,11 @@ export const OverviewView = memo(function OverviewView({
                       ? resizeInteraction.targetH
                       : w.h;
 
-                    const left = w.x * stepX;
-                    const top = w.y * stepY;
-                    const widthPx =
-                      displayW * colW + (displayW - 1) * GRID_GAP;
-                    const heightPx =
-                      displayH * GRID_ROW_HEIGHT + (displayH - 1) * GRID_GAP;
-
                     return (
                       <SortableOverviewWidget
                         key={w.id}
                         widget={w}
                         index={wIdx}
-                        left={left}
-                        top={top}
-                        widthPx={widthPx}
-                        heightPx={heightPx}
                         displayW={displayW}
                         displayH={displayH}
                         editMode={editMode}
@@ -3230,13 +3220,13 @@ export const OverviewView = memo(function OverviewView({
                       height: `${overlayHeightPx}px`,
                     }}
                     className={cn(
-                      "relative cursor-grabbing rounded-xl ring-1 ring-[#7E97B8]/70 shadow-[0_24px_56px_rgba(0,0,0,0.62),0_0_0_1px_rgba(126,151,184,0.22)]",
+                      "relative cursor-grabbing rounded-xl ring-1 ring-[var(--tone-info)]/70 shadow-[0_24px_56px_rgba(0,0,0,0.62),0_0_0_1px_rgba(126,151,184,0.22)]",
                       enableAnimations ? "scale-[1.02]" : ""
                     )}
                   >
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute left-2 top-2 z-30 inline-flex items-center gap-1 rounded-md border border-[#7E97B8]/40 bg-[var(--bg-sidebar)]/95 px-1.5 py-0.5 text-[10px] font-medium text-[#7E97B8] shadow-sm backdrop-blur-sm"
+                      className="pointer-events-none absolute left-2 top-2 z-30 inline-flex items-center gap-1 rounded-md border border-[var(--tone-info)]/40 bg-[var(--bg-sidebar)]/95 px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-info)] shadow-sm backdrop-blur-sm"
                     >
                       <GripVertical className="h-3 w-3" />
                     </div>

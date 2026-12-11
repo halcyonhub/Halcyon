@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
@@ -907,7 +907,7 @@ export interface StaminaTrackerWidgetProps
   onSelectGame?: (g: GameId) => void;
 }
 
-export function StaminaTrackerWidget({
+export const StaminaTrackerWidget = memo(function StaminaTrackerWidget({
   cols = 3,
   rows = 2,
   config,
@@ -915,6 +915,7 @@ export function StaminaTrackerWidget({
   endfieldNotes,
   arknightsNotes,
   wuwaProfile,
+  fgoProfile,
   anyAccountConnected,
   enabledGames,
   syncing,
@@ -934,6 +935,7 @@ export function StaminaTrackerWidget({
     endfieldNotes?.fetched_at,
     arknightsNotes?.fetched_at,
     wuwaProfile?.fetched_at,
+    fgoProfile?.fetched_at,
     notes?.genshin?.resin_recovery_time,
     notes?.star_rail?.stamina_recover_time,
     notes?.zzz?.energy_restore_sec,
@@ -941,6 +943,10 @@ export function StaminaTrackerWidget({
     arknightsNotes?.note?.ap_recovery_sec,
     wuwaProfile?.waveplates_recover_ts,
     wuwaProfile?.waveplates,
+    fgoProfile?.profile?.ap?.updated_at,
+    fgoProfile?.profile?.ap?.current_ap,
+    fgoProfile?.profile?.ap?.max_ap,
+    fgoProfile?.profile?.ap?.secs_until_full,
   ]);
 
   const anyConnected = Boolean(
@@ -948,7 +954,8 @@ export function StaminaTrackerWidget({
       notes?.connected ||
       endfieldNotes?.connected ||
       arknightsNotes?.connected ||
-      wuwaProfile?.connected
+      wuwaProfile?.connected ||
+      fgoProfile?.connected
   );
 
   // Live 1-minute client-side tick decrementing remaining ETA seconds (pauses while hidden)
@@ -974,6 +981,7 @@ export function StaminaTrackerWidget({
         endfieldNotes,
         arknightsNotes,
         wuwaProfile,
+        fgoProfile,
       },
       { enabledSet, elapsedSec, nowMs }
     );
@@ -1025,6 +1033,15 @@ export function StaminaTrackerWidget({
           wuwaProfile.stored_waveplates > 0
             ? `+${wuwaProfile.stored_waveplates} solvent`
             : undefined;
+      } else if (s.id === "FateGrandOrder" && fgoProfile?.connected && fgoProfile.profile) {
+        const fp = fgoProfile.profile;
+        extra = fp.daily_gate?.training_class
+          ? `${fp.daily_gate.training_class} training`
+          : `Lv.${fp.account.master_level}`;
+        if (fp.ap.is_overflow && fp.ap.current_ap > fp.ap.max_ap) {
+          extraHighlight = true;
+          pill = `+${fp.ap.current_ap - fp.ap.max_ap} over`;
+        }
       }
 
       return {
@@ -1055,7 +1072,7 @@ export function StaminaTrackerWidget({
     }
 
     return list;
-  }, [notes, endfieldNotes, arknightsNotes, wuwaProfile, enabledGames, elapsedSec, sortMode]);
+  }, [notes, endfieldNotes, arknightsNotes, wuwaProfile, fgoProfile, enabledGames, elapsedSec, sortMode]);
 
   const twoCol = cols >= 4 && entries.length > 1;
   const compact = rows === 1;
@@ -1226,7 +1243,7 @@ export function StaminaTrackerWidget({
       )}
     </WidgetFrame>
   );
-}
+});
 
 /* ===========================
    2. QUICK ROUTINES WIDGET
@@ -1243,7 +1260,7 @@ export interface QuickRoutinesWidgetProps
   onOpenRoutines: () => void;
 }
 
-export function QuickRoutinesWidget({
+export const QuickRoutinesWidget = memo(function QuickRoutinesWidget({
   cols = 3,
   rows = 1,
   routines,
@@ -1410,7 +1427,7 @@ export function QuickRoutinesWidget({
       )}
     </WidgetFrame>
   );
-}
+});
 
 /* ===========================
    3. SERVER RESET COUNTDOWNS WIDGET
@@ -1543,7 +1560,7 @@ function resolveWuwaResetTz(
   };
 }
 
-export function ResetCountdownsWidget({
+export const ResetCountdownsWidget = memo(function ResetCountdownsWidget({
   cols = 3,
   rows = 1,
   serverRegion,
@@ -1588,6 +1605,9 @@ export function ResetCountdownsWidget({
   const fgoTz = resolveFgoResetTz(fgoRegion, activeRegion);
   const fgoReset = showSecondary
     ? computeResetRemaining(fgoTz.offsetHours, fgoTz.resetHour, nowMs)
+    : null;
+  const morimensReset = showSecondary
+    ? computeResetRemaining(8, 9, nowMs)
     : null;
 
   return (
@@ -1689,7 +1709,7 @@ export function ResetCountdownsWidget({
         </div>
       </div>
 
-      {showSecondary && akReset && nikkeReset && wuwaReset && fgoReset && (
+      {showSecondary && akReset && nikkeReset && wuwaReset && fgoReset && morimensReset && (
         <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-hairline)] pt-1.5">
           {[
             {
@@ -1715,6 +1735,12 @@ export function ResetCountdownsWidget({
               label: "NIKKE",
               tz: "UTC+9",
               reset: nikkeReset,
+            },
+            {
+              game: GAMES.Morimens,
+              label: "Morimens",
+              tz: "09:00 UTC+8",
+              reset: morimensReset,
             },
           ].map((sec) => (
             <div
@@ -1752,7 +1778,7 @@ export function ResetCountdownsWidget({
       </div>
     </WidgetFrame>
   );
-}
+});
 
 /* ===========================
    4. TODAY'S COMPLETION WIDGET
@@ -1771,7 +1797,7 @@ export interface TodayProgressWidgetProps
   onSelectGame?: (g: GameId) => void;
 }
 
-export function TodayProgressWidget({
+export const TodayProgressWidget = memo(function TodayProgressWidget({
   cols = 3,
   rows = 1,
   enabledGames,
@@ -1840,7 +1866,7 @@ export function TodayProgressWidget({
       return false;
     };
 
-    // Exclude launcherOnly games (Morimens) from the bot denominator
+    // Exclude launcherOnly games (Morimens, WuWa, etc.) from the bot denominator
     const automatedList = AUTOMATED_GAME_LIST.filter((g) =>
       enabledGames.includes(g.id)
     );
@@ -1861,10 +1887,16 @@ export function TodayProgressWidget({
     return { items: computedItems, pendingGames: pending, pct: completionPct };
   }, [enabledGames, todayMap, hoyolabNotes, endfieldNotes]);
 
-  const morimensPlayedToday = Boolean(
-    enabledGames.includes("Morimens") &&
-      ((gameRuntime?.Morimens?.today_seconds ?? 0) > 0 ||
-        gameRuntime?.Morimens?.running)
+  const playedLauncherGames = useMemo(
+    () =>
+      GAME_LIST.filter(
+        (g) =>
+          g.launcherOnly &&
+          enabledGames.includes(g.id) &&
+          ((gameRuntime?.[g.id]?.today_seconds ?? 0) > 0 ||
+            gameRuntime?.[g.id]?.running)
+      ),
+    [enabledGames, gameRuntime]
   );
 
   const narrow = cols <= 2;
@@ -2056,11 +2088,12 @@ export function TodayProgressWidget({
                 );
               })}
 
-              {morimensPlayedToday && (
+              {playedLauncherGames.map((meta) => (
                 <button
+                  key={meta.id}
                   type="button"
                   disabled={!onSelectGame}
-                  onClick={() => onSelectGame?.("Morimens")}
+                  onClick={() => onSelectGame?.(meta.id)}
                   className={cn(
                     "row-interactive flex items-center justify-between gap-1.5 rounded-md text-left disabled:cursor-default",
                     compactGrid
@@ -2071,22 +2104,22 @@ export function TodayProgressWidget({
                   <span className="flex min-w-0 items-center gap-1.5 text-[var(--text-muted)]">
                     <span
                       className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: GAMES.Morimens.accent }}
+                      style={{ backgroundColor: meta.accent }}
                     />
-                    <span className="truncate">Morimens</span>
+                    <span className="truncate">{meta.shortName}</span>
                   </span>
                   <span className="shrink-0 text-[10.5px] text-[var(--tone-info)]">
                     Played
                   </span>
                 </button>
-              )}
+              ))}
             </div>
           </div>
         </div>
       )}
     </WidgetFrame>
   );
-}
+});
 
 /* ===========================
    5. BOT HEALTH & UPDATES WIDGET
@@ -2104,7 +2137,7 @@ export interface BotHealthWidgetProps
   onLaunchUpdater?: (game: GameId) => void;
 }
 
-export function BotHealthWidget({
+export const BotHealthWidget = memo(function BotHealthWidget({
   cols = 3,
   rows = 1,
   scan,
@@ -2130,6 +2163,12 @@ export function BotHealthWidget({
     );
   }, [updates, bots]);
 
+  const halcyonVersionLabel = halcyonUpdateAvailable
+    ? halcyonUpdateAvailable.startsWith("v") || halcyonUpdateAvailable.startsWith("V")
+      ? halcyonUpdateAvailable
+      : `v${halcyonUpdateAvailable}`
+    : null;
+
   const gridCols =
     cols >= 5 && bots.length >= 5 ? 3 : cols >= 3 && bots.length > 2 ? 2 : 1;
   const multiCol = gridCols > 1;
@@ -2143,15 +2182,15 @@ export function BotHealthWidget({
       ditherOffset="64px 176px"
       ditherClassName="opacity-[0.30]"
       badge={
-        halcyonUpdateAvailable ? (
+        halcyonVersionLabel ? (
           <button
             type="button"
             onClick={onOpenUpdates}
-            title={`Halcyon ${halcyonUpdateAvailable} available`}
-            className="btn-press font-mono-tech inline-flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--tone-info)] hover:brightness-110"
+            title={`Halcyon ${halcyonVersionLabel} available`}
+            className="btn-press font-mono-tech inline-flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--tone-warning)] hover:brightness-110"
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-info)]" />
-            <span>Halcyon {halcyonUpdateAvailable}</span>
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--tone-warning)]" />
+            <span>Halcyon {halcyonVersionLabel}</span>
           </button>
         ) : scan && !scan.runner_script_found ? (
           <button
@@ -2269,7 +2308,7 @@ export function BotHealthWidget({
       )}
     </WidgetFrame>
   );
-}
+});
 
 /* ===========================
    6. QUICK NOTES / FARMING CHECKLIST WIDGET
@@ -2338,7 +2377,7 @@ const GAME_TAG_CYCLE: Array<GameId | undefined> = [
   ...GAME_LIST.map((g) => g.id),
 ];
 
-export function QuickNotesWidget({
+export const QuickNotesWidget = memo(function QuickNotesWidget({
   rows = 1,
   items: controlledItems,
   onChangeItems,
@@ -2490,7 +2529,7 @@ export function QuickNotesWidget({
                     className={cn(
                       "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors duration-150",
                       item.done
-                        ? "border-[var(--tone-success)] bg-[var(--tone-success)] text-[#131215]"
+                        ? "border-[var(--tone-success)] bg-[var(--tone-success)] text-[var(--bg-canvas)]"
                         : "border-[var(--border-strong)] bg-[var(--bg-sidebar)] group-hover:border-[var(--text-muted)]"
                     )}
                   >
@@ -2616,7 +2655,7 @@ export function QuickNotesWidget({
       </form>
     </WidgetFrame>
   );
-}
+});
 
 /* ===========================
    7. DAILY WEB CHECK-INS WIDGET
@@ -2651,7 +2690,7 @@ export interface DailyCheckinsWidgetProps
   onSelectGame?: (g: GameId) => void;
 }
 
-export function DailyCheckinsWidget({
+export const DailyCheckinsWidget = memo(function DailyCheckinsWidget({
   cols = 3,
   rows = 1,
   hoyolabCheckin,
@@ -3042,7 +3081,7 @@ export function DailyCheckinsWidget({
       )}
     </WidgetFrame>
   );
-}
+});
 
 /* ===========================
    8. ENDGAME & RESETS WIDGET
@@ -3138,7 +3177,7 @@ export interface EndgameTrackerWidgetProps
   onSelectGame?: (g: GameId) => void;
 }
 
-export function EndgameTrackerWidget({
+export const EndgameTrackerWidget = memo(function EndgameTrackerWidget({
   cols = 3,
   rows = 2,
   config,
@@ -3441,7 +3480,7 @@ export function EndgameTrackerWidget({
       )}
     </WidgetFrame>
   );
-}
+});
 
 export function LiveRunPillOrb({ color }: { color: string }) {
   return <ThinkingOrb variant="braille" color={color} />;

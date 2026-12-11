@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 import type { LightboxItem } from "../components/ImageLightbox";
 import type { AppNotification } from "../components/NotificationTray";
-import type { PowerCountdownEvent } from "./tauri";
+import type { LogSession, PowerCountdownEvent } from "./tauri";
+import type { GameId } from "./utils";
 
 /* ===========================
    GENERIC EXTERNAL STORE
@@ -170,6 +171,10 @@ export interface LogModalState {
   path: string;
   content: string;
   loading: boolean;
+  gameId?: GameId;
+  runFile?: string;
+  sessions?: LogSession[];
+  initialSessionId?: string;
 }
 
 const commandPaletteOpenStore = createExternalStore<boolean>(false);
@@ -258,6 +263,9 @@ export function useLightboxState(): LightboxState | null {
   );
 }
 
+export function getLogModalState(): LogModalState | null {
+  return logModalStore.get();
+}
 export function setLogModalState(next: LogModalState | null): void {
   logModalStore.set(next);
 }

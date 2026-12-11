@@ -24,7 +24,7 @@ use crate::{
     },
     runner::{
         self, ActiveRun, BotUpdateInfo, EnvironmentScan, HalcyonUpdateInfo, LogFileContent,
-        RunHistoryResponse, ScheduleInfo, ScreenshotEntry,
+        LogSession, RunHistoryResponse, ScheduleInfo, ScreenshotEntry,
     },
     setup_manager::{self, BackupExportFileResult, BackupImportResult, PathsConfig, SystemSetupReport},
     skport_nikke_profile::{
@@ -195,6 +195,14 @@ blocking_cmd! {
     pub fn get_run_history() -> ok RunHistoryResponse => runner::get_run_history_sync();
     pub fn read_run_log(path: String) -> Result<LogFileContent, String> => runner::read_run_log_sync(path);
     pub fn read_bot_log(game: String) -> Result<LogFileContent, String> => runner::read_bot_log_sync(game);
+    pub fn get_log_sessions(
+        game: Option<String>,
+        run_file: Option<String>,
+    ) -> Result<Vec<LogSession>, String> => runner::get_log_sessions_sync(game.as_deref(), run_file.as_deref());
+    pub fn export_log_text_to_file(
+        default_filename: String,
+        content: String,
+    ) -> Result<Option<String>, String> => runner::export_log_text_to_file_sync(&default_filename, &content);
     pub fn open_automation_folder() -> Result<(), String> => runner::open_automation_folder_sync();
     pub fn launch_bot_updater(
         core: State<'_, CoreServices>,
@@ -278,6 +286,16 @@ pub async fn install_halcyon_update(
 blocking_cmd! {
     pub fn get_bot_config(game: String) -> Result<Value, String> => bot_config::get_bot_config_sync(&game);
     pub fn save_bot_config(game: String, settings: Value) -> Result<(), String> => bot_config::save_bot_config_sync(&game, settings);
+    pub fn list_bettergi_avatars() -> Result<Vec<bot_config::BetterGiAvatarInfo>, String> => bot_config::list_bettergi_avatars_sync();
+    pub fn list_bettergi_bosses() -> Result<Vec<String>, String> => bot_config::list_bettergi_bosses_sync();
+    pub fn list_bettergi_combat_strategies() -> Result<Vec<bot_config::BetterGiStrategySummary>, String> => bot_config::list_bettergi_combat_strategies_sync();
+    pub fn load_bettergi_combat_strategy(name: String) -> Result<bot_config::BetterGiCombatStrategy, String> => bot_config::load_bettergi_combat_strategy_sync(&name);
+    pub fn save_bettergi_combat_strategy(
+        name: String,
+        raw_text: String,
+        set_active: bool,
+    ) -> Result<bot_config::BetterGiStrategySummary, String> => bot_config::save_bettergi_combat_strategy_sync(&name, &raw_text, set_active);
+    pub fn delete_bettergi_combat_strategy(name: String) -> Result<(), String> => bot_config::delete_bettergi_combat_strategy_sync(&name);
     pub fn get_autostart_status() -> ok AutostartStatus => bot_config::get_autostart_sync();
     pub fn set_autostart(enabled: bool) -> Result<AutostartStatus, String> => bot_config::set_autostart_sync(enabled);
 }

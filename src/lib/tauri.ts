@@ -7,6 +7,9 @@ import type {
   AutostartStatus,
   BackupExportFileResult,
   BackupImportResult,
+  BetterGiAvatarInfo,
+  BetterGiCombatStrategy,
+  BetterGiStrategySummary,
   BotUpdateInfo,
   EnvironmentScan,
   FgoBattlePlan,
@@ -15,6 +18,7 @@ import type {
   GameRuntimeSnapshot,
   HalcyonUpdateInfo,
   LogFileContent,
+  LogSession,
   NodeStateEvent,
   OverrideRecoveryReport,
   PathsConfig,
@@ -41,8 +45,11 @@ export type {
   BackupExportFileResult,
   BackupImportResult,
   BannerPitySummary,
+  BetterGiAvatarInfo,
+  BetterGiCombatStrategy,
   BetterGiOneDragonTask,
   BetterGiSettings,
+  BetterGiStrategySummary,
   BotUpdateInfo,
   DailyPlaytime,
   DependencyItem,
@@ -62,6 +69,7 @@ export type {
   GameRuntimeSnapshot,
   HalcyonUpdateInfo,
   LogFileContent,
+  LogSession,
   MaaEndSettings,
   MaaFgoSettings,
   MaaSettings,
@@ -812,6 +820,9 @@ interface BridgeEnvelope<T> {
 const VERY_LONG_BRIDGE_COMMANDS = new Set([
   "install_dependency",
   "launch_bot_updater",
+  "install_halcyon_update",
+  "install_halcyon",
+  "migrate_legacy_install",
 ]);
 
 const LONG_BRIDGE_COMMANDS = new Set([
@@ -1001,6 +1012,44 @@ export async function readRunLog(path: string): Promise<LogFileContent> {
 
 export async function readBotLog(game: GameId): Promise<LogFileContent> {
   return callBackend<LogFileContent>("read_bot_log", { game });
+}
+
+export async function getLogSessions(
+  game?: string | null,
+  runFile?: string | null
+): Promise<LogSession[]> {
+  return callBackend<LogSession[]>("get_log_sessions", {
+    game: game ?? null,
+    runFile: runFile ?? null,
+  });
+}
+
+export async function exportLogTextToFile(
+  defaultFilename: string,
+  content: string
+): Promise<string | null> {
+  if (!isTauriEnv()) {
+    if (typeof document === "undefined" || typeof URL === "undefined") {
+      return null;
+    }
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    try {
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = defaultFilename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    return defaultFilename;
+  }
+  return callBackend<string | null>("export_log_text_to_file", {
+    defaultFilename,
+    content,
+  });
 }
 
 export async function openAutomationFolder(): Promise<void> {
@@ -1614,6 +1663,40 @@ export async function saveBotConfig(
   settings: unknown
 ): Promise<void> {
   return callBackend<void>("save_bot_config", { game, settings });
+}
+
+export async function listBetterGiAvatars(): Promise<BetterGiAvatarInfo[]> {
+  return callBackend<BetterGiAvatarInfo[]>("list_bettergi_avatars");
+}
+
+export async function listBetterGiBosses(): Promise<string[]> {
+  return callBackend<string[]>("list_bettergi_bosses");
+}
+
+export async function listBetterGiCombatStrategies(): Promise<BetterGiStrategySummary[]> {
+  return callBackend<BetterGiStrategySummary[]>("list_bettergi_combat_strategies");
+}
+
+export async function loadBetterGiCombatStrategy(
+  name: string
+): Promise<BetterGiCombatStrategy> {
+  return callBackend<BetterGiCombatStrategy>("load_bettergi_combat_strategy", { name });
+}
+
+export async function saveBetterGiCombatStrategy(
+  name: string,
+  rawText: string,
+  setActive = false
+): Promise<BetterGiStrategySummary> {
+  return callBackend<BetterGiStrategySummary>("save_bettergi_combat_strategy", {
+    name,
+    rawText,
+    setActive,
+  });
+}
+
+export async function deleteBetterGiCombatStrategy(name: string): Promise<void> {
+  return callBackend<void>("delete_bettergi_combat_strategy", { name });
 }
 
 export async function getAutostartStatus(): Promise<AutostartStatus> {

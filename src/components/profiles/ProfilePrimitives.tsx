@@ -982,7 +982,7 @@ export const PortraitFrame = memo(function PortraitFrame({
     <div
       className={cn(
         "relative overflow-hidden",
-        isPhotoFrame ? "bg-[#131215]" : "bg-[var(--bg-elevated)]",
+        isPhotoFrame ? "bg-[var(--bg-canvas)]" : "bg-[var(--bg-elevated)]",
         variant === "avatar"
           ? shape === "circle"
             ? "rounded-full ring-1 ring-[var(--border-hairline)]"
@@ -1020,8 +1020,8 @@ export const PortraitFrame = memo(function PortraitFrame({
             color: accentColor ?? "var(--text-subtle)",
             background: isPhotoFrame
               ? accentColor
-                ? `radial-gradient(circle at 50% 40%, color-mix(in srgb, ${accentColor} 18%, transparent), #131215 72%)`
-                : "#131215"
+                ? `radial-gradient(circle at 50% 40%, color-mix(in srgb, ${accentColor} 18%, transparent), var(--bg-canvas) 72%)`
+                : "var(--bg-canvas)"
               : accentColor
               ? `radial-gradient(circle at 50% 40%, color-mix(in srgb, ${accentColor} 14%, transparent), var(--bg-elevated) 75%)`
               : "var(--bg-elevated)",
@@ -1033,7 +1033,7 @@ export const PortraitFrame = memo(function PortraitFrame({
       {showScrim && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[#131215]/95 via-[#131215]/45 to-transparent"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[var(--bg-canvas)]/95 via-[var(--bg-canvas)]/45 to-transparent"
         />
       )}
     </div>
@@ -1145,7 +1145,7 @@ export function ProgressionPips({
         {Array.from({ length: max }).map((_, idx) => {
           const lit = idx < clamped;
           const inactiveBorder = onPhoto
-            ? "1px solid rgba(236, 231, 223, 0.32)"
+            ? "1px solid rgba(238, 244, 251, 0.32)"
             : "1px solid var(--border-strong)";
 
           if (shape === "film") {
@@ -1160,7 +1160,7 @@ export function ProgressionPips({
                 style={
                   lit
                     ? { backgroundColor: color }
-                    : { backgroundColor: onPhoto ? "rgba(236,231,223,0.18)" : "var(--bg-hover)" }
+                    : { backgroundColor: onPhoto ? "rgba(238,244,251,0.18)" : "var(--bg-hover)" }
                 }
               />
             );
@@ -1177,7 +1177,7 @@ export function ProgressionPips({
                 style={
                   lit
                     ? { backgroundColor: color }
-                    : { backgroundColor: onPhoto ? "rgba(236,231,223,0.2)" : "var(--bg-hover)" }
+                    : { backgroundColor: onPhoto ? "rgba(238,244,251,0.2)" : "var(--bg-hover)" }
                 }
               />
             );
@@ -1648,9 +1648,9 @@ export function EndgameSquadStrip({
               className="flex min-w-0 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-recessed)]/90 p-1.5"
             >
               <div
-                className="relative h-9 w-9 shrink-0 overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[#131215]"
+                className="relative h-9 w-9 shrink-0 overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
                 style={{
-                  background: `radial-gradient(circle at 50% 85%, color-mix(in srgb, ${accent} 22%, transparent), #131215 72%)`,
+                  background: `radial-gradient(circle at 50% 85%, color-mix(in srgb, ${accent} 22%, transparent), var(--bg-canvas) 72%)`,
                 }}
               >
                 <SafeIcon
@@ -1741,11 +1741,11 @@ export function EndgameSquadStrip({
           >
             <div
               className={cn(
-                "relative overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[#131215]",
+                "relative overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)]",
                 compact ? "h-11 w-11" : "h-12 w-12"
               )}
               style={{
-                background: `radial-gradient(circle at 50% 85%, color-mix(in srgb, ${accent} 22%, transparent), #131215 72%)`,
+                background: `radial-gradient(circle at 50% 85%, color-mix(in srgb, ${accent} 22%, transparent), var(--bg-canvas) 72%)`,
               }}
             >
               <SafeIcon
@@ -1756,7 +1756,7 @@ export function EndgameSquadStrip({
                 className="h-full w-full object-top"
               />
               {m.badge && (
-                <span className="tabular-nums-ui absolute right-0.5 top-0.5 rounded-[4px] bg-[#131215]/84 px-1 py-[0.5px] text-[9px] font-semibold leading-tight text-[#ece7df] ring-1 ring-white/10">
+                <span className="tabular-nums-ui absolute right-0.5 top-0.5 rounded-[4px] bg-[var(--bg-canvas)]/84 px-1 py-[0.5px] text-[9px] font-semibold leading-tight text-[var(--text-primary)] ring-1 ring-white/10">
                   {m.badge}
                 </span>
               )}

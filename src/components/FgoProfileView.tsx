@@ -1256,7 +1256,7 @@ function ChaldeaLinkCard({
         style={{
           background: showDitherTextures
             ? "radial-gradient(520px 240px at 8% 0%, rgba(134, 160, 212, 0.14), transparent 72%)"
-            : "radial-gradient(520px 240px at 8% 0%, rgba(134, 160, 212, 0.11), transparent 70%), linear-gradient(180deg, rgba(255, 248, 235, 0.024) 0%, transparent 48%)",
+            : "radial-gradient(520px 240px at 8% 0%, rgba(134, 160, 212, 0.11), transparent 70%), linear-gradient(180deg, rgba(186, 214, 245, 0.03) 0%, transparent 48%)",
         }}
       />
       <ProfileDitherOverlay
@@ -1842,7 +1842,7 @@ function ServantStageColumn({
           type="button"
           onClick={onOpenArt}
           aria-label="Inspect full Ascension art"
-          className="group/art relative mx-auto block aspect-[512/710] w-full max-w-[252px] overflow-hidden rounded-xl bg-[#131215] text-left ring-1 ring-white/[0.09] shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-strong)]"
+          className="group/art relative mx-auto block aspect-[512/710] w-full max-w-[252px] overflow-hidden rounded-xl bg-[var(--bg-canvas)] text-left ring-1 ring-white/[0.09] shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-strong)]"
         >
           <DirectionalArtPlate
             artKey={artKey}
@@ -1852,7 +1852,7 @@ function ServantStageColumn({
               <span
                 title="Inspect full Ascension art"
                 className={cn(
-                  "absolute right-2.5 top-2.5 z-20 inline-flex h-6 w-6 items-center justify-center rounded-md bg-[#131215]/84 text-[#dcd6cd] opacity-0 ring-1 ring-white/15 group-hover/art:opacity-100 group-focus-visible/art:opacity-100",
+                  "absolute right-2.5 top-2.5 z-20 inline-flex h-6 w-6 items-center justify-center rounded-md bg-[var(--bg-canvas)]/84 text-[var(--text-primary)] opacity-0 ring-1 ring-white/15 group-hover/art:opacity-100 group-focus-visible/art:opacity-100",
                   enableAnimations
                     ? "transition-opacity duration-150"
                     : "transition-none"
@@ -1959,7 +1959,7 @@ function CeArtThumbButton({
       }}
       title="Inspect Craft Essence artwork"
       className={cn(
-        "btn-press group relative shrink-0 overflow-hidden rounded-lg bg-[#131215] ring-1 ring-[var(--border-hairline)]",
+        "btn-press group relative shrink-0 overflow-hidden rounded-lg bg-[var(--bg-canvas)] ring-1 ring-[var(--border-hairline)]",
         sizeClassName
       )}
     >
@@ -4243,7 +4243,7 @@ function SupportSetupTab({
                 focalPosition="50% 14%"
                 topLeftBadge={
                   <span
-                    className="rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10 truncate max-w-[65%]"
+                    className="rounded-[5px] bg-[var(--bg-canvas)]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10 truncate max-w-[65%]"
                     style={{ color: classColor }}
                   >
                     {formatClassName(sv.slot_class || sv.class_name)}
@@ -4251,9 +4251,9 @@ function SupportSetupTab({
                 }
                 topRightBadge={
                   <span
-                    className="tabular-nums-ui rounded-[5px] bg-[#131215]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
+                    className="tabular-nums-ui rounded-[5px] bg-[var(--bg-canvas)]/88 px-1.5 py-0.5 text-[10px] font-semibold leading-none ring-1 ring-white/10"
                     style={{
-                      color: sv.np_level >= 5 ? FGO_GOLD_HEX : "#ece7df",
+                      color: sv.np_level >= 5 ? FGO_GOLD_HEX : "var(--text-primary)",
                     }}
                   >
                     NP{sv.np_level}
@@ -4813,9 +4813,9 @@ const ServantIndexPortraitCard = memo(function ServantIndexPortraitCard({
     >
       {/* Vertical Saint Graph Artwork Bay */}
       <div
-        className="relative aspect-[5/7] w-full overflow-hidden bg-[#131215]"
+        className="relative aspect-[5/7] w-full overflow-hidden bg-[var(--bg-canvas)]"
         style={{
-          background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${rPal.bright} 16%, transparent), #131215 76%)`,
+          background: `radial-gradient(circle at 50% 24%, color-mix(in srgb, ${rPal.bright} 16%, transparent), var(--bg-canvas) 76%)`,
         }}
       >
         <PortraitFrame
@@ -4833,12 +4833,12 @@ const ServantIndexPortraitCard = memo(function ServantIndexPortraitCard({
         {/* Quiet Top Readability Feather */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-11 bg-gradient-to-b from-[#131215]/70 via-[#131215]/25 to-transparent"
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-11 bg-gradient-to-b from-[var(--bg-canvas)]/70 via-[var(--bg-canvas)]/25 to-transparent"
         />
 
         {/* Quiet Top-Left Collection No. & Top-Right Rarity */}
         <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex items-center justify-between gap-1">
-          <span className="tabular-nums-ui text-[10px] font-medium leading-none text-[#ece7df]/85 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+          <span className="tabular-nums-ui text-[10px] font-medium leading-none text-[var(--text-primary)]/85 drop-shadow-[0_1px_2px_rgba(2,4,10,0.88)]">
             No. {entry.collection_no}
           </span>
           <span
@@ -5251,7 +5251,7 @@ function ServantIndexTab({
                     className="surface-card btn-press group flex flex-col overflow-hidden rounded-xl text-left"
                   >
                     <div className="flex items-center gap-2.5 p-2.5">
-                      <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[#131215] ring-1 ring-[var(--border-hairline)]">
+                      <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[var(--bg-canvas)] ring-1 ring-[var(--border-hairline)]">
                         <SafeIcon
                           src={sv.face_url}
                           alt={item.cleanName}

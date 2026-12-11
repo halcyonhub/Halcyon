@@ -1019,6 +1019,7 @@ export function HoyoProfileStudio<TTab extends string, TSort extends string>({
   const [failedBannerUrl, setFailedBannerUrl] = useState<string | null>(null);
   const [spotlightCopied, setSpotlightCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const attemptedAutoHydrateRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     setStudioCharId(null);
@@ -1029,7 +1030,8 @@ export function HoyoProfileStudio<TTab extends string, TSort extends string>({
     setDetailErrors({});
     setFailedBannerUrl(null);
     setVisibleRosterCount(36);
-  }, [profile.player.uid]);
+    attemptedAutoHydrateRef.current.clear();
+  }, [adapter.gameKey, profile.player.uid]);
 
   useEffect(() => {
     return () => {
@@ -1080,8 +1082,17 @@ export function HoyoProfileStudio<TTab extends string, TSort extends string>({
       });
       try {
         const res = await fetchHoyoCharacterDetail(hydrationGame, id);
-        if (res.character) setLoadedDetails((prev) => ({ ...prev, [id]: res.character! }));
-        else if (res.error) setDetailErrors((prev) => ({ ...prev, [id]: res.error! }));
+        if (res.character) {
+          setLoadedDetails((prev) => ({ ...prev, [id]: res.character! }));
+        } else {
+          setDetailErrors((prev) => ({
+            ...prev,
+            [id]:
+              res.error?.trim() ||
+              hydrationFallbackError ||
+              "Character details unavailable from HoYoLAB.",
+          }));
+        }
       } catch (e) {
         setDetailErrors((prev) => ({
           ...prev,
@@ -1117,16 +1128,26 @@ export function HoyoProfileStudio<TTab extends string, TSort extends string>({
 
   const autoHydrateSpotlight = Boolean(adapter.detailHydration?.autoHydrateSpotlight);
   useEffect(() => {
+    if (!autoHydrateSpotlight || !spotlightChar) return;
+    const hydrateKey = `${adapter.gameKey}:${profile.player.uid}:${spotlightChar.id}`;
     if (
-      autoHydrateSpotlight &&
-      spotlightChar &&
       !spotlightChar.detail_loaded &&
       loadingDetailId !== spotlightChar.id &&
-      !detailErrors[spotlightChar.id]
+      !detailErrors[spotlightChar.id] &&
+      !attemptedAutoHydrateRef.current.has(hydrateKey)
     ) {
+      attemptedAutoHydrateRef.current.add(hydrateKey);
       void loadCharacterDetail(spotlightChar.id);
     }
-  }, [autoHydrateSpotlight, spotlightChar, loadingDetailId, detailErrors, loadCharacterDetail]);
+  }, [
+    autoHydrateSpotlight,
+    adapter.gameKey,
+    profile.player.uid,
+    spotlightChar,
+    loadingDetailId,
+    detailErrors,
+    loadCharacterDetail,
+  ]);
 
   const selectSpotlight = useCallback(
     (nextId: number) => {

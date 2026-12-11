@@ -45,7 +45,7 @@ use commands::*;
 use crate::{
     routines::start_routine_internal,
     runner::start_run_internal,
-    web_bridge::AssetResolverFn,
+    web_bridge::{AssetResolverFn, DesktopBridgeHooks},
 };
 use std::collections::HashMap;
 use std::sync::{
@@ -60,7 +60,7 @@ use tauri::{
     Emitter, LogicalSize, Manager, Size, WebviewWindowBuilder, WindowEvent,
 };
 
-const COZY_DARK_WINDOW_BG: Color = Color(0x16, 0x14, 0x12, 0xFF);
+const COZY_DARK_WINDOW_BG: Color = Color(0x0B, 0x0E, 0x14, 0xFF);
 const BACKGROUND_EVENT_POLL_SECS: u64 = 20;
 
 pub(crate) struct WindowBehaviorState {
@@ -448,6 +448,115 @@ fn screenshot_protocol_response(path: &str, query: Option<&str>) -> tauri::http:
         })
 }
 
+/// Run a scheduled/CLI routine (`--run-routine <id>`) headlessly without spawning a second
+/// WebView2 GUI window, wait synchronously for completion, and return a process exit code
+/// (`0` on success, `1` on failure or when another automation run is already active).
+fn run_headless_routine(routine_id: &str) -> i32 {
+    let run_guard = match startup::acquire_automation_run_guard() {
+        Ok(guard) => guard,
+        Err(SingleInstanceError::AlreadyRunning) => {
+            eprintln!(
+                "[Halcyon] Another Halcyon automation run is already active; skipping scheduled routine '{routine_id}'."
+            );
+            return 1;
+        }
+        Err(err) => {
+            eprintln!(
+                "[Halcyon] Warning: could not acquire cross-process automation mutex ({err}); continuing."
+            );
+            SingleInstanceGuard::acquire_with_name(startup::AUTOMATION_RUN_MUTEX_NAME, true)
+                .expect("bypassed guard never fails")
+        }
+    };
+
+    let core = CoreServices::init_headless_routine();
+    let event_rx = core.events.subscribe_desktop();
+
+    let active = match start_routine_internal(
+        core.events.clone(),
+        &core.runner,
+        core.ui_state.clone(),
+        routine_id.to_string(),
+    ) {
+        Ok(info) => info,
+        Err(err) => {
+            eprintln!("[Halcyon] Failed to start routine '{routine_id}': {err}");
+            drop(run_guard);
+            return 1;
+        }
+    };
+
+    println!(
+        "[Halcyon] Running routine '{}' ({})...",
+        active.routine_name, active.routine_id
+    );
+
+    let mut had_failure = false;
+    let mut finished = false;
+    while !finished {
+        match event_rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(CoreEvent::RunnerLog(ev)) => {
+                if ev.stream == "stderr" {
+                    eprintln!("[{}] {}", ev.game, ev.line);
+                } else {
+                    println!("[{}] {}", ev.game, ev.line);
+                }
+            }
+            Ok(CoreEvent::RoutineNodeState(ev)) => {
+                if let Some(detail) = ev.detail {
+                    println!(
+                        "[Routine:{}] {} -> {} ({})",
+                        ev.routine_id, ev.node_id, ev.status, detail
+                    );
+                }
+            }
+            Ok(CoreEvent::RoutineState(ev)) => {
+                if let Some(ref msg) = ev.message {
+                    println!("[Routine] {msg}");
+                }
+                if !ev.running {
+                    had_failure = ev.had_failure;
+                    finished = true;
+                }
+            }
+            Ok(CoreEvent::PowerCountdown(ev)) => {
+                if ev.active {
+                    println!(
+                        "[Routine] Power action '{}' starting ({}s countdown)...",
+                        ev.action, ev.seconds_total
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if core.runner.slot.active_routine().is_none()
+                    && core.runner.slot.active_run().is_none()
+                {
+                    finished = true;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                finished = true;
+            }
+        }
+    }
+
+    let _ = core.ui_state.flush();
+
+    // `run_routine_graph` dispatches the Discord completion webhook on a background thread
+    // immediately after releasing the slot; give it a brief window to finish when enabled.
+    let webhook = crate::discord_webhook::load_config_sync();
+    if webhook.enabled
+        && !webhook.url.trim().is_empty()
+        && (webhook.notify_on_routine_complete || (had_failure && webhook.notify_on_failure))
+    {
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+
+    drop(run_guard);
+    if had_failure { 1 } else { 0 }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cli = CliOptions::parse_env();
@@ -478,6 +587,13 @@ pub fn run() {
     if let StartupMode::UpdateGame(ref target) = cli.mode {
         game_updater::register_ui_state(UiStateStore::open_default());
         let code = game_updater::run_cli_update(target);
+        std::process::exit(code);
+    }
+
+    // Headless routine execution (`--run-routine <id>`) for Task Scheduler / CLI:
+    // runs synchronously without spawning a second WebView2 GUI window and exits cleanly.
+    if let StartupMode::RunRoutine(ref routine_id) = cli.mode {
+        let code = run_headless_routine(routine_id);
         std::process::exit(code);
     }
 
@@ -522,7 +638,6 @@ pub fn run() {
         return;
     }
 
-    let cli_routine_id = cli.run_routine_id.clone();
     let start_in_tray = cli.should_start_in_tray();
     let initial_minimize_to_tray = core.ui_state.get().prefs.minimize_to_tray_on_close;
 
@@ -578,6 +693,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 let mut automation_active = false;
                 let mut auto_hidden_for_run = false;
+                let mut automation_mutex_guard: Option<SingleInstanceGuard> = None;
 
                 let initial_snap = forward_core.game_tracker.snapshot();
                 let mut running_game =
@@ -633,6 +749,10 @@ pub fn run() {
                                             Some(payload.game.clone().unwrap_or_else(|| "All".to_string()));
                                         if !automation_active {
                                             automation_active = true;
+                                            if automation_mutex_guard.is_none() {
+                                                automation_mutex_guard =
+                                                    startup::acquire_automation_run_guard().ok();
+                                            }
                                             if forward_core.ui_state.get().prefs.minimize_to_tray_during_run
                                             {
                                                 if let Some(win) =
@@ -651,6 +771,7 @@ pub fn run() {
                                     } else {
                                         active_run_game = None;
                                         automation_active = false;
+                                        automation_mutex_guard = None;
                                         if auto_hidden_for_run {
                                             auto_hidden_for_run = false;
                                             show_or_recreate_main_window(&forward_handle);
@@ -806,24 +927,18 @@ pub fn run() {
                     .get(lookup.to_string())
                     .map(|asset| (asset.bytes.to_vec(), asset.mime_type.to_string()))
             });
-            web_bridge::register_desktop_bridge(core.clone(), Some(asset_resolver));
+            let exit_handle = app.handle().clone();
+            let tray_handle = app.handle().clone();
+            let bridge_hooks = DesktopBridgeHooks {
+                on_exit: Some(Arc::new(move || exit_app_cleanly(&exit_handle))),
+                on_minimize_to_tray: Some(Arc::new(move |enabled| {
+                    sync_minimize_to_tray_from_prefs(&tray_handle, enabled);
+                })),
+            };
+            web_bridge::register_desktop_bridge(core.clone(), Some(asset_resolver), bridge_hooks);
             if core.ui_state.get().bridge_enabled {
                 std::thread::spawn(|| {
                     web_bridge::ensure_desktop_bridge_running();
-                });
-            }
-
-            // If launched via Task Scheduler (`halcyon.exe --run-routine <id>`), start it automatically
-            if let Some(routine_id) = cli_routine_id {
-                let core_cli = core.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(800));
-                    let _ = start_routine_internal(
-                        core_cli.events.clone(),
-                        &core_cli.runner,
-                        core_cli.ui_state.clone(),
-                        routine_id,
-                    );
                 });
             }
 
@@ -945,6 +1060,8 @@ pub fn run() {
             get_run_history,
             read_run_log,
             read_bot_log,
+            get_log_sessions,
+            export_log_text_to_file,
             read_screenshot_base64,
             capture_desktop_screen_base64,
             list_screenshots,
@@ -962,6 +1079,12 @@ pub fn run() {
             set_schedule,
             get_bot_config,
             save_bot_config,
+            list_bettergi_avatars,
+            list_bettergi_bosses,
+            list_bettergi_combat_strategies,
+            load_bettergi_combat_strategy,
+            save_bettergi_combat_strategy,
+            delete_bettergi_combat_strategy,
             get_autostart_status,
             set_autostart,
             get_hoyolab_status,

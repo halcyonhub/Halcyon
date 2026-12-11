@@ -185,6 +185,21 @@ pub const ALL_BOT_EXES: &[&str] = &[
     "ok-ww.exe",
 ];
 
+/// Union of all automated game executable names used for foreground focus handoff when a
+/// foreground bot window is hidden during multi-game (`"All"`) runs.
+pub const ALL_GAME_EXES: &[&str] = &[
+    "genshinimpact.exe",
+    "yuanshen.exe",
+    "starrail.exe",
+    "zenlesszonezero.exe",
+    "endfield.exe",
+    "arknights.exe",
+    "nikke.exe",
+    "morimens.exe",
+    "client-win64-shipping.exe",
+    "wuthering waves.exe",
+];
+
 /// Exact lookup by canonical Halcyon GameId (e.g. `"GenshinImpact"`).
 pub fn by_id(id: &str) -> Option<&'static GameMeta> {
     GAMES.iter().find(|g| g.id == id)
@@ -239,6 +254,41 @@ pub fn bot_exes_for_game(game: &str) -> &'static [&'static str] {
         .unwrap_or(ALL_BOT_EXES)
 }
 
+/// Game process executable names eligible to receive foreground focus handoff if a foreground
+/// bot window is hidden during automated runs for `game`.
+pub fn process_exes_for_game(game: &str) -> &'static [&'static str] {
+    by_id(game)
+        .map(|g| g.process_exes)
+        .filter(|exes| !exes.is_empty())
+        .unwrap_or(ALL_GAME_EXES)
+}
+
+/// Emulator executable names that host Fate/Grand Order (matches `setup_manager.rs`'s
+/// `$GameExeNamesByGame['FateGrandOrder']`). Used only for foreground focus handoff,
+/// NOT for game playtime tracking (`GameMeta::process_exes` stays empty for FGO so
+/// opening an emulator for another app never falsely counts as FGO playtime).
+pub const FGO_EMULATOR_EXES: &[&str] = &[
+    "MuMuPlayer.exe",
+    "MuMuNxMain.exe",
+    "dnplayer.exe",
+    "HD-Player.exe",
+    "MEmu.exe",
+];
+
+/// Executable names eligible to receive foreground focus handoff when a foreground bot
+/// window is hidden during automated runs for `game`.
+///
+/// For `"FateGrandOrder"`, returns [`FGO_EMULATOR_EXES`] so MaaFgo hands focus back to
+/// the Android emulator hosting FGO without polluting FGO's playtime tracker; all other
+/// games delegate to [`process_exes_for_game`].
+pub fn focus_handoff_exes_for_game(game: &str) -> &'static [&'static str] {
+    if game == "FateGrandOrder" {
+        FGO_EMULATOR_EXES
+    } else {
+        process_exes_for_game(game)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +330,32 @@ mod tests {
         assert_eq!(bot_exes_for_game("GenshinImpact"), &["bettergi.exe"]);
         assert_eq!(bot_exes_for_game("All"), ALL_BOT_EXES);
         assert_eq!(bot_exes_for_game("Morimens"), ALL_BOT_EXES);
+    }
+
+    #[test]
+    fn focus_handoff_exes_uses_fgo_emulators_and_delegates_other_games() {
+        assert_eq!(
+            focus_handoff_exes_for_game("FateGrandOrder"),
+            &[
+                "MuMuPlayer.exe",
+                "MuMuNxMain.exe",
+                "dnplayer.exe",
+                "HD-Player.exe",
+                "MEmu.exe",
+            ]
+        );
+        // Playtime tracking must still see an empty process_exes list for FGO.
+        assert!(by_id("FateGrandOrder").unwrap().process_exes.is_empty());
+
+        assert_eq!(
+            focus_handoff_exes_for_game("GenshinImpact"),
+            process_exes_for_game("GenshinImpact")
+        );
+        assert_eq!(
+            focus_handoff_exes_for_game("StarRail"),
+            &["starrail.exe"]
+        );
+        assert_eq!(focus_handoff_exes_for_game("All"), ALL_GAME_EXES);
+        assert_eq!(focus_handoff_exes_for_game("UnknownGame"), ALL_GAME_EXES);
     }
 }

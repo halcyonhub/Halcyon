@@ -32,6 +32,7 @@ import {
   type WindowSizePreset,
 } from "../lib/preferences";
 import { AboutHalcyonSection } from "./AboutHalcyonSection";
+import { BroomIcon } from "./BroomIcon";
 import { SecretField } from "./SecretField";
 import { SegmentedControl } from "./SegmentedControl";
 import {
@@ -315,6 +316,7 @@ interface SettingsViewProps {
   onChangeShortcut: (id: ShortcutId, binding: ShortcutBinding) => void;
   onResetShortcuts: () => void;
   onOpenUpdates: () => void;
+  halcyonUpdateAvailable?: string | null;
   enabledGames: GameId[];
   onToggleGame: (id: GameId) => void;
   scan: EnvironmentScan | null;
@@ -385,6 +387,7 @@ export function SettingsView({
   onChangeShortcut,
   onResetShortcuts,
   onOpenUpdates,
+  halcyonUpdateAvailable,
   enabledGames,
   onToggleGame,
   scan,
@@ -738,6 +741,15 @@ export function SettingsView({
       active = false;
     };
   }, []);
+
+  // Migrate legacy MB/s-entered speed-limit presets (25/50/100) to true Mbps (200/400/800)
+  // so Rust's RateLimiter::set_limit_mbps (mbps * 1_000_000 / 8) matches the UI labels.
+  useEffect(() => {
+    const legacy = prefs.gameUpdaterSpeedLimitMbps;
+    if (legacy === 25 || legacy === 50 || legacy === 100) {
+      onChangePrefs({ gameUpdaterSpeedLimitMbps: legacy * 8 });
+    }
+  }, [prefs.gameUpdaterSpeedLimitMbps, onChangePrefs]);
   const [searchQuery, setSearchQuery] = useState("");
   const [effectsSubmenuOpen, setEffectsSubmenuOpen] = useState(true);
   type SettingsCategoryId =
@@ -993,9 +1005,9 @@ export function SettingsView({
     },
     {
       key: "checkUpdatesOnLaunch",
-      title: "Check for bot updates on launch",
-      desc: "Quietly checks GitHub Releases in the background on startup and highlights the Updates icon when a new bot release is ready.",
-      keywords: "updates launch startup github check network background",
+      title: "Check for updates on launch",
+      desc: "Quietly checks GitHub Releases in the background on startup and highlights the Updates icon when a new Halcyon or bot release is ready.",
+      keywords: "updates launch startup github check network background halcyon bot",
       value: prefs.checkUpdatesOnLaunch,
     },
     {
@@ -1185,6 +1197,9 @@ export function SettingsView({
   );
   const showGamesSection = matchedGames.length > 0;
 
+  const showAccountsPrivacyBanner = matches(
+    "privacy local token cookie password security data server"
+  );
   const showFolderRow = matches(
     "maintenance automation folder c:\\automation open explorer"
   );
@@ -1193,6 +1208,9 @@ export function SettingsView({
   );
   const showOnboardingRow = matches(
     "maintenance setup wizard replay onboarding welcome"
+  );
+  const showBackupRow = matches(
+    "maintenance backup export import restore json routines settings migrate encrypt passphrase accounts aes"
   );
   const showMigrateRow = matches(
     "maintenance migrate legacy automation c:\\automation c:\\halcyon folder move upgrade"
@@ -1204,6 +1222,7 @@ export function SettingsView({
     showFolderRow ||
     showCleanupRow ||
     showOnboardingRow ||
+    showBackupRow ||
     showMigrateRow ||
     showUninstallRow;
 
@@ -1211,7 +1230,7 @@ export function SettingsView({
     "paths setup prerequisites winget powershell 7-zip git python install bot executable auto-detect folder"
   );
   const showAboutSection = matches(
-    "about halcyon version v0.6.15 connected bots bettergi march7th onedragon maaend maa nikkeautoscript updates"
+    "about halcyon version v0.7.0 connected bots bettergi march7th onedragon maaend maa nikkeautoscript updates"
   );
 
   const isSearching = q.length > 0;
@@ -1230,6 +1249,7 @@ export function SettingsView({
     showWuwaSection ||
     showFgoSection ||
     showArknightsSection ||
+    showAccountsPrivacyBanner ||
     showAutomatedAlertsSection ||
     showWebhookSection ||
     showDiscordRpcSection ||
@@ -1461,7 +1481,7 @@ export function SettingsView({
 
         <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
           <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
-            Halcyon v0.6.15
+            Halcyon v0.7.0
           </span>
         </div>
       </aside>
@@ -2082,25 +2102,44 @@ export function SettingsView({
                 </div>
               )}
               {(!isSearching || showGameUpdaterRow) && (() => {
-                const updaterPrefs = prefs as AppPreferences & {
-                  auto_update_games_before_dailies?: boolean;
-                  game_updater_max_threads?: number;
-                  game_updater_speed_limit_mbps?: number;
-                };
                 const autoUpdateBeforeDailies = Boolean(
-                  updaterPrefs.auto_update_games_before_dailies
+                  prefs.autoUpdateGamesBeforeDailies
                 );
-                const maxThreads = String(
-                  updaterPrefs.game_updater_max_threads ?? 16
-                );
-                const speedLimit = String(
-                  updaterPrefs.game_updater_speed_limit_mbps ?? 0
-                );
-                const patchUpdaterPrefs = (patch: {
-                  auto_update_games_before_dailies?: boolean;
-                  game_updater_max_threads?: number;
-                  game_updater_speed_limit_mbps?: number;
-                }) => onChangePrefs(patch as Partial<AppPreferences>);
+                const maxThreadsNum = prefs.gameUpdaterMaxThreads || 16;
+                const maxThreads = String(maxThreadsNum);
+                const threadOptions = [
+                  { id: "8", label: "8" },
+                  { id: "16", label: "16" },
+                  { id: "24", label: "24" },
+                  { id: "32", label: "32" },
+                ];
+                if (!threadOptions.some((o) => o.id === maxThreads)) {
+                  threadOptions.push({ id: maxThreads, label: maxThreads });
+                }
+
+                const rawSpeedMbps = prefs.gameUpdaterSpeedLimitMbps ?? 0;
+                const normalizedSpeedMbps =
+                  rawSpeedMbps === 25
+                    ? 200
+                    : rawSpeedMbps === 50
+                    ? 400
+                    : rawSpeedMbps === 100
+                    ? 800
+                    : rawSpeedMbps;
+                const speedLimit = String(normalizedSpeedMbps);
+                const speedOptions = [
+                  { id: "0", label: "Unlimited" },
+                  { id: "200", label: "25 MB/s" },
+                  { id: "400", label: "50 MB/s" },
+                  { id: "800", label: "100 MB/s" },
+                ];
+                if (!speedOptions.some((o) => o.id === speedLimit)) {
+                  const approxMBs = Math.max(1, Math.round(normalizedSpeedMbps / 8));
+                  speedOptions.push({
+                    id: speedLimit,
+                    label: `${approxMBs} MB/s`,
+                  });
+                }
 
                 return (
                   <div className="divide-y divide-[var(--border-subtle)]">
@@ -2109,8 +2148,8 @@ export function SettingsView({
                       desc="Automatically checks for and applies native game client patches (Sophon, Kuro CDN, Gryphline) before launching daily automation runs."
                       checked={autoUpdateBeforeDailies}
                       onToggle={() =>
-                        patchUpdaterPrefs({
-                          auto_update_games_before_dailies: !autoUpdateBeforeDailies,
+                        onChangePrefs({
+                          autoUpdateGamesBeforeDailies: !autoUpdateBeforeDailies,
                         })
                       }
                     />
@@ -2129,16 +2168,11 @@ export function SettingsView({
                           variant="primary"
                           value={maxThreads}
                           onChange={(v) =>
-                            patchUpdaterPrefs({
-                              game_updater_max_threads: Number(v) || 16,
+                            onChangePrefs({
+                              gameUpdaterMaxThreads: Number(v) || 16,
                             })
                           }
-                          options={[
-                            { id: "8", label: "8" },
-                            { id: "16", label: "16" },
-                            { id: "24", label: "24" },
-                            { id: "32", label: "32" },
-                          ]}
+                          options={threadOptions}
                         />
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
@@ -2155,16 +2189,11 @@ export function SettingsView({
                           variant="primary"
                           value={speedLimit}
                           onChange={(v) =>
-                            patchUpdaterPrefs({
-                              game_updater_speed_limit_mbps: Number(v) || 0,
+                            onChangePrefs({
+                              gameUpdaterSpeedLimitMbps: Number(v) || 0,
                             })
                           }
-                          options={[
-                            { id: "0", label: "Unlimited" },
-                            { id: "25", label: "25 MB/s" },
-                            { id: "50", label: "50 MB/s" },
-                            { id: "100", label: "100 MB/s" },
-                          ]}
+                          options={speedOptions}
                         />
                       </div>
                     </div>
@@ -2211,7 +2240,7 @@ export function SettingsView({
               showMorimensSection ||
               showWuwaSection ||
               showFgoSection ||
-              matches("privacy local token cookie password security data server")
+              showAccountsPrivacyBanner
           ) && (
             <div className="surface-strip flex items-start gap-3 rounded-xl px-4 py-3.5">
               <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#82be90]/12 text-[#82be90]">
@@ -2942,7 +2971,7 @@ export function SettingsView({
                     onClick={onCleanup}
                     className="btn-press inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-3.5 text-[12.5px] text-[var(--text-primary)] shadow-[inset_0_1px_0_var(--surface-highlight)] hover:bg-[var(--bg-hover)]"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <BroomIcon className="h-3.5 w-3.5" />
                     <span>Clean up</span>
                   </button>
                 </div>
@@ -2969,8 +2998,7 @@ export function SettingsView({
                 </div>
               )}
 
-              {(!isSearching ||
-                matches("backup export import restore json routines settings migrate encrypt passphrase accounts aes")) && (
+              {(!isSearching || showBackupRow) && (
                 <div className="p-5 space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-4">
                     <div className="min-w-0 flex-1">
@@ -3256,6 +3284,7 @@ export function SettingsView({
           {visible("about", showAboutSection) && (
             <AboutHalcyonSection
               scan={scan}
+              halcyonUpdateAvailable={halcyonUpdateAvailable}
               onOpenUpdates={onOpenUpdates}
             />
           )}

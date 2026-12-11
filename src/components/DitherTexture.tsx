@@ -96,6 +96,7 @@ function stampDot(
 
 // Bounded LRU offscreen surface cache so repeated renders / resizes / sidebar switches blit in <1ms
 const DITHER_CACHE_MAX_ENTRIES = 48;
+const RESIZE_DEBOUNCE_MS = 140;
 const ditherSurfaceCache = new Map<string, HTMLCanvasElement>();
 
 function getCachedSurface(key: string): HTMLCanvasElement | undefined {
@@ -149,7 +150,7 @@ function getOrRenderDitherSurface(
   const u32 = new Uint32Array(imageData.data.buffer);
   const rgbBits = isLight
     ? packRgbBits(34, 33, 30)
-    : packRgbBits(231, 229, 224);
+    : packRgbBits(186, 214, 245);
 
   const step = 4;
   const cols = Math.ceil(w / step);
@@ -226,6 +227,8 @@ function DitherTextureInner({ variant, className }: DitherTextureProps) {
 
     let cancelled = false;
     let rafId = 0;
+    let resizeTimer = 0;
+    let hasDrawn = false;
     let lastW = 0;
     let lastH = 0;
     let lastDpr = 0;
@@ -246,6 +249,7 @@ function DitherTextureInner({ variant, className }: DitherTextureProps) {
       lastH = h;
       lastDpr = dpr;
       lastTheme = theme;
+      hasDrawn = true;
 
       const pxW = Math.max(1, Math.floor(w * dpr));
       const pxH = Math.max(1, Math.floor(h * dpr));
@@ -274,9 +278,21 @@ function DitherTextureInner({ variant, className }: DitherTextureProps) {
       });
     };
 
+    const scheduleResizeDraw = () => {
+      if (!hasDrawn) {
+        scheduleDraw();
+        return;
+      }
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = 0;
+        scheduleDraw();
+      }, RESIZE_DEBOUNCE_MS);
+    };
+
     draw();
 
-    const ro = new ResizeObserver(scheduleDraw);
+    const ro = new ResizeObserver(scheduleResizeDraw);
     ro.observe(canvas);
 
     // Redraw whenever data-theme changes on <html>
@@ -288,6 +304,7 @@ function DitherTextureInner({ variant, className }: DitherTextureProps) {
 
     return () => {
       cancelled = true;
+      if (resizeTimer) window.clearTimeout(resizeTimer);
       if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
       mo.disconnect();
@@ -319,7 +336,7 @@ export type PillPatternId =
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace("#", "");
   const n = parseInt(clean, 16);
-  if (Number.isNaN(n)) return [231, 229, 224];
+  if (Number.isNaN(n)) return [186, 214, 245];
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
@@ -550,6 +567,8 @@ function SidebarPillDitherInner({
 
     let cancelled = false;
     let rafId = 0;
+    let resizeTimer = 0;
+    let hasDrawn = false;
     let lastW = 0;
     let lastH = 0;
     let lastDpr = 0;
@@ -570,6 +589,7 @@ function SidebarPillDitherInner({
       lastH = h;
       lastDpr = dpr;
       lastTheme = theme;
+      hasDrawn = true;
 
       const pxW = Math.max(1, Math.floor(w * dpr));
       const pxH = Math.max(1, Math.floor(h * dpr));
@@ -600,8 +620,20 @@ function SidebarPillDitherInner({
       });
     };
 
+    const scheduleResizeDraw = () => {
+      if (!hasDrawn) {
+        scheduleDraw();
+        return;
+      }
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = 0;
+        scheduleDraw();
+      }, RESIZE_DEBOUNCE_MS);
+    };
+
     draw();
-    const ro = new ResizeObserver(scheduleDraw);
+    const ro = new ResizeObserver(scheduleResizeDraw);
     ro.observe(canvas);
     const mo = new MutationObserver(scheduleDraw);
     mo.observe(document.documentElement, {
@@ -610,6 +642,7 @@ function SidebarPillDitherInner({
     });
     return () => {
       cancelled = true;
+      if (resizeTimer) window.clearTimeout(resizeTimer);
       if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
       mo.disconnect();
