@@ -5291,9 +5291,10 @@ pub enum FgoPlanStep {
         slot: u8,                // 1..=3 (frontline)
         skill: u8,               // 1..=3
         target: Option<u8>,      // 1..=3 ally target
+        /// On-screen enemy target (1..=6: 1..=3 single/back row left-to-right, 4..=6 front row left-to-right)
         #[serde(default)]
         #[cfg_attr(test, ts(optional = nullable))]
-        enemy_target: Option<u8>, // 1..=3 on-screen left-to-right
+        enemy_target: Option<u8>,
         /// NP card color change choice (1=Arts, 2=Buster, 3=Quick) -> delegate.tdTypeChanges
         #[serde(default)]
         #[cfg_attr(test, ts(optional = nullable))]
@@ -5306,9 +5307,10 @@ pub enum FgoPlanStep {
     MasterSkill {
         skill: u8,               // 1..=3
         target: Option<u8>,      // 1..=3 ally target
+        /// On-screen enemy target (1..=6: 1..=3 single/back row left-to-right, 4..=6 front row left-to-right)
         #[serde(default)]
         #[cfg_attr(test, ts(optional = nullable))]
-        enemy_target: Option<u8>, // 1..=3 on-screen left-to-right
+        enemy_target: Option<u8>,
     },
     OrderChange {
         front_slot: u8,          // 1..=3
@@ -5322,7 +5324,7 @@ pub struct FgoPlanTurn {
     pub steps: Vec<FgoPlanStep>,
     /// Frontline slot numbers (1..=3) whose Noble Phantasms fire in order this turn
     pub np_slots: Vec<u8>,
-    /// On-screen enemy target (1=Left, 2=Center, 3=Right) for this turn's attack phase
+    /// On-screen enemy target (1..=6: 1..=3 single/back row left-to-right, 4..=6 front row left-to-right) for this turn's attack phase
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub enemy_target: Option<u8>,
@@ -5380,6 +5382,34 @@ fn sanitize_battle_plan_filename(raw: &str, fallback_name: &str) -> Result<Strin
         trimmed
     };
     Ok(format!("{final_stem}.json"))
+}
+
+/// Convert a Chaldea battle-plan `options.enemyTarget` index (`0..=5`) to a Halcyon/MaaFgo
+/// native enemy slot (`1..=6`).
+///
+/// MaaFgo v2.0.49 dual-row mapping (`_CHALDEA_ENEMY_SLOTS = (3, 2, 1, 6, 5, 4)`):
+/// - Single-row / Row 2 (back row, left-to-right): `2 -> 1`, `1 -> 2`, `0 -> 3`
+/// - Row 1 (front row in 6-enemy quests, left-to-right): `5 -> 4`, `4 -> 5`, `3 -> 6`
+fn chaldea_enemy_target_to_slot(raw: u64) -> Option<u8> {
+    match raw {
+        0..=2 => Some(3 - (raw as u8)),
+        3..=5 => Some(9 - (raw as u8)),
+        _ => None,
+    }
+}
+
+/// Convert a Halcyon/MaaFgo native enemy slot (`1..=6`) to a Chaldea battle-plan
+/// `options.enemyTarget` index (`0..=5`).
+///
+/// Inverse of [`chaldea_enemy_target_to_slot`]:
+/// - Single-row / Row 2 (back row, left-to-right): `1 -> 2`, `2 -> 1`, `3 -> 0`
+/// - Row 1 (front row in 6-enemy quests, left-to-right): `4 -> 5`, `5 -> 4`, `6 -> 3`
+fn slot_to_chaldea_enemy_target(slot: u8) -> Option<u8> {
+    match slot {
+        1..=3 => Some(3 - slot),
+        4..=6 => Some(9 - slot),
+        _ => None,
+    }
 }
 
 fn parse_chaldea_plan_json(file_name: &str, raw: &Value) -> FgoBattlePlan {
@@ -5509,13 +5539,11 @@ fn parse_chaldea_plan_json(file_name: &str, raw: &Value) -> FgoBattlePlan {
                     .and_then(|v| v.as_u64())
                     .filter(|&t| t <= 2)
                     .map(|t| (t as u8) + 1);
-                // Chaldea enemyTarget is right-to-left 0..2; on-screen left-to-right is 3 - raw (1..=3)
                 let enemy_target = obj
                     .get("options")
                     .and_then(|o| o.get("enemyTarget"))
                     .and_then(|v| v.as_u64())
-                    .filter(|&t| t <= 2)
-                    .map(|t| 3 - (t as u8));
+                    .and_then(chaldea_enemy_target_to_slot);
                 let choice_meta = halcyon_step_choices
                     .and_then(|m| m.get(&act_idx.to_string()))
                     .and_then(|v| v.as_object());
@@ -5560,8 +5588,7 @@ fn parse_chaldea_plan_json(file_name: &str, raw: &Value) -> FgoBattlePlan {
                     .get("options")
                     .and_then(|o| o.get("enemyTarget"))
                     .and_then(|v| v.as_u64())
-                    .filter(|&t| t <= 2)
-                    .map(|t| 3 - (t as u8));
+                    .and_then(chaldea_enemy_target_to_slot);
                 if let Some(attacks) = obj.get("attacks").and_then(|v| v.as_array()) {
                     for card in attacks {
                         if card.get("isTD").and_then(|v| v.as_bool()) == Some(true) {
@@ -5689,12 +5716,7 @@ pub fn load_fgo_battle_plan_sync(file_name: String) -> Result<FgoBattlePlan, Str
     Ok(parse_chaldea_plan_json(&safe, &val))
 }
 
-pub fn save_fgo_battle_plan_sync(plan: FgoBattlePlan) -> Result<FgoBattlePlanSummary, String> {
-    let dir = resolve_maafgo_battle_dir();
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("Failed to create MaaFgo Battle folder: {e}"))?;
-    let safe_file = sanitize_battle_plan_filename(&plan.file_name, &plan.name)?;
-
+fn serialize_chaldea_plan_json(plan: &FgoBattlePlan) -> (Value, usize, usize) {
     let mut on_field: Vec<Value> = Vec::with_capacity(3);
     let mut backup: Vec<Value> = Vec::with_capacity(3);
     let mut halcyon_slots: Vec<Value> = Vec::with_capacity(6);
@@ -5771,10 +5793,8 @@ pub fn save_fgo_battle_plan_sync(plan: FgoBattlePlan) -> Result<FgoBattlePlanSum
                             opts.insert("playerTarget".to_string(), json!(t - 1));
                         }
                     }
-                    if let Some(e) = enemy_target {
-                        if (1..=3).contains(e) {
-                            opts.insert("enemyTarget".to_string(), json!(3 - e));
-                        }
+                    if let Some(raw) = enemy_target.and_then(slot_to_chaldea_enemy_target) {
+                        opts.insert("enemyTarget".to_string(), json!(raw));
                     }
                     if !opts.is_empty() {
                         act["options"] = Value::Object(opts);
@@ -5812,10 +5832,8 @@ pub fn save_fgo_battle_plan_sync(plan: FgoBattlePlan) -> Result<FgoBattlePlanSum
                             opts.insert("playerTarget".to_string(), json!(t - 1));
                         }
                     }
-                    if let Some(e) = enemy_target {
-                        if (1..=3).contains(e) {
-                            opts.insert("enemyTarget".to_string(), json!(3 - e));
-                        }
+                    if let Some(raw) = enemy_target.and_then(slot_to_chaldea_enemy_target) {
+                        opts.insert("enemyTarget".to_string(), json!(raw));
                     }
                     if !opts.is_empty() {
                         act["options"] = Value::Object(opts);
@@ -5852,10 +5870,8 @@ pub fn save_fgo_battle_plan_sync(plan: FgoBattlePlan) -> Result<FgoBattlePlanSum
             "type": "attack",
             "attacks": attacks,
         });
-        if let Some(e) = turn.enemy_target {
-            if (1..=3).contains(&e) {
-                atk_act["options"] = json!({ "enemyTarget": 3 - e });
-            }
+        if let Some(raw) = turn.enemy_target.and_then(slot_to_chaldea_enemy_target) {
+            atk_act["options"] = json!({ "enemyTarget": raw });
         }
         actions.push(atk_act);
     }
@@ -5916,6 +5932,17 @@ pub fn save_fgo_battle_plan_sync(plan: FgoBattlePlan) -> Result<FgoBattlePlanSum
     if !delegate_obj.is_empty() {
         doc["delegate"] = Value::Object(delegate_obj);
     }
+
+    (doc, total_skills, total_nps)
+}
+
+pub fn save_fgo_battle_plan_sync(plan: FgoBattlePlan) -> Result<FgoBattlePlanSummary, String> {
+    let dir = resolve_maafgo_battle_dir();
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create MaaFgo Battle folder: {e}"))?;
+    let safe_file = sanitize_battle_plan_filename(&plan.file_name, &plan.name)?;
+
+    let (doc, total_skills, total_nps) = serialize_chaldea_plan_json(&plan);
 
     let path = dir.join(&safe_file);
     let out = serde_json::to_string_pretty(&doc)
@@ -8185,5 +8212,173 @@ mod yaml_tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maafgo_v2049_chaldea_enemy_target_mapping_all_six_slots() {
+        // Exact MaaFgo v2.0.49 mapping: _CHALDEA_ENEMY_SLOTS = (3, 2, 1, 6, 5, 4)
+        let pairs: [(u64, u8); 6] = [
+            (2, 1), // Back Left / Single Left
+            (1, 2), // Back Center / Single Center
+            (0, 3), // Back Right / Single Right
+            (5, 4), // Front Left
+            (4, 5), // Front Center
+            (3, 6), // Front Right
+        ];
+        for (chaldea_raw, slot) in pairs {
+            assert_eq!(
+                chaldea_enemy_target_to_slot(chaldea_raw),
+                Some(slot),
+                "chaldea raw {chaldea_raw} -> slot {slot}"
+            );
+            assert_eq!(
+                slot_to_chaldea_enemy_target(slot),
+                Some(chaldea_raw as u8),
+                "slot {slot} -> chaldea raw {chaldea_raw}"
+            );
+        }
+
+        // Reject out-of-range values
+        assert_eq!(chaldea_enemy_target_to_slot(6), None);
+        assert_eq!(chaldea_enemy_target_to_slot(99), None);
+        assert_eq!(chaldea_enemy_target_to_slot(u64::MAX), None);
+        assert_eq!(slot_to_chaldea_enemy_target(0), None);
+        assert_eq!(slot_to_chaldea_enemy_target(7), None);
+        assert_eq!(slot_to_chaldea_enemy_target(u8::MAX), None);
+    }
+
+    #[test]
+    fn maafgo_v2049_chaldea_plan_roundtrip_six_enemy_targets() {
+        // Build a 6-turn plan exercising slots 1..=6 on ServantSkill, MasterSkill, and turn attack
+        let expected_raw: [u8; 6] = [2, 1, 0, 5, 4, 3];
+        let turns: Vec<FgoPlanTurn> = (1u8..=6)
+            .map(|slot| FgoPlanTurn {
+                steps: vec![
+                    FgoPlanStep::ServantSkill {
+                        slot: 1,
+                        skill: 1,
+                        target: Some(1),
+                        enemy_target: Some(slot),
+                        np_type_choice: None,
+                        skill_choice: None,
+                    },
+                    FgoPlanStep::MasterSkill {
+                        skill: 2,
+                        target: None,
+                        enemy_target: Some(slot),
+                    },
+                ],
+                np_slots: vec![1],
+                enemy_target: Some(slot),
+            })
+            .collect();
+
+        let plan = FgoBattlePlan {
+            file_name: "six-enemy.json".to_string(),
+            name: "6-Enemy Test".to_string(),
+            mystic_code_id: 210,
+            slots: vec![None; 6],
+            turns,
+            card_strategy: "balanced".to_string(),
+            fill_priority: "chain".to_string(),
+            preferred_dps_slot: "auto".to_string(),
+            auto_servant_skills: true,
+            max_turns: 40,
+        };
+
+        let (doc, total_skills, total_nps) = serialize_chaldea_plan_json(&plan);
+        assert_eq!(total_skills, 12);
+        assert_eq!(total_nps, 6);
+
+        let actions = doc["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 18); // 3 actions per turn * 6 turns
+        for (turn_idx, &raw_expected) in expected_raw.iter().enumerate() {
+            let base = turn_idx * 3;
+            assert_eq!(actions[base]["options"]["enemyTarget"], json!(raw_expected));
+            assert_eq!(actions[base + 1]["options"]["enemyTarget"], json!(raw_expected));
+            assert_eq!(actions[base + 2]["options"]["enemyTarget"], json!(raw_expected));
+        }
+
+        let parsed = parse_chaldea_plan_json("six-enemy.json", &doc);
+        assert_eq!(parsed.turns.len(), 6);
+        for (idx, turn) in parsed.turns.iter().enumerate() {
+            let expected_slot = (idx as u8) + 1;
+            assert_eq!(turn.enemy_target, Some(expected_slot));
+            assert_eq!(turn.steps.len(), 2);
+            match &turn.steps[0] {
+                FgoPlanStep::ServantSkill { enemy_target, .. } => {
+                    assert_eq!(*enemy_target, Some(expected_slot));
+                }
+                other => panic!("expected ServantSkill, got {other:?}"),
+            }
+            match &turn.steps[1] {
+                FgoPlanStep::MasterSkill { enemy_target, .. } => {
+                    assert_eq!(*enemy_target, Some(expected_slot));
+                }
+                other => panic!("expected MasterSkill, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn maafgo_v2049_chaldea_plan_rejects_out_of_range_enemy_targets() {
+        // Parsing rejects out-of-range raw enemyTarget values (>= 6 or negative)
+        let raw_doc = json!({
+            "team": { "name": "Invalid Targets" },
+            "actions": [
+                { "type": "skill", "svt": 0, "skill": 0, "options": { "enemyTarget": 6 } },
+                { "type": "skill", "skill": 0, "options": { "enemyTarget": -1 } },
+                { "type": "attack", "attacks": [{ "isAuto": true }], "options": { "enemyTarget": 99 } }
+            ]
+        });
+        let parsed = parse_chaldea_plan_json("invalid.json", &raw_doc);
+        assert_eq!(parsed.turns.len(), 1);
+        assert_eq!(parsed.turns[0].enemy_target, None);
+        assert_eq!(parsed.turns[0].steps.len(), 2);
+        match &parsed.turns[0].steps[0] {
+            FgoPlanStep::ServantSkill { enemy_target, .. } => assert_eq!(*enemy_target, None),
+            other => panic!("expected ServantSkill, got {other:?}"),
+        }
+        match &parsed.turns[0].steps[1] {
+            FgoPlanStep::MasterSkill { enemy_target, .. } => assert_eq!(*enemy_target, None),
+            other => panic!("expected MasterSkill, got {other:?}"),
+        }
+
+        // Serializing omits enemyTarget when slot is 0 or > 6
+        let bad_plan = FgoBattlePlan {
+            file_name: "bad.json".to_string(),
+            name: "Bad Slots".to_string(),
+            mystic_code_id: 210,
+            slots: vec![None; 6],
+            turns: vec![FgoPlanTurn {
+                steps: vec![
+                    FgoPlanStep::ServantSkill {
+                        slot: 1,
+                        skill: 1,
+                        target: None,
+                        enemy_target: Some(0),
+                        np_type_choice: None,
+                        skill_choice: None,
+                    },
+                    FgoPlanStep::MasterSkill {
+                        skill: 1,
+                        target: None,
+                        enemy_target: Some(7),
+                    },
+                ],
+                np_slots: vec![],
+                enemy_target: Some(7),
+            }],
+            card_strategy: "balanced".to_string(),
+            fill_priority: "chain".to_string(),
+            preferred_dps_slot: "auto".to_string(),
+            auto_servant_skills: true,
+            max_turns: 40,
+        };
+        let (doc, _, _) = serialize_chaldea_plan_json(&bad_plan);
+        let actions = doc["actions"].as_array().unwrap();
+        assert!(actions[0].get("options").is_none());
+        assert!(actions[1].get("options").is_none());
+        assert!(actions[2].get("options").is_none());
     }
 }
