@@ -194,7 +194,12 @@ export function AppV2() {
           >
             {/* Chapter 0: Open-Sky Aurora Hero + Live Halcyon Desktop Showcase */}
             <SectionBoundary label="Hero showcase">
-              <ObservatoryHero downloadUrl={downloadUrl} />
+              <ObservatoryHero
+                downloadUrl={downloadUrl}
+                exeSize={exeSize}
+                msiUrl={msiUrl}
+                releaseNotesUrl={releaseNotesUrl}
+              />
             </SectionBoundary>
 
             {/* Chapter 1: Moving 9-Game Marquee Carousel */}

@@ -17,6 +17,7 @@
   /* Crisp architectural shadows (cuts Skia Graphite Gaussian blur kernel area ~10x vs 100px blurs) */
   --surface-shadow: 0 12px 28px -10px rgba(3, 5, 12, 0.56);
   --hero-frame-shadow: 0 18px 40px -14px rgba(2, 4, 10, 0.62);
+  --hero-medallion-shadow: 0 12px 32px -8px rgba(2, 4, 10, 0.65);
 }
 
 [data-theme="light"] {
@@ -29,6 +30,7 @@
   --text-subtle: #526178;
   --surface-shadow: 0 10px 24px -10px rgba(15, 23, 42, 0.12);
   --hero-frame-shadow: 0 16px 36px -14px rgba(15, 23, 42, 0.14);
+  --hero-medallion-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.14);
 }
 
 /* Monumental hero display type matching Halcyon's Cabinet Grotesk rhythm */
@@ -52,4 +54,26 @@
 .app-slice,
 .surface-card {
   contain: layout style;
+}
+
+/* Subtle GPU float for decorative hero game emblem medallions (zero JS overhead) */
+@keyframes heroOrbitFloat {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(var(--orbit-tilt, 0deg));
+  }
+  50% {
+    transform: translate3d(0, var(--orbit-drift, -6px), 0) rotate(var(--orbit-tilt, 0deg));
+  }
+}
+
+.hero-orbit-float {
+  transform: rotate(var(--orbit-tilt, 0deg));
+  animation: heroOrbitFloat var(--orbit-dur, 8s) ease-in-out var(--orbit-delay, 0s) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-orbit-float {
+    animation: none !important;
+  }
 }
