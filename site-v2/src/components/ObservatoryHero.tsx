@@ -32,7 +32,7 @@ export function ObservatoryHero({ downloadUrl }: ObservatoryHeroProps) {
       aria-labelledby="obs-hero-heading"
       className="relative z-10 overflow-hidden"
     >
-      <div className="relative z-10 mx-auto max-w-[1320px] px-5 pt-24 pb-12 sm:px-8 sm:pt-28 sm:pb-16 lg:px-10 lg:pt-28 lg:pb-18 xl:px-12">
+      <div className="relative z-10 mx-auto max-w-[1320px] px-5 pt-28 pb-12 sm:px-8 sm:pt-36 sm:pb-16 lg:px-10 lg:pt-40 lg:pb-20 xl:px-12 xl:pt-44">
         {/* Centered monumental editorial composition */}
         <div className="relative mx-auto flex max-w-[820px] flex-col items-center text-center">
           <ReadingVeil strength="standard" className="-inset-x-28 -inset-y-18" />
@@ -57,14 +57,14 @@ export function ObservatoryHero({ downloadUrl }: ObservatoryHeroProps) {
           </h1>
 
           <p
-            className="hero-rise v2-readable-text mt-4 max-w-[46ch] text-balance text-[16px] leading-[1.58] text-[var(--text-secondary)] sm:text-[17.5px]"
+            className="hero-rise v2-readable-text mt-5 max-w-[46ch] text-balance text-[16px] leading-[1.58] text-[var(--text-secondary)] sm:text-[17.5px]"
             style={{ "--enter-delay": "140ms" } as CSSProperties}
           >
             Overnight daily bots, pre-launch graphics, and live stamina across nine worlds.
           </p>
 
           <div
-            className="hero-rise mt-6 flex flex-wrap items-center justify-center gap-3"
+            className="hero-rise mt-8 flex flex-wrap items-center justify-center gap-3"
             style={{ "--enter-delay": "195ms" } as CSSProperties}
           >
             <TactileDownloadButton href={downloadUrl} />
@@ -74,7 +74,7 @@ export function ObservatoryHero({ downloadUrl }: ObservatoryHeroProps) {
         {/* Live Halcyon Desktop Window with compact centered screen switcher */}
         <div
           id="hub"
-          className="hero-stage-in relative z-10 mt-9 lg:mt-10"
+          className="hero-stage-in relative z-10 mx-auto mt-16 max-w-[1220px] sm:mt-20 lg:mt-24 xl:mt-28"
           style={{ "--enter-delay": "250ms" } as CSSProperties}
         >
           <div className="mb-4 flex justify-center">
