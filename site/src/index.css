@@ -607,29 +607,17 @@ h2,
   animation: pixelPulse 0.9s ease-in-out infinite both;
 }
 
-.marquee-mask {
-  mask-image: linear-gradient(to right, rgba(0, 0, 0, 0) 0%, rgb(0, 0, 0) 14px, rgb(0, 0, 0) calc(100% - 14px), rgba(0, 0, 0, 0) 100%);
-  -webkit-mask-image: linear-gradient(to right, rgba(0, 0, 0, 0) 0%, rgb(0, 0, 0) 14px, rgb(0, 0, 0) calc(100% - 14px), rgba(0, 0, 0, 0) 100%);
-}
-
-@media (min-width: 640px) {
-  .marquee-mask {
-    mask-image: linear-gradient(to right, rgba(0, 0, 0, 0) 0%, rgb(0, 0, 0) 84px, rgb(0, 0, 0) calc(100% - 84px), rgba(0, 0, 0, 0) 100%);
-    -webkit-mask-image: linear-gradient(to right, rgba(0, 0, 0, 0) 0%, rgb(0, 0, 0) 84px, rgb(0, 0, 0) calc(100% - 84px), rgba(0, 0, 0, 0) 100%);
-  }
-}
-
-/* Gallery sibling focus dimming for the Games marquee (hover-capable pointers only) */
+/* Gallery sibling focus dimming for the Games marquee (intentional card hover only) */
 @media (hover: hover) and (pointer: fine) {
-  .marquee-gallery:hover .marquee-card:not(:hover) {
+  .marquee-gallery[data-card-hover="true"] .marquee-card:not(:hover) {
     opacity: 0.72;
   }
-  .marquee-gallery .marquee-card:hover {
+  .marquee-gallery[data-card-hover="true"] .marquee-card:hover {
     transform: translateY(-4px);
     border-color: var(--border-strong);
     box-shadow: 0 26px 54px -20px rgba(3, 6, 16, 0.9), 0 0 0 1px rgba(143, 211, 255, 0.16);
   }
-  [data-theme="light"] .marquee-gallery .marquee-card:hover {
+  [data-theme="light"] .marquee-gallery[data-card-hover="true"] .marquee-card:hover {
     box-shadow: 0 22px 44px -18px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(40, 87, 200, 0.22);
   }
 }

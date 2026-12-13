@@ -105,24 +105,19 @@ const GameMarqueeCard = memo(function GameMarqueeCard({
         const spot = spotRef.current;
         const pt = spotPointRef.current;
         if (!spot || !pt) return;
+        if (spot.style.display !== "block") {
+          spot.style.display = "block";
+        }
         spot.style.transform = `translate3d(${(pt.x - CARD_SHEEN_HALF).toFixed(1)}px, ${(pt.y - CARD_SHEEN_HALF).toFixed(1)}px, 0)`;
         spot.style.opacity = "1";
       });
     }
   };
 
-  const handleEnter = (e: React.PointerEvent<HTMLAnchorElement>) => {
-    if (e.pointerType !== "mouse" || reducedMotion) return;
-    captureCardPos();
-    scheduleSpot(e.clientX, e.clientY);
-  };
+  const isIntentionalHover = () =>
+    cardRef.current?.closest(".marquee-gallery")?.getAttribute("data-card-hover") === "true";
 
-  const handleMove = (e: React.PointerEvent<HTMLAnchorElement>) => {
-    if (e.pointerType !== "mouse" || reducedMotion) return;
-    scheduleSpot(e.clientX, e.clientY);
-  };
-
-  const handleLeave = () => {
+  const hideSpot = () => {
     cardPosRef.current = null;
     if (spotRafRef.current) {
       cancelAnimationFrame(spotRafRef.current);
@@ -130,7 +125,28 @@ const GameMarqueeCard = memo(function GameMarqueeCard({
     }
     if (spotRef.current) {
       spotRef.current.style.opacity = "0";
+      spotRef.current.style.display = "none";
     }
+  };
+
+  const handleEnter = (e: React.PointerEvent<HTMLAnchorElement>) => {
+    if (e.pointerType !== "mouse" || reducedMotion) return;
+    if (!isIntentionalHover()) return;
+    captureCardPos();
+    scheduleSpot(e.clientX, e.clientY);
+  };
+
+  const handleMove = (e: React.PointerEvent<HTMLAnchorElement>) => {
+    if (e.pointerType !== "mouse" || reducedMotion) return;
+    if (!isIntentionalHover()) {
+      hideSpot();
+      return;
+    }
+    scheduleSpot(e.clientX, e.clientY);
+  };
+
+  const handleLeave = () => {
+    hideSpot();
   };
 
   return (
@@ -145,14 +161,16 @@ const GameMarqueeCard = memo(function GameMarqueeCard({
         onSelect?.(game.id, e);
       }}
       draggable={false}
-      className="marquee-card group relative flex h-full w-[312px] shrink-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] transition-[border-color,background-color,transform,opacity,box-shadow] duration-300 ease-out hover:-translate-y-1 hover:border-[var(--border-strong)] sm:w-[376px]"
+      style={{ contain: "layout paint style" }}
+      className="marquee-card group relative flex h-full w-[312px] shrink-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] transition-[border-color,transform,opacity] duration-200 ease-out sm:w-[376px]"
     >
-      {/* Pointer-tracking spotlight sheen (GPU translate3d, zero gradient repaints) */}
+      {/* Pointer-tracking spotlight sheen (hidden off-hover to keep 18 gradient layers out of Chromium's paint tree) */}
       <div
         ref={spotRef}
         aria-hidden="true"
-        className="pointer-events-none absolute top-0 left-0 z-10 opacity-0 transition-opacity duration-300"
+        className="pointer-events-none absolute top-0 left-0 z-10 opacity-0 transition-opacity duration-200"
         style={{
+          display: "none",
           width: CARD_SHEEN_SIZE,
           height: CARD_SHEEN_SIZE,
           background:
@@ -280,6 +298,9 @@ export function GamesShowcase({
     let setWidth = Math.max(1, firstSet.offsetWidth);
     let hovered = false;
     let leaveGraceTimer = 0;
+    let lastScrollTs = -1e9;
+    let lastMouseX = Number.NaN;
+    let lastMouseY = Number.NaN;
     let pointerDown = false;
     let activePointerId = -1;
     let dragging = false;
@@ -301,12 +322,19 @@ export function GamesShowcase({
       while (offset > 0) offset -= setWidth;
     };
 
+    const clearCardHover = () => {
+      window.clearTimeout(leaveGraceTimer);
+      leaveGraceTimer = 0;
+      hovered = false;
+      delete viewport.dataset.cardHover;
+    };
+
     const tick = (now: number) => {
       if (!inView || document.hidden || reduced || dragging) {
         rafId = 0;
         return;
       }
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      const dt = Math.min(0.033, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
 
       const stepping = Math.abs(pendingStep) > 0.25;
@@ -335,7 +363,7 @@ export function GamesShowcase({
       offset -= velocity * dt;
       wrapOffset();
       trackOffsetRef.current = offset;
-      track.style.transform = `translate3d(${offset.toFixed(2)}px, 0, 0)`;
+      track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
 
       rafId = requestAnimationFrame(tick);
     };
@@ -364,37 +392,76 @@ export function GamesShowcase({
         offset -= dir * stepPx;
         wrapOffset();
         trackOffsetRef.current = offset;
-        track.style.transform = `translate3d(${offset.toFixed(2)}px, 0, 0)`;
+        track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
         return;
       }
       pendingStep -= dir * stepPx;
       startLoop();
     };
 
-    const onPointerEnter = (e: PointerEvent) => {
-      if (e.pointerType !== "mouse") return;
-      window.clearTimeout(leaveGraceTimer);
-      hovered = true;
+    const onWindowScroll = () => {
+      lastScrollTs = performance.now();
+      clearCardHover();
+      startLoop();
     };
+
+    const onViewportPointerMove = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse" || pointerDown) return;
+      const now = performance.now();
+      if (now - lastScrollTs < 280) {
+        lastMouseX = e.clientX;
+        lastMouseY = e.clientY;
+        return;
+      }
+      const prevX = lastMouseX;
+      const prevY = lastMouseY;
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+      if (Number.isNaN(prevX) || Math.hypot(e.clientX - prevX, e.clientY - prevY) <= 3) {
+        return;
+      }
+      const overCard = Boolean((e.target as Element | null)?.closest?.(".marquee-card"));
+      if (overCard) {
+        window.clearTimeout(leaveGraceTimer);
+        leaveGraceTimer = 0;
+        hovered = true;
+        viewport.dataset.cardHover = "true";
+      } else if (hovered) {
+        window.clearTimeout(leaveGraceTimer);
+        leaveGraceTimer = window.setTimeout(() => {
+          hovered = false;
+          delete viewport.dataset.cardHover;
+          startLoop();
+        }, 180);
+      }
+    };
+
     const onPointerLeave = (e: PointerEvent) => {
       if (e.pointerType !== "mouse") return;
-      // 260ms Coyote Time grace so grazing a card edge right before clicking never jolts it away
+      lastMouseX = Number.NaN;
+      lastMouseY = Number.NaN;
       window.clearTimeout(leaveGraceTimer);
       leaveGraceTimer = window.setTimeout(() => {
         hovered = false;
+        delete viewport.dataset.cardHover;
         startLoop();
-      }, 260);
+      }, 180);
     };
+
     const onFocusIn = () => {
       window.clearTimeout(leaveGraceTimer);
+      leaveGraceTimer = 0;
       hovered = true;
+      viewport.dataset.cardHover = "true";
     };
+
     const onFocusOut = () => {
       window.clearTimeout(leaveGraceTimer);
       leaveGraceTimer = window.setTimeout(() => {
         hovered = false;
+        delete viewport.dataset.cardHover;
         startLoop();
-      }, 260);
+      }, 180);
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -402,7 +469,9 @@ export function GamesShowcase({
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0) {
         velocity = Math.max(-460, Math.min(460, velocity + e.deltaX * 2.2));
         startLoop();
-      } else if (!hovered && !pointerDown) {
+      } else {
+        lastScrollTs = performance.now();
+        clearCardHover();
         startLoop();
       }
     };
@@ -451,7 +520,7 @@ export function GamesShowcase({
       dragVel = dragVel * 0.4 + instantVel * 0.6;
       wrapOffset();
       trackOffsetRef.current = offset;
-      track.style.transform = `translate3d(${offset.toFixed(2)}px, 0, 0)`;
+      track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
     };
 
     const onPointerEnd = (e: PointerEvent) => {
@@ -476,7 +545,7 @@ export function GamesShowcase({
           offset = computeInitialOffset(setWidth, window.innerWidth);
           wrapOffset();
           trackOffsetRef.current = offset;
-          track.style.transform = `translate3d(${offset.toFixed(2)}px, 0, 0)`;
+          track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
         } else {
           wrapOffset();
         }
@@ -511,12 +580,13 @@ export function GamesShowcase({
       if (!document.hidden) startLoop();
     };
 
-    viewport.addEventListener("pointerenter", onPointerEnter);
+    viewport.addEventListener("pointermove", onViewportPointerMove, { passive: true, capture: true });
     viewport.addEventListener("pointerleave", onPointerLeave);
     viewport.addEventListener("focusin", onFocusIn);
     viewport.addEventListener("focusout", onFocusOut);
     viewport.addEventListener("wheel", onWheel, { passive: true });
     viewport.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("scroll", onWindowScroll, { passive: true });
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerup", onPointerEnd, { passive: true });
     window.addEventListener("pointercancel", onPointerEnd, { passive: true });
@@ -539,7 +609,7 @@ export function GamesShowcase({
         offset = computeInitialOffset(setWidth, w);
         wrapOffset();
         trackOffsetRef.current = offset;
-        track.style.transform = `translate3d(${offset.toFixed(2)}px, 0, 0)`;
+        track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
       }
       startLoop();
     };
@@ -554,21 +624,22 @@ export function GamesShowcase({
       offset = computeInitialOffset(setWidth, lastViewportWidth);
       wrapOffset();
       trackOffsetRef.current = offset;
-      track.style.transform = `translate3d(${offset.toFixed(2)}px, 0, 0)`;
+      track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
     }
 
     return () => {
       stepMarqueeRef.current = null;
       cancelAnimationFrame(rafId);
-      window.clearTimeout(leaveGraceTimer);
+      clearCardHover();
       ro.disconnect();
       io.disconnect();
-      viewport.removeEventListener("pointerenter", onPointerEnter);
+      viewport.removeEventListener("pointermove", onViewportPointerMove, true);
       viewport.removeEventListener("pointerleave", onPointerLeave);
       viewport.removeEventListener("focusin", onFocusIn);
       viewport.removeEventListener("focusout", onFocusOut);
       viewport.removeEventListener("wheel", onWheel);
       viewport.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("scroll", onWindowScroll);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerEnd);
       window.removeEventListener("pointercancel", onPointerEnd);
@@ -642,14 +713,14 @@ export function GamesShowcase({
         </div>
       </ScrollReveal>
 
-      {/* Full-bleed physics-damped infinite marquee on desktop and mobile (no nested ScrollReveal layer over will-change track) */}
+      {/* Full-bleed physics-damped infinite marquee on desktop and mobile (edge fade overlays avoid per-frame full-strip alpha masking) */}
       <div
         ref={viewportRef}
-        className="marquee-mask marquee-gallery mt-7 w-full touch-pan-y overflow-hidden py-3 select-none sm:mt-9 lg:mt-10"
+        className="marquee-gallery relative mt-7 w-full touch-pan-y overflow-hidden py-3 select-none sm:mt-9 lg:mt-10"
       >
         <div
           ref={trackRef}
-          className="flex w-max cursor-grab will-change-transform"
+          className="flex w-max cursor-grab will-change-transform [backface-visibility:hidden]"
         >
           {LOOP_SETS.map((setIdx) => (
             <div
@@ -672,6 +743,20 @@ export function GamesShowcase({
             </div>
           ))}
         </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-0 z-30 w-8 sm:w-16"
+          style={{
+            background: "linear-gradient(to right, var(--bg-canvas) 0%, transparent 100%)",
+          }}
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 z-30 w-8 sm:w-16"
+          style={{
+            background: "linear-gradient(to left, var(--bg-canvas) 0%, transparent 100%)",
+          }}
+        />
       </div>
     </section>
   );

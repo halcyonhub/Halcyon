@@ -548,6 +548,8 @@ export function GlobalAsciiAurora() {
     let cellPxW = 12;
     let cellPxH = 15;
     let tierAtlas2d: HTMLCanvasElement | null = null;
+    let glowBuf: HTMLCanvasElement | null = null;
+    let glowBufCtx: CanvasRenderingContext2D | null = null;
     let gridCols = 0;
     let gridRows = 0;
     let jitterGrid: Float32Array | null = null;
@@ -571,6 +573,7 @@ export function GlobalAsciiAurora() {
     let rafId = 0;
     let lastFrameTime = performance.now();
     let lastDrawTime = 0;
+    let lastScrollEventTs = -1e9;
     let disposed = false;
 
     function rebuildFallback2dGrid(canvasW: number, canvasH: number, cPxW: number, cPxH: number) {
@@ -581,6 +584,17 @@ export function GlobalAsciiAurora() {
       colSpine1 = new Float32Array(gridCols);
       colSpine2 = new Float32Array(gridCols);
       colWiden = new Float32Array(gridCols);
+
+      const gw = Math.max(160, Math.round(canvasW / 6));
+      const gh = Math.max(90, Math.round(canvasH / 6));
+      if (!glowBuf) {
+        glowBuf = document.createElement("canvas");
+      }
+      if (glowBuf.width !== gw || glowBuf.height !== gh) {
+        glowBuf.width = gw;
+        glowBuf.height = gh;
+      }
+      glowBufCtx = glowBuf.getContext("2d", { alpha: true });
 
       const invW = 1 / Math.max(1, canvasW);
       for (let col = 0; col < gridCols; col++) {
@@ -689,17 +703,24 @@ export function GlobalAsciiAurora() {
         fallback2dCtx.globalAlpha = 1;
         fallback2dCtx.clearRect(0, 0, canvasW, canvasH);
 
-        // 1. Layered soft multi-lobe silk aurora ribbons following exact scroll-weaving curves
-        if (glowDim > 0.004) {
+        // 1. Layered soft multi-lobe silk aurora ribbons rendered into a 1/6-scale offscreen glow buffer
+        // (~36x-144x fewer gradient pixels on main thread) then blitted smoothly once onto fallback2dCtx.
+        if (glowDim > 0.004 && glowBuf && glowBufCtx) {
+          const gw = glowBuf.width;
+          const gh = glowBuf.height;
+          glowBufCtx.setTransform(1, 0, 0, 1, 0, 0);
+          glowBufCtx.globalAlpha = 1;
+          glowBufCtx.clearRect(0, 0, gw, gh);
+
           const spineAt = (u: number) =>
             yCenter + slope * (u - 0.5) - 0.09 * Math.sin(u * 4.4 + sc * 1.65 - 0.3);
           const spine2At = (u: number) =>
             0.58 - slope * 0.65 * (u - 0.5) + 0.11 * Math.cos(u * 3.6 - sc * 1.3 + 0.7);
           const du = 0.02;
           const spineAngle = (u: number) =>
-            Math.atan2((spineAt(u + du) - spineAt(u - du)) * canvasH, 2 * du * canvasW);
+            Math.atan2((spineAt(u + du) - spineAt(u - du)) * gh, 2 * du * gw);
           const spine2Angle = (u: number) =>
-            Math.atan2((spine2At(u + du) - spine2At(u - du)) * canvasH, 2 * du * canvasW);
+            Math.atan2((spine2At(u + du) - spine2At(u - du)) * gh, 2 * du * gw);
 
           const baseRgb = isLight ? "138, 173, 238" : "21, 37, 83";
           const cobaltRgb = isLight ? "60, 106, 205" : "46, 93, 200";
@@ -713,11 +734,11 @@ export function GlobalAsciiAurora() {
             const widen = 0.86 + 0.52 * Math.sin(u * 3.14159) + 0.22 * u;
             const yOff = 0.045 * widen + 0.025 * Math.cos(tFlow * 1.3 + i * 1.9);
             drawAuroraLobe2d(
-              fallback2dCtx,
-              u * canvasW,
-              (spineAt(u) + yOff) * canvasH,
-              canvasW * 0.42,
-              canvasH * 0.28 * widen * narrowScale,
+              glowBufCtx,
+              u * gw,
+              (spineAt(u) + yOff) * gh,
+              gw * 0.42,
+              gh * 0.28 * widen * narrowScale,
               spineAngle(u),
               baseRgb,
               (isLight ? 0.11 : 0.25) * glowDim
@@ -729,11 +750,11 @@ export function GlobalAsciiAurora() {
             const u = 0.16 + i * 0.34 - 0.03 * Math.cos(tFlow * 1.5 + i * 2.3);
             const yDrift = 0.022 * Math.sin(tFlow * 1.9 - i * 1.7);
             drawAuroraLobe2d(
-              fallback2dCtx,
-              u * canvasW,
-              (spine2At(u) + yDrift) * canvasH,
-              canvasW * 0.36,
-              canvasH * 0.185 * narrowScale,
+              glowBufCtx,
+              u * gw,
+              (spine2At(u) + yDrift) * gh,
+              gw * 0.36,
+              gh * 0.185 * narrowScale,
               spine2Angle(u),
               lavRgb,
               (isLight ? 0.1 : 0.21) * glowDim
@@ -746,11 +767,11 @@ export function GlobalAsciiAurora() {
             const widen = 0.86 + 0.52 * Math.sin(u * 3.14159) + 0.22 * u;
             const yDrift = 0.018 * Math.sin(u * 5.2 + tFlow * 2.4);
             drawAuroraLobe2d(
-              fallback2dCtx,
-              u * canvasW,
-              (spineAt(u) + yDrift) * canvasH,
-              canvasW * 0.32,
-              canvasH * 0.185 * widen * narrowScale,
+              glowBufCtx,
+              u * gw,
+              (spineAt(u) + yDrift) * gh,
+              gw * 0.32,
+              gh * 0.185 * widen * narrowScale,
               spineAngle(u),
               cobaltRgb,
               (isLight ? 0.12 : 0.26) * glowDim
@@ -762,11 +783,11 @@ export function GlobalAsciiAurora() {
             const u = 0.24 + i * 0.26 + 0.025 * Math.sin(tFlow * 2.3 - i * 1.8);
             const yDrift = 0.012 * Math.cos(u * 6.0 - tFlow * 2.0);
             drawAuroraLobe2d(
-              fallback2dCtx,
-              u * canvasW,
-              (spineAt(u) + yDrift) * canvasH,
-              canvasW * 0.26,
-              canvasH * 0.085 * (0.9 + 0.35 * u) * narrowScale,
+              glowBufCtx,
+              u * gw,
+              (spineAt(u) + yDrift) * gh,
+              gw * 0.26,
+              gh * 0.085 * (0.9 + 0.35 * u) * narrowScale,
               spineAngle(u),
               glacierRgb,
               (isLight ? 0.095 : 0.22) * glowDim
@@ -775,11 +796,11 @@ export function GlobalAsciiAurora() {
 
           // Soft pointer wake bloom
           if (effPtrStrength > 0.01) {
-            const ptrR = Math.min(canvasW, canvasH) * 0.32;
+            const ptrR = Math.min(gw, gh) * 0.32;
             drawAuroraLobe2d(
-              fallback2dCtx,
-              ptrCurX * canvasW,
-              ptrCurY * canvasH,
+              glowBufCtx,
+              ptrCurX * gw,
+              ptrCurY * gh,
               ptrR,
               ptrR,
               0,
@@ -787,9 +808,12 @@ export function GlobalAsciiAurora() {
               (isLight ? 0.075 : 0.15) * effPtrStrength * glowDim
             );
           }
+
+          fallback2dCtx.imageSmoothingEnabled = true;
+          fallback2dCtx.drawImage(glowBuf, 0, 0, canvasW, canvasH);
         }
 
-        // 2. Exact shader ASCII field blitted 1:1 from pre-baked 4-tier Retina glyph atlas
+        // 2. Exact shader ASCII field blitted 1:1 from pre-baked 4-tier glyph atlas (with row-band culling)
         if (
           asciiDim > 0.004 &&
           tierAtlas2d &&
@@ -806,11 +830,21 @@ export function GlobalAsciiAurora() {
           const tAsc = t * 0.42;
           const hasPtr = effPtrStrength > 0.001;
 
+          let minSpine1 = Infinity;
+          let maxSpine1 = -Infinity;
+          let minSpine2 = Infinity;
+          let maxSpine2 = -Infinity;
           for (let col = 0; col < gridCols; col++) {
             const uvx = colUvX[col];
             const dx = uvx - 0.5;
-            colSpine1[col] = yCenter + slope * dx - 0.09 * Math.sin(uvx * 4.4 + sc * 1.65 - 0.3);
-            colSpine2[col] = 0.58 - slope * 0.65 * dx + 0.11 * Math.cos(uvx * 3.6 - sc * 1.3 + 0.7);
+            const s1 = yCenter + slope * dx - 0.09 * Math.sin(uvx * 4.4 + sc * 1.65 - 0.3);
+            const s2 = 0.58 - slope * 0.65 * dx + 0.11 * Math.cos(uvx * 3.6 - sc * 1.3 + 0.7);
+            colSpine1[col] = s1;
+            colSpine2[col] = s2;
+            if (s1 < minSpine1) minSpine1 = s1;
+            if (s1 > maxSpine1) maxSpine1 = s1;
+            if (s2 < minSpine2) minSpine2 = s2;
+            if (s2 > maxSpine2) maxSpine2 = s2;
           }
 
           fallback2dCtx.imageSmoothingEnabled = false;
@@ -821,6 +855,13 @@ export function GlobalAsciiAurora() {
 
           for (let row = 0; row < gridRows; row++) {
             const cUvY = (row + 0.5) * cellPxH * invH;
+            const distBand1 =
+              cUvY < minSpine1 ? minSpine1 - cUvY : cUvY > maxSpine1 ? cUvY - maxSpine1 : 0;
+            const distBand2 =
+              cUvY < minSpine2 ? minSpine2 - cUvY : cUvY > maxSpine2 ? cUvY - maxSpine2 : 0;
+            const ptrNear = hasPtr && Math.abs(cUvY - ptrCurY) <= 0.32;
+            if (distBand1 > 0.36 && distBand2 > 0.3 && !ptrNear) continue;
+
             const nyPhase = cUvY * 3.8 + sc * 0.9;
             const dstY = row * cellPxH;
             const rowOff = row * gridCols;
@@ -901,8 +942,8 @@ export function GlobalAsciiAurora() {
     function resize() {
       const nextW = Math.max(1, window.innerWidth);
       const nextH = Math.max(1, window.innerHeight);
-      // Native Retina DPR (up to 2x) for 1:1 razor-sharp IBM Plex Mono ASCII glyphs
-      const nextDpr = Math.min(2, window.devicePixelRatio || 1);
+      // Native Retina DPR (up to 2x) for WebGL2; cap 2D canvas fallback at 1x DPR for 4x fewer pixels
+      const nextDpr = glState ? Math.min(2, window.devicePixelRatio || 1) : 1;
       const isNarrow = nextW < 640;
       const nextCellPxW = Math.max(8, Math.round((isNarrow ? 11 : 12) * nextDpr));
       const nextCellPxH = Math.max(10, Math.round((isNarrow ? 14 : 15) * nextDpr));
@@ -957,9 +998,14 @@ export function GlobalAsciiAurora() {
       ptrStrength += ((ptrActive ? 1 : 0) - ptrStrength) * strengthEase;
       if (!ptrActive && ptrStrength < 0.001) ptrStrength = 0;
 
-      // Smooth 30 FPS for WebGL2 (single GPU pass) and ~20 FPS for 2D canvas fallback
-      const frameInterval = glState && !glLost ? 32 : 48;
+      // Smooth 30 FPS for WebGL2 (single GPU pass) and ~10.5 FPS for 2D canvas fallback (deferring during scroll bursts)
+      const isGlActive = Boolean(glState && !glLost);
+      const frameInterval = isGlActive ? 32 : 95;
       if (now - lastDrawTime >= frameInterval) {
+        if (!isGlActive && now - lastScrollEventTs < 140) {
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
         lastDrawTime = now;
         updateScroll();
         drawFrame(now, false);
@@ -1003,9 +1049,10 @@ export function GlobalAsciiAurora() {
     });
 
     const onScroll = () => {
+      lastScrollEventTs = performance.now();
       updateScroll();
       if (reduced) {
-        drawFrame(performance.now(), true);
+        drawFrame(lastScrollEventTs, true);
       }
     };
 
