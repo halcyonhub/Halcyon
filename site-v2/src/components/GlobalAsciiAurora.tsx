@@ -334,6 +334,83 @@ function uploadGlyphAtlas(
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlasCanvas);
 }
 
+const DARK_GLYPH_TIERS = [
+  "rgba(116, 158, 224, 0.18)",
+  "rgba(146, 194, 248, 0.30)",
+  "rgba(182, 222, 255, 0.44)",
+  "rgba(224, 242, 255, 0.60)",
+] as const;
+
+const LIGHT_GLYPH_TIERS = [
+  "rgba(52, 84, 152, 0.12)",
+  "rgba(38, 68, 138, 0.20)",
+  "rgba(28, 56, 126, 0.30)",
+  "rgba(18, 42, 104, 0.42)",
+] as const;
+
+/**
+ * Pre-bakes a 4-tier x 20-glyph Retina sprite atlas for the 2D canvas fallback,
+ * matching the WebGL2 shader's exact Dark/Light RGB hierarchy and alpha tiers.
+ * Rebuilt only on resize, theme toggle, or font load so per-frame drawing is
+ * pure 1:1 physical-pixel drawImage blits with zero per-frame allocations.
+ */
+function buildTieredGlyphAtlas2d(
+  cellPxW: number,
+  cellPxH: number,
+  dpr: number,
+  isNarrow: boolean,
+  isLight: boolean
+): HTMLCanvasElement {
+  const atlas = document.createElement("canvas");
+  atlas.width = GLYPH_COUNT * cellPxW;
+  atlas.height = 4 * cellPxH;
+
+  const ctx = atlas.getContext("2d", { alpha: true });
+  if (ctx) {
+    ctx.clearRect(0, 0, atlas.width, atlas.height);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const cssFontSize = isNarrow ? 10.5 : 11.5;
+    const physFontSize = Math.round(cssFontSize * dpr * 10) / 10;
+    ctx.font = `500 ${physFontSize}px "IBM Plex Mono", "Cascadia Mono", ui-monospace, monospace`;
+
+    const tiers = isLight ? LIGHT_GLYPH_TIERS : DARK_GLYPH_TIERS;
+    for (let tier = 0; tier < 4; tier++) {
+      ctx.fillStyle = tiers[tier];
+      const cy = tier * cellPxH + cellPxH * 0.52;
+      for (let g = 0; g < GLYPH_COUNT; g++) {
+        ctx.fillText(GLYPHS[g], g * cellPxW + cellPxW * 0.5, cy);
+      }
+    }
+  }
+  return atlas;
+}
+
+function drawAuroraLobe2d(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  angle: number,
+  rgb: string,
+  peakAlpha: number
+) {
+  if (peakAlpha <= 0.002 || rx <= 0 || ry <= 0) return;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+  ctx.scale(rx, ry);
+  const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  grad.addColorStop(0, `rgba(${rgb}, ${peakAlpha.toFixed(4)})`);
+  grad.addColorStop(0.48, `rgba(${rgb}, ${(peakAlpha * 0.44).toFixed(4)})`);
+  grad.addColorStop(0.82, `rgba(${rgb}, ${(peakAlpha * 0.1).toFixed(4)})`);
+  grad.addColorStop(1, `rgba(${rgb}, 0)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(-1, -1, 2, 2);
+  ctx.restore();
+}
+
 function initWebGl2(canvas: HTMLCanvasElement): GlState | null {
   let gl: WebGL2RenderingContext | null = null;
   try {
@@ -470,6 +547,14 @@ export function GlobalAsciiAurora() {
     let glDpr = 1;
     let cellPxW = 12;
     let cellPxH = 15;
+    let tierAtlas2d: HTMLCanvasElement | null = null;
+    let gridCols = 0;
+    let gridRows = 0;
+    let jitterGrid: Float32Array | null = null;
+    let colUvX: Float32Array | null = null;
+    let colSpine1: Float32Array | null = null;
+    let colSpine2: Float32Array | null = null;
+    let colWiden: Float32Array | null = null;
     let downloadTopCache = Infinity;
     let scrollUnits = 0;
     let glowDim = 1;
@@ -487,6 +572,36 @@ export function GlobalAsciiAurora() {
     let lastFrameTime = performance.now();
     let lastDrawTime = 0;
     let disposed = false;
+
+    function rebuildFallback2dGrid(canvasW: number, canvasH: number, cPxW: number, cPxH: number) {
+      gridCols = Math.ceil(canvasW / cPxW);
+      gridRows = Math.ceil(canvasH / cPxH);
+      jitterGrid = new Float32Array(gridCols * gridRows);
+      colUvX = new Float32Array(gridCols);
+      colSpine1 = new Float32Array(gridCols);
+      colSpine2 = new Float32Array(gridCols);
+      colWiden = new Float32Array(gridCols);
+
+      const invW = 1 / Math.max(1, canvasW);
+      for (let col = 0; col < gridCols; col++) {
+        const uvx = (col + 0.5) * cPxW * invW;
+        colUvX[col] = uvx;
+        colWiden[col] = 0.88 + 0.48 * Math.sin(uvx * 3.14159);
+      }
+      for (let row = 0; row < gridRows; row++) {
+        const rowOff = row * gridCols;
+        const rowTerm = row * 311.7;
+        for (let col = 0; col < gridCols; col++) {
+          const raw = Math.sin(col * 127.1 + rowTerm) * 43758.5453;
+          jitterGrid[rowOff + col] = raw - Math.floor(raw);
+        }
+      }
+    }
+
+    function rebuildFallback2dAtlas() {
+      if (!fallback2dCtx || cellPxW <= 0 || cellPxH <= 0) return;
+      tierAtlas2d = buildTieredGlyphAtlas2d(cellPxW, cellPxH, glDpr, width < 640, isLight);
+    }
 
     function measureDownloadTop() {
       const dl = document.getElementById("download");
@@ -526,7 +641,8 @@ export function GlobalAsciiAurora() {
           if (glState && !glLost) {
             glState.gl.clear(glState.gl.COLOR_BUFFER_BIT);
           } else if (fallback2dCtx) {
-            fallback2dCtx.clearRect(0, 0, width, height);
+            fallback2dCtx.setTransform(1, 0, 0, 1, 0, 0);
+            fallback2dCtx.clearRect(0, 0, glCanvas!.width, glCanvas!.height);
           }
         }
         return;
@@ -560,20 +676,225 @@ export function GlobalAsciiAurora() {
       }
 
       if (fallback2dCtx) {
-        fallback2dCtx.setTransform(glDpr, 0, 0, glDpr, 0, 0);
-        fallback2dCtx.clearRect(0, 0, width, height);
-        const cx = width * (0.5 + 0.25 * Math.sin(scrollUnits * 1.1));
-        const cy = height * 0.42;
-        const r = Math.max(width, height) * 0.55;
-        const grad = fallback2dCtx.createRadialGradient(cx, cy, 0, cx, cy, r);
-        const a = (isLight ? 0.14 : 0.24) * glowDim;
-        grad.addColorStop(
-          0,
-          isLight ? `rgba(66, 108, 200, ${a.toFixed(3)})` : `rgba(72, 136, 224, ${a.toFixed(3)})`
-        );
-        grad.addColorStop(1, "rgba(0, 0, 0, 0)");
-        fallback2dCtx.fillStyle = grad;
-        fallback2dCtx.fillRect(0, 0, width, height);
+        const canvasW = glCanvas!.width;
+        const canvasH = glCanvas!.height;
+        const t = reduced ? 4.2 : now * 0.001;
+        const tFlow = t * 0.068;
+        const sc = scrollUnits * 1.45;
+        const slope = Math.cos(sc * 1.25) * (isNarrow ? 0.34 : 0.42);
+        const yCenter = 0.44 + 0.1 * Math.sin(sc * 0.95);
+        const effPtrStrength = reduced ? 0 : ptrStrength;
+
+        fallback2dCtx.setTransform(1, 0, 0, 1, 0, 0);
+        fallback2dCtx.globalAlpha = 1;
+        fallback2dCtx.clearRect(0, 0, canvasW, canvasH);
+
+        // 1. Layered soft multi-lobe silk aurora ribbons following exact scroll-weaving curves
+        if (glowDim > 0.004) {
+          const spineAt = (u: number) =>
+            yCenter + slope * (u - 0.5) - 0.09 * Math.sin(u * 4.4 + sc * 1.65 - 0.3);
+          const spine2At = (u: number) =>
+            0.58 - slope * 0.65 * (u - 0.5) + 0.11 * Math.cos(u * 3.6 - sc * 1.3 + 0.7);
+          const du = 0.02;
+          const spineAngle = (u: number) =>
+            Math.atan2((spineAt(u + du) - spineAt(u - du)) * canvasH, 2 * du * canvasW);
+          const spine2Angle = (u: number) =>
+            Math.atan2((spine2At(u + du) - spine2At(u - du)) * canvasH, 2 * du * canvasW);
+
+          const baseRgb = isLight ? "138, 173, 238" : "21, 37, 83";
+          const cobaltRgb = isLight ? "60, 106, 205" : "46, 93, 200";
+          const lavRgb = isLight ? "135, 125, 204" : "158, 139, 222";
+          const glacierRgb = isLight ? "105, 159, 238" : "131, 204, 252";
+          const narrowScale = isNarrow ? 0.84 : 1;
+
+          // Deep Indigo / Mist base drapery along primary spine
+          for (let i = 0; i < 3; i++) {
+            const u = 0.18 + i * 0.32 + 0.03 * Math.sin(tFlow * 1.7 + i * 2.1);
+            const widen = 0.86 + 0.52 * Math.sin(u * 3.14159) + 0.22 * u;
+            const yOff = 0.045 * widen + 0.025 * Math.cos(tFlow * 1.3 + i * 1.9);
+            drawAuroraLobe2d(
+              fallback2dCtx,
+              u * canvasW,
+              (spineAt(u) + yOff) * canvasH,
+              canvasW * 0.42,
+              canvasH * 0.28 * widen * narrowScale,
+              spineAngle(u),
+              baseRgb,
+              (isLight ? 0.11 : 0.25) * glowDim
+            );
+          }
+
+          // Counter-weaving Lavender / Lilac secondary fold along spine2
+          for (let i = 0; i < 3; i++) {
+            const u = 0.16 + i * 0.34 - 0.03 * Math.cos(tFlow * 1.5 + i * 2.3);
+            const yDrift = 0.022 * Math.sin(tFlow * 1.9 - i * 1.7);
+            drawAuroraLobe2d(
+              fallback2dCtx,
+              u * canvasW,
+              (spine2At(u) + yDrift) * canvasH,
+              canvasW * 0.36,
+              canvasH * 0.185 * narrowScale,
+              spine2Angle(u),
+              lavRgb,
+              (isLight ? 0.1 : 0.21) * glowDim
+            );
+          }
+
+          // Luminous Cobalt silk curtain along primary spine
+          for (let i = 0; i < 4; i++) {
+            const u = 0.12 + i * 0.255 + 0.025 * Math.cos(tFlow * 2.1 + i * 1.6);
+            const widen = 0.86 + 0.52 * Math.sin(u * 3.14159) + 0.22 * u;
+            const yDrift = 0.018 * Math.sin(u * 5.2 + tFlow * 2.4);
+            drawAuroraLobe2d(
+              fallback2dCtx,
+              u * canvasW,
+              (spineAt(u) + yDrift) * canvasH,
+              canvasW * 0.32,
+              canvasH * 0.185 * widen * narrowScale,
+              spineAngle(u),
+              cobaltRgb,
+              (isLight ? 0.12 : 0.26) * glowDim
+            );
+          }
+
+          // Bright Glacier ridge crest hugging primary spine
+          for (let i = 0; i < 3; i++) {
+            const u = 0.24 + i * 0.26 + 0.025 * Math.sin(tFlow * 2.3 - i * 1.8);
+            const yDrift = 0.012 * Math.cos(u * 6.0 - tFlow * 2.0);
+            drawAuroraLobe2d(
+              fallback2dCtx,
+              u * canvasW,
+              (spineAt(u) + yDrift) * canvasH,
+              canvasW * 0.26,
+              canvasH * 0.085 * (0.9 + 0.35 * u) * narrowScale,
+              spineAngle(u),
+              glacierRgb,
+              (isLight ? 0.095 : 0.22) * glowDim
+            );
+          }
+
+          // Soft pointer wake bloom
+          if (effPtrStrength > 0.01) {
+            const ptrR = Math.min(canvasW, canvasH) * 0.32;
+            drawAuroraLobe2d(
+              fallback2dCtx,
+              ptrCurX * canvasW,
+              ptrCurY * canvasH,
+              ptrR,
+              ptrR,
+              0,
+              glacierRgb,
+              (isLight ? 0.075 : 0.15) * effPtrStrength * glowDim
+            );
+          }
+        }
+
+        // 2. Exact shader ASCII field blitted 1:1 from pre-baked 4-tier Retina glyph atlas
+        if (
+          asciiDim > 0.004 &&
+          tierAtlas2d &&
+          jitterGrid &&
+          colUvX &&
+          colSpine1 &&
+          colSpine2 &&
+          colWiden &&
+          gridCols > 0 &&
+          gridRows > 0
+        ) {
+          const invH = 1 / Math.max(1, canvasH);
+          const aspect = canvasW * invH;
+          const tAsc = t * 0.42;
+          const hasPtr = effPtrStrength > 0.001;
+
+          for (let col = 0; col < gridCols; col++) {
+            const uvx = colUvX[col];
+            const dx = uvx - 0.5;
+            colSpine1[col] = yCenter + slope * dx - 0.09 * Math.sin(uvx * 4.4 + sc * 1.65 - 0.3);
+            colSpine2[col] = 0.58 - slope * 0.65 * dx + 0.11 * Math.cos(uvx * 3.6 - sc * 1.3 + 0.7);
+          }
+
+          fallback2dCtx.imageSmoothingEnabled = false;
+          fallback2dCtx.globalAlpha = asciiDim;
+
+          const invTwoCoreSig2 = 1 / (2 * 0.03 * 0.03);
+          const invTwoBody2Sig2 = 1 / (2 * 0.095 * 0.095);
+
+          for (let row = 0; row < gridRows; row++) {
+            const cUvY = (row + 0.5) * cellPxH * invH;
+            const nyPhase = cUvY * 3.8 + sc * 0.9;
+            const dstY = row * cellPxH;
+            const rowOff = row * gridCols;
+            const ptrDy = cUvY - ptrCurY;
+            const ptrDy2 = ptrDy * ptrDy;
+
+            for (let col = 0; col < gridCols; col++) {
+              const cUvX = colUvX[col];
+              const cWarp =
+                0.032 * Math.sin(cUvX * 5.6 + nyPhase - tAsc * 0.9) +
+                0.016 * Math.cos(cUvX * 10.2 - cUvY * 4.8 + tAsc * 0.65);
+              const cd1 = cUvY - colSpine1[col] + cWarp;
+              const cSig1 = (cd1 < 0 ? 0.072 : 0.145) * colWiden[col];
+              const cd1Sq = cd1 * cd1;
+              const cBody1 = Math.exp(-cd1Sq / (2 * cSig1 * cSig1));
+              const cCore1 = Math.exp(-cd1Sq * invTwoCoreSig2);
+
+              const cd2 = cUvY - colSpine2[col] + 0.025 * Math.cos(cUvX * 6.4 - nyPhase + tAsc * 0.7);
+              const cBody2 = Math.exp(-(cd2 * cd2) * invTwoBody2Sig2) * 0.64;
+
+              const cSwell =
+                0.72 +
+                0.28 *
+                  Math.sin(
+                    cUvX * 6.6 +
+                      cUvY * 3.4 -
+                      tAsc * 1.15 +
+                      Math.sin(cUvX * 12.4 - cUvY * 8.2 - tAsc * 0.6) * 0.75
+                  );
+              const cClusterRaw =
+                0.7 +
+                0.22 *
+                  Math.sin(cUvX * 10.8 + cUvY * 5.2 + sc * 0.8) *
+                  Math.cos(cUvX * 6.2 - cUvY * 7.8) +
+                0.08 * Math.cos(cUvX * 17.4 - cUvY * 12.2);
+              const cCluster = cClusterRaw > 0.12 ? cClusterRaw : 0.12;
+
+              let lum = (cCore1 * 0.52 + cBody1 * 0.5 + cBody2 * 0.4) * cSwell * cCluster;
+
+              if (hasPtr) {
+                const ptrDx = (cUvX - ptrCurX) * aspect;
+                lum += Math.exp(-(ptrDx * ptrDx + ptrDy2) * 18.0) * 0.24 * effPtrStrength;
+              }
+
+              const jitter = jitterGrid[rowOff + col];
+              const threshold = 0.118 + jitter * 0.135;
+
+              if (lum > threshold) {
+                const normRaw = (lum - 0.118) / 0.86;
+                const norm = normRaw < 0 ? 0 : normRaw > 0.999 ? 0.999 : normRaw;
+                const waveShift =
+                  (jitter - 0.5) * 2.4 + Math.sin(cUvX * 23.0 + cUvY * 17.0 - tAsc * 2.4) * 1.1;
+                let gIdx = Math.floor(norm * 19.0 + waveShift + 0.5);
+                if (gIdx < 0) gIdx = 0;
+                else if (gIdx > 19) gIdx = 19;
+
+                const tier = Math.floor(norm * 4.0);
+                fallback2dCtx.drawImage(
+                  tierAtlas2d,
+                  gIdx * cellPxW,
+                  tier * cellPxH,
+                  cellPxW,
+                  cellPxH,
+                  col * cellPxW,
+                  dstY,
+                  cellPxW,
+                  cellPxH
+                );
+              }
+            }
+          }
+
+          fallback2dCtx.globalAlpha = 1;
+        }
       }
     }
 
@@ -610,6 +931,9 @@ export function GlobalAsciiAurora() {
       if (glState && !glLost) {
         glState.gl.viewport(0, 0, glCanvas!.width, glCanvas!.height);
         uploadGlyphAtlas(glState.gl, glState.glyphTex, cellPxW, cellPxH, glDpr, isNarrow);
+      } else if (fallback2dCtx) {
+        rebuildFallback2dGrid(glCanvas!.width, glCanvas!.height, cellPxW, cellPxH);
+        rebuildFallback2dAtlas();
       }
 
       updateScroll();
@@ -633,8 +957,9 @@ export function GlobalAsciiAurora() {
       ptrStrength += ((ptrActive ? 1 : 0) - ptrStrength) * strengthEase;
       if (!ptrActive && ptrStrength < 0.001) ptrStrength = 0;
 
-      // Smooth 30 FPS pacing (single GPU pass, zero Skia 2D raster contention)
-      if (now - lastDrawTime >= 32) {
+      // Smooth 30 FPS for WebGL2 (single GPU pass) and ~20 FPS for 2D canvas fallback
+      const frameInterval = glState && !glLost ? 32 : 48;
+      if (now - lastDrawTime >= frameInterval) {
         lastDrawTime = now;
         updateScroll();
         drawFrame(now, false);
@@ -658,6 +983,7 @@ export function GlobalAsciiAurora() {
     redrawThemeRef.current = (nextLight: boolean) => {
       if (isLight === nextLight) return;
       isLight = nextLight;
+      rebuildFallback2dAtlas();
       updateScroll();
       drawFrame(performance.now(), true);
     };
@@ -666,6 +992,7 @@ export function GlobalAsciiAurora() {
       const nextLight = document.documentElement.dataset.theme === "light";
       if (nextLight !== isLight) {
         isLight = nextLight;
+        rebuildFallback2dAtlas();
         updateScroll();
         drawFrame(performance.now(), true);
       }
@@ -747,8 +1074,12 @@ export function GlobalAsciiAurora() {
     const fontReady = document.fonts?.ready;
     if (fontReady) {
       void fontReady.then(() => {
-        if (!disposed && glState && !glLost) {
+        if (disposed) return;
+        if (glState && !glLost) {
           uploadGlyphAtlas(glState.gl, glState.glyphTex, cellPxW, cellPxH, glDpr, width < 640);
+          drawFrame(performance.now(), true);
+        } else if (fallback2dCtx) {
+          rebuildFallback2dAtlas();
           drawFrame(performance.now(), true);
         }
       });
