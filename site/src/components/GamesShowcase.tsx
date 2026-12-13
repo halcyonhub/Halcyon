@@ -190,7 +190,7 @@ const GameMarqueeCard = memo(function GameMarqueeCard({
                   src={game.icon}
                   alt=""
                   draggable={false}
-                  loading="lazy"
+                  loading={eager ? "eager" : "lazy"}
                   decoding="async"
                   width={26}
                   height={26}
@@ -291,6 +291,9 @@ export function GamesShowcase({
     let inView = false;
     let lastTs = performance.now();
     let rafId = 0;
+
+    const computeInitialOffset = (sw: number, vw: number) =>
+      sw > 1 ? -(sw - Math.min(200, Math.round(vw * 0.12))) : 0;
 
     const wrapOffset = () => {
       if (setWidth <= 1) return;
@@ -465,8 +468,19 @@ export function GamesShowcase({
     };
 
     const ro = new ResizeObserver(() => {
-      setWidth = Math.max(1, firstSet.offsetWidth);
-      wrapOffset();
+      const nextWidth = Math.max(1, firstSet.offsetWidth);
+      if (nextWidth !== setWidth) {
+        const hadNoWidth = setWidth <= 1;
+        setWidth = nextWidth;
+        if (!reduced && hadNoWidth && offset === 0) {
+          offset = computeInitialOffset(setWidth, window.innerWidth);
+          wrapOffset();
+          trackOffsetRef.current = offset;
+          track.style.transform = `translate3d(${offset.toFixed(2)}px, 0, 0)`;
+        } else {
+          wrapOffset();
+        }
+      }
     });
     ro.observe(firstSet);
 
@@ -516,18 +530,32 @@ export function GamesShowcase({
       baseSpeed = w < 640 ? 28 : 42;
       setWidth = Math.max(1, firstSet.offsetWidth);
       pendingStep = 0;
-      offset = 0;
       velocity = 0;
-      trackOffsetRef.current = 0;
-      track.style.transform = "translate3d(0px, 0, 0)";
+      if (reduced) {
+        offset = 0;
+        trackOffsetRef.current = 0;
+        track.style.transform = "none";
+      } else {
+        offset = computeInitialOffset(setWidth, w);
+        wrapOffset();
+        trackOffsetRef.current = offset;
+        track.style.transform = `translate3d(${offset.toFixed(2)}px, 0, 0)`;
+      }
       startLoop();
     };
     window.addEventListener("resize", onResizeReset, { passive: true });
 
-    offset = 0;
     velocity = 0;
-    trackOffsetRef.current = 0;
-    track.style.transform = "translate3d(0px, 0, 0)";
+    if (reduced) {
+      offset = 0;
+      trackOffsetRef.current = 0;
+      track.style.transform = "none";
+    } else {
+      offset = computeInitialOffset(setWidth, lastViewportWidth);
+      wrapOffset();
+      trackOffsetRef.current = offset;
+      track.style.transform = `translate3d(${offset.toFixed(2)}px, 0, 0)`;
+    }
 
     return () => {
       stepMarqueeRef.current = null;
@@ -621,14 +649,13 @@ export function GamesShowcase({
       >
         <div
           ref={trackRef}
-          className="flex w-max cursor-grab pl-5 will-change-transform sm:pl-8 lg:pl-[max(48px,calc((100vw-1280px)/2+48px))]"
+          className="flex w-max cursor-grab will-change-transform"
         >
           {LOOP_SETS.map((setIdx) => (
             <div
               key={setIdx}
               ref={setIdx === 0 ? firstSetRef : undefined}
               aria-hidden={setIdx > 0 || undefined}
-              inert={setIdx > 0 ? true : undefined}
               className="flex gap-4 pr-4 sm:gap-5 sm:pr-5"
             >
               {GAMES_DATA.map((game, idx) => (
@@ -636,7 +663,7 @@ export function GamesShowcase({
                   key={`${setIdx}-${game.id}`}
                   game={game}
                   cloned={setIdx > 0}
-                  eager={setIdx === 0 && idx < 5}
+                  eager={idx < 5 || idx === GAMES_DATA.length - 1}
                   reducedMotion={reducedMotion}
                   trackOffsetRef={trackOffsetRef}
                   onSelect={handleCardSelect}
