@@ -66,6 +66,7 @@ export interface ContextMenuProps {
   currentGameId?: GameId | null;
   /** Optional map of currently running game processes. */
   runningGames?: Partial<Record<GameId, boolean>>;
+  silverPalaceLauncherReady?: boolean;
   /** Optional rich element-specific callbacks. */
   onSelectGame?: (id: GameId) => void;
   onLaunchGame?: (id: GameId) => void;
@@ -91,6 +92,7 @@ const WIDGET_ID_TO_GAME: Record<string, GameId> = {
   game_nikke: "Nikke",
   game_morimens: "Morimens",
   game_wuwa: "WutheringWaves",
+  game_silverpalace: "SilverPalace",
   game_fgo: "FateGrandOrder",
 };
 
@@ -103,6 +105,7 @@ const WIDGET_LABELS: Record<string, string> = {
   game_nikke: "Goddess of Victory: NIKKE",
   game_morimens: "Morimens",
   game_wuwa: "Wuthering Waves",
+  game_silverpalace: "Silver Palace",
   game_fgo: "Fate/Grand Order",
   action_queue: "Action queue",
   stamina_tracker: "Stamina, resin & sanity",
@@ -747,6 +750,7 @@ export function GlobalContextMenu(props: ContextMenuProps) {
         gameItems.push({
           id: `game-launch-${effectiveGameId}`,
           label: `Launch ${game.shortName}`,
+          disabled: effectiveGameId === "SilverPalace" && !props.silverPalaceLauncherReady,
           icon: Rocket,
           onSelect: () => act(() => props.onLaunchGame?.(effectiveGameId)),
         });
@@ -1007,6 +1011,7 @@ export function GlobalContextMenu(props: ContextMenuProps) {
     props.onToggleLowPerf,
     props.onToggleSidebar,
     props.runningGames,
+    props.silverPalaceLauncherReady,
     props.sidebarOpen,
   ]);
 

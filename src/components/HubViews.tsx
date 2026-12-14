@@ -64,6 +64,7 @@ import nikkeImg from "../assets/nikke.webp";
 import morimensImg from "../assets/morimens.webp";
 import wuwaImg from "../assets/wuwa.webp";
 import fgoImg from "../assets/fgo.webp";
+import silverPalaceImg from "../assets/silverpalace.webp";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
 import { GameEnergyIcon } from "./GameEnergyIcon";
 import { LazySectionFallback } from "./LazySectionFallback";
@@ -105,6 +106,8 @@ import {
   gentleEase,
   snappySpring,
 } from "../lib/motion";
+import { useSilverPalace } from "../lib/useSilverPalace";
+import { silverPalaceReadiness, SILVER_PALACE_PATH_HINT } from "../lib/silverPalaceReadiness";
 
 const loadNewOverviewWidgets = () => import("./widgets/NewOverviewWidgets");
 const ActionQueueWidget = lazy(() =>
@@ -170,7 +173,8 @@ function widgetHasConfig(widgetId: string): boolean {
   return (
     widgetId !== "game_morimens" &&
     widgetId !== "game_wuwa" &&
-    widgetId !== "game_fgo"
+    widgetId !== "game_fgo" &&
+    widgetId !== "game_silverpalace"
   );
 }
 
@@ -226,6 +230,7 @@ export function motifFor(
   | "nikke"
   | "morimens"
   | "wuwa"
+  | "silverpalace"
   | "fgo" {
   if (id === "GenshinImpact") return "genshin";
   if (id === "StarRail") return "hsr";
@@ -234,6 +239,7 @@ export function motifFor(
   if (id === "Nikke") return "nikke";
   if (id === "Morimens") return "morimens";
   if (id === "WutheringWaves") return "wuwa";
+  if (id === "SilverPalace") return "silverpalace";
   if (id === "FateGrandOrder") return "fgo";
   return "zzz";
 }
@@ -246,6 +252,7 @@ export function imageFor(id: GameId): string | undefined {
   if (id === "Nikke") return nikkeImg;
   if (id === "Morimens") return morimensImg;
   if (id === "WutheringWaves") return wuwaImg;
+  if (id === "SilverPalace") return silverPalaceImg;
   if (id === "FateGrandOrder") return fgoImg;
   return bangbooImg;
 }
@@ -811,6 +818,7 @@ export const OverviewView = memo(function OverviewView({
   const [targetSlot, setTargetSlot] = useState<{ x: number; y: number } | null>(
     null
   );
+  const { install: silverPalaceInstall } = useSilverPalace(false);
 
   const getWidgetLimits = (id: OverviewWidgetId) =>
     WIDGET_CATALOG.find((c) => c.id === id);
@@ -910,6 +918,12 @@ export const OverviewView = memo(function OverviewView({
               fgoReady || probe?.game_detected
                 ? { ready: true, label: fgoReady ? "Live ready" : "Detected" }
                 : { ready: false, label: "Link Friend Code" };
+          } else if (gid === "SilverPalace") {
+            const palace = silverPalaceReadiness(probe, silverPalaceInstall);
+            map[wid] = {
+              ready: true, // Public news works without a local install.
+              label: palace.client || palace.launcher ? palace.label : "News & events",
+            };
           } else {
             map[wid] =
               moriReady || probe?.game_detected
@@ -937,6 +951,7 @@ export const OverviewView = memo(function OverviewView({
       pitySummary,
       history.runs.length,
       scan,
+      silverPalaceInstall,
     ]
   );
 
@@ -1328,8 +1343,12 @@ export const OverviewView = memo(function OverviewView({
       }
 
       const probe = scanGameMap.get(game.id);
+      const palace = game.id === "SilverPalace"
+        ? silverPalaceReadiness(probe, silverPalaceInstall)
+        : null;
       const last = latestResultFor(game.id);
-      const isThisRunning = activeRunGame === game.id || activeRunGame === "All";
+      const isThisRunning =
+        activeRunGame === game.id || (!game.launcherOnly && activeRunGame === "All");
       const runtime = gameRuntime?.[game.id] ?? null;
       const isGameOpen = Boolean(runtime?.running);
       const isLaunchingThis = launchingGame === game.id;
@@ -1419,6 +1438,10 @@ export const OverviewView = memo(function OverviewView({
         expandedCue = fp.daily_gate?.training_class
           ? `${fp.daily_gate.training_class} training`
           : null;
+      } else if (palace) {
+        expandedCue = palace.launcher
+          ? "Official launcher · News & events"
+          : palace.client ? "Client installed · Launcher missing" : "Official news & event countdowns";
       }
 
       const staminaPct =
@@ -1458,12 +1481,12 @@ export const OverviewView = memo(function OverviewView({
         ) : (
           <button
             type="button"
-            disabled={isLaunchingThis}
+            disabled={isLaunchingThis || palace?.launcher === false}
             onClick={(e) => {
               e.stopPropagation();
               onLaunchGame(game.id);
             }}
-            title={`Launch ${game.name}`}
+            title={palace && !palace.launcher ? SILVER_PALACE_PATH_HINT : `Launch ${game.name}`}
             aria-label={`Launch ${game.name}`}
             className={cn(
               "btn-press inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-[opacity,background-color,color] duration-150 disabled:opacity-45",
@@ -1678,6 +1701,16 @@ export const OverviewView = memo(function OverviewView({
           );
         }
 
+        if (palace) {
+          return (
+            <div className="text-[12px] text-[var(--text-secondary)]">
+              {palace.launcher
+                ? "Official launcher ready"
+                : palace.client ? "Client detected" : "News & event countdowns"}
+            </div>
+          );
+        }
+
         return (
           <div className="text-[12px] text-[var(--text-subtle)]">
             {!game.launcherOnly && probe?.bot_detected
@@ -1851,6 +1884,12 @@ export const OverviewView = memo(function OverviewView({
 
         if (last?.duration_sec) {
           return <span>Last run · {formatDuration(last.duration_sec)}</span>;
+        }
+
+        if (palace) {
+          return (
+            <span className="text-[var(--text-subtle)]">{palace.footer}</span>
+          );
         }
 
         return (

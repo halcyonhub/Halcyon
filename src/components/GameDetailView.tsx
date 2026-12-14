@@ -112,6 +112,8 @@ import {
   type GameId,
 } from "../lib/utils";
 import { useLiveLogs, useLiveSecondClock } from "../lib/liveStores";
+import { useSilverPalace } from "../lib/useSilverPalace";
+import { SILVER_PALACE_PATH_HINT } from "../lib/silverPalaceReadiness";
 import type { LightboxItem } from "./ImageLightbox";
 import { halcyonToast } from "../lib/halcyonToast";
 
@@ -137,6 +139,21 @@ const WuwaProfileView = lazy(() =>
 const FgoProfileView = lazy(() =>
   import("./FgoProfileView").then((m) => ({ default: m.FgoProfileView }))
 );
+const SilverPalaceProfileView = lazy(() =>
+  import("./SilverPalaceProfileView").then((m) => ({
+    default: m.SilverPalaceProfileView,
+  }))
+);
+const SilverPalaceGameTab = lazy(() =>
+  import("./SilverPalaceProfileView").then((m) => ({
+    default: m.SilverPalaceGameTab,
+  }))
+);
+const SilverPalaceOverviewCard = lazy(() =>
+  import("./SilverPalaceProfileView").then((m) => ({
+    default: m.SilverPalaceOverviewCard,
+  }))
+);
 function anchorFor(id: GameId): "bottom-right" | "center" {
   return id === "GenshinImpact" ? "bottom-right" : "center";
 }
@@ -146,6 +163,12 @@ const EMPTY_RUNNER_LOGS: RunnerLogEvent[] = [];
 const LAUNCHER_ONLY_TABS = [
   { id: "overview", label: "Overview" },
   { id: "profile", label: "Profile" },
+  { id: "game_settings", label: "Game" },
+] as const;
+
+const SILVER_PALACE_TABS = [
+  { id: "overview", label: "Overview" },
+  { id: "profile", label: "News & events" },
   { id: "game_settings", label: "Game" },
 ] as const;
 
@@ -202,14 +225,18 @@ const GameDetailLiveLogCard = memo(function GameDetailLiveLogCard({
   fallbackLogs?: RunnerLogEvent[];
 }) {
   const { logs: storeLogs, seq } = useLiveLogs();
+  const isLauncherOnly = Boolean(GAMES[gameId]?.launcherOnly);
   const effectiveLogs =
     seq > 0 || storeLogs.length > 0
       ? storeLogs
       : fallbackLogs ?? EMPTY_RUNNER_LOGS;
 
   const gameLogs = useMemo(
-    () => effectiveLogs.filter((l) => l.game === gameId || l.game === "All"),
-    [effectiveLogs, gameId]
+    () =>
+      isLauncherOnly
+        ? EMPTY_RUNNER_LOGS
+        : effectiveLogs.filter((l) => l.game === gameId || l.game === "All"),
+    [effectiveLogs, gameId, isLauncherOnly]
   );
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -237,7 +264,7 @@ const GameDetailLiveLogCard = memo(function GameDetailLiveLogCard({
     };
   }, []);
 
-  if (!isThisRunning && gameLogs.length === 0) return null;
+  if (isLauncherOnly || (!isThisRunning && gameLogs.length === 0)) return null;
 
   return (
     <section className="surface-card mt-4 rounded-2xl border border-white/[0.07] overflow-hidden">
@@ -389,6 +416,18 @@ function computeGameDetailReset(
     } else {
       offsetHours = 0;
       regionLabel = "NA · UTC+0";
+    }
+    resetHour = 4;
+  } else if (gameId === "SilverPalace") {
+    if (storedRegion === "NA") {
+      offsetHours = -5;
+      regionLabel = "Americas · UTC-5 (provisional)";
+    } else if (storedRegion === "EU") {
+      offsetHours = 1;
+      regionLabel = "Europe · UTC+1 (provisional)";
+    } else {
+      offsetHours = 8;
+      regionLabel = "Asia / HK·MO·TW · UTC+8";
     }
     resetHour = 4;
   } else if (gameId === "Endfield" && opts.endfieldServer) {
@@ -1889,6 +1928,7 @@ interface GameDetailViewProps {
   onConnectEndfield?: (token: string) => Promise<void>;
   onConnectNikke?: (cookie: string) => Promise<void>;
   onOpenSettings?: () => void;
+  onOpenGamePathsSettings?: () => void;
 }
 
 export const GameDetailView = memo(function GameDetailView({
@@ -1951,6 +1991,7 @@ export const GameDetailView = memo(function GameDetailView({
   onConnectEndfield,
   onConnectNikke,
   onOpenSettings,
+  onOpenGamePathsSettings,
 }: GameDetailViewProps) {
   const { enableAnimations, showBrailleArt, showDitherTextures } = useVisualPrefs();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -2124,8 +2165,12 @@ export const GameDetailView = memo(function GameDetailView({
     };
   }, [gameId, activeTab, morimensProfile?.fetched_at, wuwaStatus?.has_convene_cache]);
 
+  const silverPalace = useSilverPalace(gameId === "SilverPalace");
+
   const rawNotesConnected =
-    gameId === "Endfield"
+    gameId === "SilverPalace"
+      ? false
+      : gameId === "Endfield"
       ? Boolean(endfieldNotes?.connected)
       : gameId === "Nikke"
       ? Boolean(nikkeNotes?.connected)
@@ -2138,9 +2183,12 @@ export const GameDetailView = memo(function GameDetailView({
       : gameId === "Arknights"
       ? Boolean(arknightsNotes?.connected)
       : Boolean(hoyolabNotes?.connected);
-  const notesConnected = accountConnected === true || rawNotesConnected;
+  const notesConnected =
+    gameId === "SilverPalace" ? false : accountConnected === true || rawNotesConnected;
   const notesSyncing =
-    gameId === "Endfield"
+    gameId === "SilverPalace"
+      ? silverPalace.refreshing || silverPalace.loading
+      : gameId === "Endfield"
       ? Boolean(endfieldSyncing)
       : gameId === "Nikke"
       ? Boolean(nikkeSyncing)
@@ -2160,7 +2208,9 @@ export const GameDetailView = memo(function GameDetailView({
     !meta.launcherOnly &&
     gameId !== "FateGrandOrder";
   const handleRefreshNotes =
-    gameId === "Endfield"
+    gameId === "SilverPalace"
+      ? () => void silverPalace.refreshAll(true)
+      : gameId === "Endfield"
       ? () => onRefreshEndfield?.()
       : gameId === "Nikke"
       ? () => onRefreshNikke?.()
@@ -2217,8 +2267,12 @@ export const GameDetailView = memo(function GameDetailView({
     arknightsNotes?.fetched_at,
   ]);
   const probe = scan?.games.find((g) => g.id === gameId);
+  // This page refreshes its local installation on activation and manual refresh.
+  const missingPalaceLauncher = gameId === "SilverPalace" &&
+    !(silverPalace.install?.launcher_installed ?? probe?.bot_detected);
   const isRunningAny = activeRunGame !== null;
-  const isThisRunning = activeRunGame === gameId || activeRunGame === "All";
+  const isThisRunning =
+    activeRunGame === gameId || (!meta.launcherOnly && activeRunGame === "All");
   const fallbackRuntimeSyncRef = useRef<number>(Date.now());
   useEffect(() => {
     fallbackRuntimeSyncRef.current = Date.now();
@@ -2357,6 +2411,40 @@ export const GameDetailView = memo(function GameDetailView({
                   <PixelLoader variant="thinking" color={meta.accent} size={11} />
                   <span>Playing</span>
                 </span>
+              ) : gameId === "SilverPalace" ? (
+                silverPalace.install ? (
+                  silverPalace.install.game_installed &&
+                  silverPalace.install.launcher_installed ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#82be90]" />
+                      <span>Installed</span>
+                    </span>
+                  ) : silverPalace.install.game_installed ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#d6b46a]" />
+                      <span>Launcher missing</span>
+                    </span>
+                  ) : silverPalace.install.launcher_installed ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#82be90]" />
+                      <span>Launcher ready</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#d6b46a]" />
+                      <span>Not installed</span>
+                    </span>
+                  )
+                ) : silverPalace.loading ? (
+                  <span className="text-[var(--text-subtle)]">Checking</span>
+                ) : probe ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#d6b46a]" />
+                    <span>{probe.bot_detected ? "Launcher ready" : probe.game_detected ? "Client only" : "Not installed"}</span>
+                  </span>
+                ) : (
+                  <span className="text-[var(--text-subtle)]">Checking</span>
+                )
               ) : probe ? (
                 probe.game_detected ? (
                   <span className="inline-flex items-center gap-1.5">
@@ -2450,6 +2538,7 @@ export const GameDetailView = memo(function GameDetailView({
                 disabled={
                   gameUpdateActive ||
                   isLaunchingGame ||
+                  missingPalaceLauncher ||
                   (!meta.launcherOnly && probe ? !probe.game_detected : false)
                 }
                 onClick={() => onLaunchGame(gameId)}
@@ -2460,6 +2549,10 @@ export const GameDetailView = memo(function GameDetailView({
                 title={
                   gameUpdateActive
                     ? "Wait for game update to finish"
+                    : missingPalaceLauncher
+                    ? SILVER_PALACE_PATH_HINT
+                    : gameId === "SilverPalace"
+                    ? "Open Silver Palace Official Launcher"
                     : meta.launcherOnly
                     ? `Launch ${meta.name}`
                     : `Launch ${meta.name} directly (no bot)`
@@ -2476,7 +2569,15 @@ export const GameDetailView = memo(function GameDetailView({
                 ) : (
                   <Gamepad2 className="h-3.5 w-3.5" />
                 )}
-                <span>{isLaunchingGame ? "Launching..." : "Play"}</span>
+                <span>
+                  {gameId === "SilverPalace"
+                    ? isLaunchingGame
+                      ? "Opening..."
+                      : "Open Launcher"
+                    : isLaunchingGame
+                    ? "Launching..."
+                    : "Play"}
+                </span>
               </button>
             )}
 
@@ -2682,7 +2783,13 @@ export const GameDetailView = memo(function GameDetailView({
               : activeTab
           }
           onChange={setActiveTab}
-          options={meta.launcherOnly ? LAUNCHER_ONLY_TABS : GAME_DETAIL_TABS}
+          options={
+            gameId === "SilverPalace"
+              ? SILVER_PALACE_TABS
+              : meta.launcherOnly
+              ? LAUNCHER_ONLY_TABS
+              : GAME_DETAIL_TABS
+          }
         />
 
         {(activeTab === "overview" || activeTab === "profile") && notesConnected && (
@@ -2787,6 +2894,16 @@ export const GameDetailView = memo(function GameDetailView({
                 onDisconnect={onDisconnectWuwa}
                 onOpenSettings={onOpenSettings}
               />
+            ) : gameId === "SilverPalace" ? (
+              <SilverPalaceProfileView
+                install={silverPalace.install}
+                news={silverPalace.news}
+                mergedEvents={silverPalace.mergedEvents}
+                loading={silverPalace.loading}
+                refreshing={silverPalace.refreshing}
+                error={silverPalace.error}
+                onRefresh={silverPalace.refreshAll}
+              />
             ) : (
               <GameProfileTab
                 gameId={gameId}
@@ -2814,46 +2931,77 @@ export const GameDetailView = memo(function GameDetailView({
         </GameSubTabPanel>
       ) : activeTab === "game_settings" ? (
         <GameSubTabPanel tabKey={`${gameId}-game`} direction={tabDirection}>
-          {(gameId === "WutheringWaves" || gameId === "FateGrandOrder") && (
-            <div className="mt-4 surface-strip flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-[12px]">
-              <div className="min-w-0">
-                <div className="font-medium text-[var(--text-primary)]">
-                  {gameId === "FateGrandOrder"
-                    ? "Emulator or shortcut executable path"
-                    : "Wuthering Waves executable path"}
-                </div>
-                <div
-                  className={cn(
-                    "mt-0.5 truncate text-[11px] text-[var(--text-muted)]",
-                    probe?.game_exe && "font-mono-tech"
+          {gameId === "SilverPalace" ? (
+            <Suspense fallback={<LazySectionFallback variant="config" className="mt-4" />}>
+              <SilverPalaceGameTab
+                install={silverPalace.install}
+                launcherCheck={silverPalace.launcherCheck}
+                loading={silverPalace.loading}
+                checkingLauncher={silverPalace.checkingLauncher}
+                detectedGameExe={probe?.game_detected ? probe.game_exe : null}
+                isLaunching={isLaunchingGame}
+                onCheckLauncherUpdate={silverPalace.checkLauncherUpdate}
+                onLaunchLauncher={() => onLaunchGame("SilverPalace")}
+                onOpenSettings={onOpenGamePathsSettings ?? onOpenSettings}
+              />
+            </Suspense>
+          ) : (
+            <>
+              {(gameId === "WutheringWaves" || gameId === "FateGrandOrder") && (
+                <div className="mt-4 surface-strip flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-[12px]">
+                  <div className="min-w-0">
+                    <div className="font-medium text-[var(--text-primary)]">
+                      {gameId === "FateGrandOrder"
+                        ? "Emulator or shortcut executable path"
+                        : "Wuthering Waves executable path"}
+                    </div>
+                    <div
+                      className={cn(
+                        "mt-0.5 truncate text-[11px] text-[var(--text-muted)]",
+                        probe?.game_exe && "font-mono-tech"
+                      )}
+                    >
+                      {probe?.game_exe ||
+                        (gameId === "FateGrandOrder"
+                          ? "Not set — optionally configure MuMuPlayer, BlueStacks, or a shortcut in Settings → Games & Paths"
+                          : "Not detected — configure Wuthering Waves.exe in Settings → Games & Paths")}
+                    </div>
+                  </div>
+                  {(onOpenGamePathsSettings ?? onOpenSettings) && (
+                    <button
+                      type="button"
+                      onClick={onOpenGamePathsSettings ?? onOpenSettings}
+                      className="btn-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                    >
+                      <span>Configure path</span>
+                      <ArrowUpRight className="h-3 w-3" />
+                    </button>
                   )}
-                >
-                  {probe?.game_exe ||
-                    (gameId === "FateGrandOrder"
-                      ? "Not set — optionally configure MuMuPlayer, BlueStacks, or a shortcut in Settings → Games & Paths"
-                      : "Not detected — configure Wuthering Waves.exe in Settings → Games & Paths")}
                 </div>
-              </div>
-              {onOpenSettings && (
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="btn-press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-                >
-                  <span>Configure path</span>
-                  <ArrowUpRight className="h-3 w-3" />
-                </button>
               )}
-            </div>
+              <Suspense fallback={<LazySectionFallback variant="config" className="mt-4" />}>
+                <InGameSettingsTab gameId={gameId} />
+              </Suspense>
+            </>
           )}
-          <Suspense fallback={<LazySectionFallback variant="config" className="mt-4" />}>
-            <InGameSettingsTab gameId={gameId} />
-          </Suspense>
         </GameSubTabPanel>
       ) : (
         <GameSubTabPanel tabKey={`${gameId}-overview`} direction={tabDirection}>
-          {/* Zone 1: Live Game Telemetry Hero (ALL 9 Games) */}
-          {gameId === "FateGrandOrder" ||
+          {/* Zone 1: Live Game Telemetry Hero (ALL Games) */}
+          {gameId === "SilverPalace" ? (
+            <Suspense fallback={<LazySectionFallback variant="profile" className="mt-4" />}>
+              <SilverPalaceOverviewCard
+                install={silverPalace.install}
+                news={silverPalace.news}
+                launcherCheck={silverPalace.launcherCheck}
+                mergedEvents={silverPalace.mergedEvents}
+                loading={silverPalace.loading}
+                gameDetected={Boolean(probe?.game_detected)}
+                onOpenNewsTab={() => setActiveTab("profile")}
+                onOpenGameTab={() => setActiveTab("game_settings")}
+              />
+            </Suspense>
+          ) : gameId === "FateGrandOrder" ||
           gameId === "WutheringWaves" ||
           gameId === "Morimens" ? (
             <GameOverviewPulseCard
@@ -2870,7 +3018,7 @@ export const GameDetailView = memo(function GameDetailView({
               onOpenProfile={() => setActiveTab("profile")}
               onOpenConfig={() => setActiveTab("settings")}
               onOpenGame={() => setActiveTab("game_settings")}
-              onOpenSettings={onOpenSettings}
+              onOpenSettings={onOpenGamePathsSettings ?? onOpenSettings}
             />
           ) : (
             <>
@@ -2920,34 +3068,135 @@ export const GameDetailView = memo(function GameDetailView({
             }}
           />
 
-          {/* Live console when running or logs present (isolated subscriber to useLiveLogs) */}
-          <GameDetailLiveLogCard
-            gameId={gameId}
-            isThisRunning={isThisRunning}
-            accent={meta.accent}
-            fallbackLogs={logs}
-          />
+          {/* Live console when running or logs present (automated games only) */}
+          {!meta.launcherOnly && (
+            <GameDetailLiveLogCard
+              gameId={gameId}
+              isThisRunning={isThisRunning}
+              accent={meta.accent}
+              fallbackLogs={logs}
+            />
+          )}
 
           {/* Activity & Captures Footer */}
-          {!latestShot && gameRuns.length === 0 ? (
+          {meta.launcherOnly ? (
+            (() => {
+              const hasTrackedPlaytime = Boolean(
+                gameRuntime &&
+                  (gameRuntime.running ||
+                    gameRuntime.total_seconds > 0 ||
+                    gameRuntime.sessions > 0 ||
+                    gameRuntime.last_played_at !== null)
+              );
+              const activeRecentDays = (gameRuntime?.recent_days ?? [])
+                .filter((d) => d.seconds > 0)
+                .slice(-7)
+                .reverse();
+
+              if (!hasTrackedPlaytime) {
+                return (
+                  <div className="mt-4 mb-4 surface-card rounded-2xl border border-white/[0.07] px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <History className="h-4 w-4 shrink-0 text-[var(--text-subtle)]" />
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-medium text-[var(--text-secondary)]">
+                          No recorded play sessions for {meta.shortName} yet
+                        </div>
+                        <div className="text-[11.5px] text-[var(--text-subtle)] truncate">
+                          Launch {meta.name} from Halcyon to track playtime and recent sessions.
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <section className="mt-4 mb-4 surface-card rounded-2xl border border-white/[0.07] overflow-hidden">
+                  <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <History className="h-3.5 w-3.5 shrink-0 text-[var(--text-subtle)]" />
+                      <h2 className="text-[13px] font-medium text-[var(--text-primary)]">
+                        Play activity
+                      </h2>
+                    </div>
+                    <span className="tabular-nums-ui text-[11.5px] text-[var(--text-subtle)] shrink-0">
+                      {gameRuntime?.running
+                        ? "Session in progress"
+                        : gameRuntime && gameRuntime.sessions > 0
+                        ? `${gameRuntime.sessions} ${
+                            gameRuntime.sessions === 1 ? "session" : "sessions"
+                          } · Last played ${formatLastPlayed(
+                            gameRuntime.last_played_at
+                          )}`
+                        : `Last played ${formatLastPlayed(
+                            gameRuntime?.last_played_at
+                          )}`}
+                    </span>
+                  </div>
+
+                  {activeRecentDays.length > 0 ? (
+                    <div className="divide-y divide-white/[0.05]">
+                      {activeRecentDays.map((day) => {
+                        const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(day.date);
+                        const dayDate = m
+                          ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+                          : null;
+                        const dayLabel =
+                          dayDate && !Number.isNaN(dayDate.getTime())
+                            ? dayDate.toLocaleDateString(undefined, {
+                                weekday: "short",
+                                month: "short",
+                                day: "numeric",
+                              })
+                            : day.date;
+                        return (
+                          <div
+                            key={day.date}
+                            className="flex items-center justify-between gap-3 px-5 py-2.5 text-[12px]"
+                          >
+                            <span className="text-[var(--text-secondary)]">
+                              {dayLabel}
+                            </span>
+                            <span className="tabular-nums-ui font-medium text-[var(--text-primary)]">
+                              <RollingPlaytime
+                                seconds={day.seconds}
+                                animated={false}
+                              />
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-[12px] text-[var(--text-muted)]">
+                      <span>Tracked local playtime</span>
+                      <span className="tabular-nums-ui font-medium text-[var(--text-primary)]">
+                        <RollingPlaytime
+                          seconds={gameRuntime?.total_seconds}
+                          animated={false}
+                        />
+                      </span>
+                    </div>
+                  )}
+                </section>
+              );
+            })()
+          ) : !latestShot && gameRuns.length === 0 ? (
             <div className="mt-4 mb-4 surface-card rounded-2xl border border-white/[0.07] px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <History className="h-4 w-4 shrink-0 text-[var(--text-subtle)]" />
                 <div className="min-w-0">
                   <div className="text-[12.5px] font-medium text-[var(--text-secondary)]">
-                    {meta.launcherOnly
-                      ? `No recorded play sessions for ${meta.shortName} yet`
-                      : `No recorded runs or captures for ${meta.shortName} yet`}
+                    No recorded runs or captures for {meta.shortName} yet
                   </div>
                   <div className="text-[11.5px] text-[var(--text-subtle)] truncate">
-                    {meta.launcherOnly
-                      ? `Launch ${meta.name} from Halcyon to track playtime and recent sessions.`
-                      : "Completed runs and end-of-run screenshots will appear here automatically."}
+                    Completed runs and end-of-run screenshots will appear here automatically.
                   </div>
                 </div>
               </div>
 
-              {!meta.launcherOnly && probe?.bot_detected ? (
+              {probe?.bot_detected ? (
                 <button
                   type="button"
                   disabled={isRunningAny || gameUpdateActive}
@@ -2960,7 +3209,7 @@ export const GameDetailView = memo(function GameDetailView({
                   />
                   <span>Run dailies</span>
                 </button>
-              ) : probe?.game_detected || gameId === "Morimens" ? (
+              ) : probe?.game_detected ? (
                 <button
                   type="button"
                   disabled={

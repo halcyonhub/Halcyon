@@ -10,7 +10,8 @@ export type BrailleMotif =
   | "fgo"
   | "wuwa"
   | "nikke"
-  | "morimens";
+  | "morimens"
+  | "silverpalace";
 
 interface BrailleArtCanvasProps {
   imageSrc?: string;
@@ -884,6 +885,50 @@ function BrailleArtCanvasInner({
             colR = isLightSurface ? (goldBit ? 148 : 54) : (goldBit ? 214 : 143);
             colG = isLightSurface ? (goldBit ? 116 : 116) : (goldBit ? 180 : 181);
             colB = isLightSurface ? (goldBit ? 56 : 112) : (goldBit ? 106 : 176);
+          } else if (motif === "silverpalace") {
+            // Victorian pocket-watch dial, fine clock ticks, and subtle magnifying-glass handle
+            const cx = 0.7;
+            const cy = 0.48;
+            const dx = (nx - cx) * 1.48;
+            const dy = ny - cy;
+            const dist = Math.hypot(dx, dy);
+            const angle = Math.atan2(dy, dx);
+            const outerRim = Math.exp(-Math.pow((dist - 0.36) * 20, 2));
+            const innerRim = Math.exp(-Math.pow((dist - 0.28) * 24, 2)) * 0.55;
+            // 12 clock ticks around the dial face
+            const tickWave = Math.pow(Math.abs(Math.cos(angle * 6)), 14);
+            const ticks = tickWave * (dist > 0.25 && dist < 0.35 ? 0.8 : 0);
+            // Crown bow at 12 o'clock
+            const crown = Math.exp(-Math.pow((Math.hypot(dx, dy + 0.42) - 0.065) * 26, 2)) * 0.75;
+            // Watch hands (roughly 10:10 / detective poise)
+            const h1Proj = dx * -0.76 + dy * -0.65;
+            const h1Perp = Math.abs(dx * 0.65 - dy * -0.76);
+            const hourHand =
+              h1Proj > 0.01 && h1Proj < 0.19
+                ? Math.exp(-Math.pow(h1Perp * 34, 2)) * 0.92
+                : 0;
+            const h2Proj = dx * 0.82 + dy * -0.57;
+            const h2Perp = Math.abs(dx * 0.57 + dy * 0.82);
+            const minHand =
+              h2Proj > 0.01 && h2Proj < 0.26
+                ? Math.exp(-Math.pow(h2Perp * 38, 2)) * 0.85
+                : 0;
+            // Subtle angled magnifying-glass handle extending toward bottom-right
+            const handleProj = (dx - 0.25) * 0.72 + (dy - 0.25) * 0.69;
+            const handlePerp = Math.abs((dx - 0.25) * -0.69 + (dy - 0.25) * 0.72);
+            const handle =
+              handleProj > 0.0 && handleProj < 0.28
+                ? Math.exp(-Math.pow(handlePerp * 26, 2)) * 0.72
+                : 0;
+            const centerPin = Math.exp(-Math.pow(dist * 24, 2)) * 0.85;
+            intensity = Math.min(
+              1,
+              outerRim + innerRim + ticks + crown + hourHand + minHand + handle + centerPin
+            );
+            const goldBit = hourHand > 0.32 || minHand > 0.32 || centerPin > 0.4 || crown > 0.4;
+            colR = isLightSurface ? (goldBit ? 148 : 68) : (goldBit ? 214 : 165);
+            colG = isLightSurface ? (goldBit ? 118 : 90) : (goldBit ? 180 : 185);
+            colB = isLightSurface ? (goldBit ? 58 : 132) : (goldBit ? 106 : 214);
           } else {
             // Fallback orbital starfield
             const dist = Math.hypot((nx - 0.7) * 1.4, ny - 0.55);

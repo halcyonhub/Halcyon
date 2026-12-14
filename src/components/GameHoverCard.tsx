@@ -11,6 +11,7 @@ import {
 } from "./icons";
 import { instantTransition, snappySpring } from "../lib/motion";
 import { useVisualPrefs } from "../lib/preferences";
+import { silverPalaceReadiness } from "../lib/silverPalaceReadiness";
 import inteyvatImg from "../assets/inteyvat.webp";
 import astralExpressImg from "../assets/astral-express.webp";
 import bangbooImg from "../assets/bangboo.webp";
@@ -20,6 +21,7 @@ import fgoImg from "../assets/fgo.webp";
 import wuwaImg from "../assets/wuwa.webp";
 import nikkeImg from "../assets/nikke.webp";
 import morimensImg from "../assets/morimens.webp";
+import silverpalaceImg from "../assets/silverpalace.webp";
 import { BrailleArtCanvas, type BrailleMotif } from "./BrailleArtCanvas";
 import { GameEnergyIcon } from "./GameEnergyIcon";
 import { HoyolabCompactStats } from "./HoyolabWidgets";
@@ -54,12 +56,13 @@ const HOVER_ART: Record<
   GenshinImpact: { src: inteyvatImg, motif: "genshin", anchor: "bottom-right" },
   StarRail: { src: astralExpressImg, motif: "hsr", anchor: "center" },
   ZenlessZoneZero: { src: bangbooImg, motif: "zzz", anchor: "center" },
-  Arknights: { src: arknightsImg, motif: "arknights", anchor: "center" },
   Endfield: { src: endfieldImg, motif: "endfield", anchor: "center" },
-  FateGrandOrder: { src: fgoImg, motif: "fgo", anchor: "center" },
-  WutheringWaves: { src: wuwaImg, motif: "wuwa", anchor: "center" },
+  Arknights: { src: arknightsImg, motif: "arknights", anchor: "center" },
   Nikke: { src: nikkeImg, motif: "nikke", anchor: "center" },
   Morimens: { src: morimensImg, motif: "morimens", anchor: "center" },
+  WutheringWaves: { src: wuwaImg, motif: "wuwa", anchor: "center" },
+  SilverPalace: { src: silverpalaceImg, motif: "silverpalace", anchor: "center" },
+  FateGrandOrder: { src: fgoImg, motif: "fgo", anchor: "center" },
 };
 
 export interface HoveredSidebarGame {
@@ -164,7 +167,7 @@ export function GameHoverCard({
                 className="h-1.5 w-1.5 rounded-full"
                 style={{ backgroundColor: meta.accent }}
               />
-              <span>Launcher</span>
+              <span>{hovered.id === "SilverPalace" ? silverPalaceReadiness(probe).label : "Launcher"}</span>
             </span>
           ) : isRunning ? (
             <span
@@ -311,6 +314,8 @@ export function GameHoverCard({
                 <span className="truncate text-[var(--text-muted)]">
                   {hovered.id === "WutheringWaves"
                     ? "Direct launcher & Kuro Pass dossier"
+                    : hovered.id === "SilverPalace"
+                    ? "Official launcher · News & event countdowns"
                     : "Launcher only (anti-bot policy)"}
                 </span>
               </div>

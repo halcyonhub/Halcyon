@@ -256,5 +256,40 @@ export function GameEnergyIcon({
           />
         </svg>
       );
+
+    case "SilverPalace":
+      // Victorian pocket-watch sigil: crown bow, circular dial, and 10:10 watch hands
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          className={className}
+          style={style}
+        >
+          {title ? <title>{title}</title> : null}
+          <path
+            d="M9.6 3.0 H14.4 M12 3.0 V5.2"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+          />
+          <circle
+            cx="12"
+            cy="13.2"
+            r="7.8"
+            stroke="currentColor"
+            strokeWidth="1.9"
+          />
+          <path
+            d="M9.2 10.6 L12 13.2 L15.6 10.9"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="12" cy="13.2" r="1.25" fill="currentColor" />
+        </svg>
+      );
   }
 }

@@ -87,6 +87,9 @@
   --fgo-buster: #d67d6b;
   --fgo-quick: #74bfa9;
   --fgo-extra: #a696d6;
+  --silverpalace-accent: #a5b9d6;
+  --silverpalace-accent-soft: rgba(165, 185, 214, 0.14);
+  --silverpalace-sapphire: #809bc6;
   --shadow-popover: 0 20px 48px -12px rgba(2, 4, 10, 0.72), 0 0 0 1px rgba(186, 214, 245, 0.07);
   --shadow-modal: 0 28px 72px -12px rgba(2, 4, 10, 0.82), 0 0 0 1px rgba(186, 214, 245, 0.09);
   --shadow-curtain: -10px 0 26px -14px rgba(2, 4, 10, 0.68);

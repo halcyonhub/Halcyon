@@ -42,6 +42,9 @@ pub struct GameUpdateInfo {
     /// `"global" | "cn"`
     pub region: String,
     pub install_dir: Option<String>,
+    /// A validated launcher executable, independent of the game client or its version.
+    #[serde(default)]
+    pub launcher_available: bool,
     pub installed_version: Option<String>,
     pub latest_version: Option<String>,
     pub predownload_version: Option<String>,
@@ -114,6 +117,7 @@ pub fn game_display_name(game_id: &str) -> &'static str {
         "Arknights" => "Arknights",
         "Nikke" => "NIKKE",
         "Morimens" => "Morimens",
+        "SilverPalace" => "Silver Palace",
         "FateGrandOrder" => "Fate/Grand Order",
         _ => "Game",
     }
@@ -128,6 +132,7 @@ pub const ALL_GAMES: &[&str] = &[
     "Arknights",
     "Nikke",
     "Morimens",
+    "SilverPalace",
     "FateGrandOrder",
 ];
 
@@ -626,8 +631,13 @@ fn game_process_names(game_id: &str) -> Vec<String> {
         let configured = configured_game_exe(game_id)
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
         if let Some(exe) = configured {
-            let generic_launcher = game_id == "WutheringWaves" && exe == "launcher.exe";
-            if exe.ends_with(".exe") && !generic_launcher && !names.contains(&exe) {
+            let disallowed_override = (game_id == "WutheringWaves" && exe == "launcher.exe")
+                || (game_id == "SilverPalace"
+                    && !matches!(
+                        exe.as_str(),
+                        "silverpalaceclient-win64-shipping.exe" | "silverpalaceclient.exe"
+                    ));
+            if exe.ends_with(".exe") && !disallowed_override && !names.contains(&exe) {
                 names.push(exe);
             }
         }
@@ -777,7 +787,7 @@ pub fn provider_for(game_id: &str) -> Option<Provider> {
         "WutheringWaves" => Some(Provider::Kuro),
         "Endfield" => Some(Provider::Gryphline),
         "Morimens" => Some(Provider::Steam),
-        "Arknights" | "Nikke" => Some(Provider::Launcher),
+        "Arknights" | "Nikke" | "SilverPalace" => Some(Provider::Launcher),
         "FateGrandOrder" => Some(Provider::Emulator),
         _ => None,
     }

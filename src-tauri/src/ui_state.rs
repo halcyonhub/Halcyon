@@ -63,6 +63,7 @@ fn default_enabled_games() -> Vec<String> {
         "Nikke".to_string(),
         "Morimens".to_string(),
         "WutheringWaves".to_string(),
+        "SilverPalace".to_string(),
         "FateGrandOrder".to_string(),
     ]
 }
@@ -393,6 +394,8 @@ pub struct UiState {
     pub onboarded: bool,
     #[serde(default = "default_enabled_games")]
     pub enabled_games: Vec<String>,
+    #[serde(default)]
+    pub migrated_games: Vec<String>,
     #[serde(default = "default_overview_widgets")]
     pub widgets: Vec<OverviewWidgetInstance>,
     #[serde(default)]
@@ -421,11 +424,32 @@ pub struct UiState {
     pub extra: Map<String, Value>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GameSelectionChange {
+    Migrate { games: Vec<String> },
+    SetEnabled { game: String, enabled: bool },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameSelection {
+    enabled_games: Vec<String>,
+    migrated_games: Vec<String>,
+}
+
+fn insert_unique(games: &mut Vec<String>, game: String) {
+    if !games.contains(&game) {
+        games.push(game);
+    }
+}
+
 impl Default for UiState {
     fn default() -> Self {
         Self {
             onboarded: false,
             enabled_games: default_enabled_games(),
+            migrated_games: Vec::new(),
             widgets: default_overview_widgets(),
             theme: ThemePreference::Dark,
             sidebar_open: true,
@@ -859,6 +883,57 @@ impl UiStateStore {
         }
     }
 
+    /// Check migration markers and apply only the requested games under the same lock.
+    /// A delayed scan or a toggle on another device never replaces the current selection.
+    pub fn update_game_selection(&self, change: GameSelectionChange) -> Result<GameSelection, String> {
+        let mut guard = self
+            .guard
+            .channel
+            .state
+            .lock()
+            .map_err(|_| "UiStateStore lock poisoned".to_string())?;
+        let mut next = GameSelection {
+            enabled_games: guard.current.enabled_games.clone(),
+            migrated_games: guard.current.migrated_games.clone(),
+        };
+        match change {
+            GameSelectionChange::Migrate { games } => {
+                for game in games {
+                    if !crate::game_meta::GAMES.iter().any(|entry| entry.id == game) {
+                        return Err("Unknown game in migration".to_string());
+                    }
+                    if !next.migrated_games.contains(&game) {
+                        next.migrated_games.push(game.clone());
+                        insert_unique(&mut next.enabled_games, game);
+                    }
+                }
+            }
+            GameSelectionChange::SetEnabled { game, enabled } => {
+                if !crate::game_meta::GAMES.iter().any(|entry| entry.id == game) {
+                    return Err("Unknown game in selection".to_string());
+                }
+                if enabled {
+                    insert_unique(&mut next.enabled_games, game.clone());
+                } else {
+                    next.enabled_games.retain(|id| id != &game);
+                    if next.enabled_games.is_empty() {
+                        return Err("Keep at least one game enabled".to_string());
+                    }
+                }
+                insert_unique(&mut next.migrated_games, game);
+            }
+        }
+        if next.enabled_games != guard.current.enabled_games
+            || next.migrated_games != guard.current.migrated_games
+        {
+            guard.current.enabled_games.clone_from(&next.enabled_games);
+            guard.current.migrated_games.clone_from(&next.migrated_games);
+            guard.mark_mutated();
+            self.guard.channel.cv.notify_all();
+        }
+        Ok(next)
+    }
+
     /// Merge a JSON object patch (e.g. from the Tauri React frontend or web bridge) into
     /// the typed `UiState` without losing fields omitted by the caller, and schedule a save.
     pub fn merge_json_value(&self, patch: Value) -> Result<UiState, String> {
@@ -874,7 +949,15 @@ impl UiStateStore {
                 .map_err(|e| format!("Failed to serialize base UI state: {e}"))?;
 
             if let (Some(base_obj), Some(patch_obj)) = (base.as_object_mut(), patch.as_object()) {
+                // Older paired tabs included the game list in every preference autosave.
+                // Explicit onboarding and game-only patches still own their selections.
+                let legacy_snapshot = patch_obj.contains_key("prefs")
+                    && patch_obj.contains_key("widgets")
+                    && !patch_obj.contains_key("onboarded");
                 for (k, v) in patch_obj {
+                    if legacy_snapshot && k == "enabledGames" {
+                        continue;
+                    }
                     base_obj.insert(k.clone(), v.clone());
                 }
             } else if patch.is_null() {
@@ -883,8 +966,16 @@ impl UiStateStore {
                 return Err("UI state payload must be a JSON object".to_string());
             }
 
-            let next: UiState = serde_json::from_value(base)
+            let mut next: UiState = serde_json::from_value(base)
                 .map_err(|e| format!("Failed to parse merged UI state: {e}"))?;
+            if patch.get("migratedGames").is_some() {
+                let incoming = std::mem::replace(
+                    &mut next.migrated_games, guard.current.migrated_games.clone(),
+                );
+                for game in incoming {
+                    insert_unique(&mut next.migrated_games, game);
+                }
+            }
 
             if guard.persisted_on_disk && next == guard.current {
                 (next, false)
@@ -1511,6 +1602,117 @@ mod tests {
         let reloaded = UiStateStore::open(path.clone());
         assert!(!reloaded.get().bridge_enabled);
         assert!(reloaded.get().prefs.low_performance_mode);
+
+        drop(reloaded);
+        drop(store);
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+
+    #[test]
+    fn migrated_games_union_is_monotonic_even_for_stale_or_empty_arrays() {
+        let path = temp_state_path("marker_union");
+        let store = UiStateStore::open(path.clone());
+        for markers in [
+            json!(["SilverPalace"]),
+            json!(["FateGrandOrder", "FateGrandOrder"]),
+            json!([]),
+            json!(["SilverPalace"]),
+        ] {
+            store.merge_json_value(json!({ "migratedGames": markers })).unwrap();
+        }
+        assert_eq!(store.get().migrated_games, ["SilverPalace", "FateGrandOrder"]);
+        drop(store);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn silver_palace_migration_and_stale_preference_saves_respect_desktop_opt_out() {
+        let path = temp_state_path("paired_opt_out");
+        let desktop = UiStateStore::open(path.clone());
+        let paired = desktop.clone();
+        let migrate = || GameSelectionChange::Migrate { games: vec!["SilverPalace".into()] };
+        desktop.merge_json_value(json!({ "enabledGames": ["StarRail"] })).unwrap();
+        let first = desktop.update_game_selection(migrate()).unwrap();
+        assert_eq!(first.enabled_games, ["StarRail", "SilverPalace"]);
+        assert_eq!(first.migrated_games, ["SilverPalace"]);
+        desktop.update_game_selection(GameSelectionChange::SetEnabled {
+            game: "SilverPalace".into(), enabled: false,
+        }).unwrap();
+
+        // A second client can finish a scan that started before the desktop migration.
+        let late = paired.update_game_selection(migrate()).unwrap();
+        assert_eq!(late.enabled_games, ["StarRail"]);
+        assert_eq!(late.migrated_games, ["SilverPalace"]);
+        for patch in [
+            json!({ "theme": "light" }),
+            json!({ "collapsedGroups": { "games": true } }),
+            json!({ "quickNotes": [] }),
+            json!({ "prefs": {}, "widgets": [], "enabledGames": first.enabled_games, "migratedGames": [] }),
+        ] {
+            let state = paired.merge_json_value(patch).unwrap();
+            assert_eq!(state.enabled_games, ["StarRail"]);
+            assert_eq!(state.migrated_games, ["SilverPalace"]);
+        }
+        let changed = paired.update_game_selection(GameSelectionChange::SetEnabled {
+            game: "GenshinImpact".into(), enabled: true,
+        }).unwrap();
+        assert_eq!(changed.enabled_games, ["StarRail", "GenshinImpact"]);
+        desktop.flush().unwrap();
+        let saved: UiState = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.enabled_games, changed.enabled_games);
+        assert_eq!(saved.migrated_games, changed.migrated_games);
+        assert_eq!(saved.theme, ThemePreference::Light);
+        assert!(saved.collapsed_groups["games"]);
+        assert!(saved.quick_notes.is_empty());
+        drop(paired);
+        drop(desktop);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn migrated_games_defaults_empty_roundtrips_and_survives_partial_merges() {
+        // Older ui_state.json without migratedGames must default to empty.
+        let legacy: UiState = serde_json::from_str(r#"{"theme":"dark","enabledGames":["GenshinImpact"]}"#)
+            .expect("legacy ui_state parses");
+        assert!(
+            legacy.migrated_games.is_empty(),
+            "missing migratedGames should default to empty"
+        );
+
+        let path = temp_state_path("migrated_games");
+        let store = UiStateStore::open_with_debounce(path.clone(), Duration::from_millis(20));
+        assert!(store.get().migrated_games.is_empty());
+
+        // Set migratedGames via camelCase JSON merge and verify serialized key name.
+        store
+            .merge_json_value(json!({
+                "enabledGames": ["GenshinImpact"],
+                "migratedGames": ["SilverPalace", "FateGrandOrder"]
+            }))
+            .expect("merge migratedGames succeeds");
+        store.flush().expect("flush succeeds");
+
+        let raw = fs::read_to_string(&path).expect("read ui_state.json");
+        let json_val: Value = serde_json::from_str(&raw).expect("valid json");
+        assert_eq!(
+            json_val.get("migratedGames"),
+            Some(&json!(["SilverPalace", "FateGrandOrder"]))
+        );
+
+        // Partial merge omitting migratedGames must preserve existing markers.
+        store
+            .merge_json_value(json!({ "theme": "light" }))
+            .expect("partial merge succeeds");
+        store.flush().expect("flush after partial merge succeeds");
+
+        let reloaded = UiStateStore::open(path.clone());
+        assert_eq!(
+            reloaded.get().migrated_games,
+            vec!["SilverPalace".to_string(), "FateGrandOrder".to_string()]
+        );
+        assert_eq!(reloaded.get().theme, ThemePreference::Light);
 
         drop(reloaded);
         drop(store);

@@ -154,6 +154,20 @@ pub const GAMES: &[GameMeta] = &[
         default_game_exe: r"C:\Wuthering Waves\Wuthering Waves Game\Wuthering Waves.exe",
     },
     GameMeta {
+        id: "SilverPalace",
+        key: "silverpalace",
+        display_name: "Silver Palace",
+        short_name: "Silver Palace",
+        embed_color: 0xA5B9D6, // Silver mist blue
+        aliases: &["silverpalace", "silver palace", "silver_palace", "silver-palace"],
+        process_exes: &["silverpalaceclient-win64-shipping.exe", "silverpalaceclient.exe"],
+        registry_subkey: None,
+        bot_name: None,
+        bot_repo: None,
+        bot_exes: &[],
+        default_game_exe: "",
+    },
+    GameMeta {
         id: "FateGrandOrder",
         key: "fategrandorder",
         display_name: "Fate/Grand Order",
@@ -198,6 +212,8 @@ pub const ALL_GAME_EXES: &[&str] = &[
     "morimens.exe",
     "client-win64-shipping.exe",
     "wuthering waves.exe",
+    "silverpalaceclient-win64-shipping.exe",
+    "silverpalaceclient.exe",
 ];
 
 /// Exact lookup by canonical Halcyon GameId (e.g. `"GenshinImpact"`).
@@ -296,7 +312,7 @@ mod tests {
 
     #[test]
     fn games_table_has_unique_ids_and_keys() {
-        assert_eq!(GAMES.len(), 9);
+        assert_eq!(GAMES.len(), 10);
         let ids: HashSet<_> = GAMES.iter().map(|g| g.id).collect();
         let keys: HashSet<_> = GAMES.iter().map(|g| g.key).collect();
         assert_eq!(ids.len(), GAMES.len());
@@ -317,6 +333,11 @@ mod tests {
         assert_eq!(canonical_key("WuWa"), "wutheringwaves");
         assert_eq!(canonical_key("Fate/Grand Order"), "fategrandorder");
         assert_eq!(canonical_key("FGO"), "fategrandorder");
+        assert_eq!(canonical_key("SilverPalace"), "silverpalace");
+        assert_eq!(canonical_key("Silver Palace"), "silverpalace");
+        assert_eq!(canonical_key("silver_palace"), "silverpalace");
+        assert_eq!(canonical_key("silver-palace"), "silverpalace");
+        assert_eq!(canonical_key("sp"), "");
         assert_eq!(canonical_key("unknown game"), "");
     }
 

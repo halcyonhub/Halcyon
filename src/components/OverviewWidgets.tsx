@@ -8,6 +8,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  Clock,
   Coins,
   Compass,
   Crosshair,
@@ -102,6 +103,7 @@ export type OverviewWidgetId =
   | "game_nikke"
   | "game_morimens"
   | "game_wuwa"
+  | "game_silverpalace"
   | "game_fgo"
   | "stamina_tracker"
   | "endgame_tracker"
@@ -156,6 +158,7 @@ export const GAME_WIDGET_TO_ID: Partial<Record<OverviewWidgetId, GameId>> = {
   game_nikke: "Nikke",
   game_morimens: "Morimens",
   game_wuwa: "WutheringWaves",
+  game_silverpalace: "SilverPalace",
   game_fgo: "FateGrandOrder",
 };
 
@@ -167,6 +170,7 @@ export function gameIdToWidgetId(gameId: GameId): OverviewWidgetId {
   if (gameId === "Nikke") return "game_nikke";
   if (gameId === "Morimens") return "game_morimens";
   if (gameId === "WutheringWaves") return "game_wuwa";
+  if (gameId === "SilverPalace") return "game_silverpalace";
   if (gameId === "FateGrandOrder") return "game_fgo";
   return "game_zzz";
 }
@@ -284,6 +288,20 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     minH: 1,
     maxH: 2,
     accent: GAMES.WutheringWaves.accent,
+  },
+  {
+    id: "game_silverpalace",
+    title: "Silver Palace",
+    description:
+      "Official launcher game widget with Braille art, local playtime, and quick launcher access.",
+    category: "Game Cards",
+    defaultW: 2,
+    defaultH: 1,
+    minW: 2,
+    maxW: 6,
+    minH: 1,
+    maxH: 2,
+    accent: GAMES.SilverPalace.accent,
   },
   {
     id: "game_fgo",
@@ -626,6 +644,8 @@ export function widgetIcon(
       return Moon;
     case "game_wuwa":
       return Sparkles;
+    case "game_silverpalace":
+      return Clock;
     case "game_fgo":
       return Star;
     case "action_queue":
@@ -1609,6 +1629,17 @@ export const ResetCountdownsWidget = memo(function ResetCountdownsWidget({
   const morimensReset = showSecondary
     ? computeResetRemaining(8, 9, nowMs)
     : null;
+  const silverPalaceOffset =
+    activeRegion === "NA" ? -5 : activeRegion === "EU" ? 1 : 8;
+  const silverPalaceTzLabel =
+    activeRegion === "NA"
+      ? "UTC-5"
+      : activeRegion === "EU"
+      ? "UTC+1"
+      : "UTC+8";
+  const silverPalaceReset = showSecondary
+    ? computeResetRemaining(silverPalaceOffset, 4, nowMs)
+    : null;
 
   return (
     <WidgetFrame
@@ -1709,21 +1740,15 @@ export const ResetCountdownsWidget = memo(function ResetCountdownsWidget({
         </div>
       </div>
 
-      {showSecondary && akReset && nikkeReset && wuwaReset && fgoReset && morimensReset && (
+      {showSecondary &&
+        akReset &&
+        nikkeReset &&
+        wuwaReset &&
+        fgoReset &&
+        morimensReset &&
+        silverPalaceReset && (
         <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-hairline)] pt-1.5">
           {[
-            {
-              game: GAMES.WutheringWaves,
-              label: wuwaRegion ? `Wuthering Waves (${wuwaRegion})` : "Wuthering Waves",
-              tz: wuwaTz.tzLabel,
-              reset: wuwaReset,
-            },
-            {
-              game: GAMES.FateGrandOrder,
-              label: fgoTz.label,
-              tz: fgoTz.tzLabel,
-              reset: fgoReset,
-            },
             {
               game: GAMES.Arknights,
               label: "Arknights (EN)",
@@ -1741,6 +1766,24 @@ export const ResetCountdownsWidget = memo(function ResetCountdownsWidget({
               label: "Morimens",
               tz: "09:00 UTC+8",
               reset: morimensReset,
+            },
+            {
+              game: GAMES.WutheringWaves,
+              label: wuwaRegion ? `Wuthering Waves (${wuwaRegion})` : "Wuthering Waves",
+              tz: wuwaTz.tzLabel,
+              reset: wuwaReset,
+            },
+            {
+              game: GAMES.SilverPalace,
+              label: "Silver Palace",
+              tz: silverPalaceTzLabel,
+              reset: silverPalaceReset,
+            },
+            {
+              game: GAMES.FateGrandOrder,
+              label: fgoTz.label,
+              tz: fgoTz.tzLabel,
+              reset: fgoReset,
             },
           ].map((sec) => (
             <div

@@ -24,6 +24,8 @@ pub mod routines;
 pub mod runner;
 pub mod security;
 pub mod setup_manager;
+pub mod silver_palace_api;
+pub mod silver_palace_install;
 pub mod skport_nikke_profile;
 pub mod startup;
 pub mod ui_state;
@@ -1141,6 +1143,9 @@ pub fn run() {
             load_fgo_battle_plan,
             save_fgo_battle_plan,
             delete_fgo_battle_plan,
+            get_silver_palace_install,
+            fetch_silver_palace_news,
+            check_silver_palace_launcher,
             fetch_hoyo_profile,
             fetch_hoyo_character_detail,
             fetch_hoyo_ledgers,
@@ -1164,6 +1169,7 @@ pub fn run() {
             send_stamina_digest,
             send_endgame_alert,
             get_ui_state,
+            update_game_selection,
             save_ui_state,
             get_remote_access_status,
             set_tailscale_serve,

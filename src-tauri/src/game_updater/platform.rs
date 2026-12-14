@@ -305,16 +305,20 @@ pub fn check(game_id: &str, exe: Option<&Path>) -> GameUpdateInfo {
         "Arknights" => {
             info.provider = "launcher".to_string();
             info.installed_version = yostar_version(exe);
-            info.status_note = Some(match find_yostar_launcher(exe) {
-                Some(_) => "Updated by the Yostar launcher — use Open launcher".to_string(),
-                None => "Yostar launcher not found next to the game folder".to_string(),
+            info.launcher_available = find_yostar_launcher(exe).is_some();
+            info.status_note = Some(if info.launcher_available {
+                "Updated by the Yostar launcher — use Open launcher".to_string()
+            } else {
+                "Yostar launcher not found next to the game folder".to_string()
             });
         }
         "Nikke" => {
             info.provider = "launcher".to_string();
-            info.status_note = Some(match exe.and_then(crate::runner::resolve_nikke_launcher_exe) {
-                Some(_) => "Updated by the NIKKE (Level Infinite) launcher — use Open launcher".to_string(),
-                None => "NIKKE launcher not found".to_string(),
+            info.launcher_available = exe.and_then(crate::runner::resolve_nikke_launcher_exe).is_some();
+            info.status_note = Some(if info.launcher_available {
+                "Updated by the NIKKE (Level Infinite) launcher — use Open launcher".to_string()
+            } else {
+                "NIKKE launcher not found".to_string()
             });
         }
         "FateGrandOrder" => {
@@ -326,11 +330,33 @@ pub fn check(game_id: &str, exe: Option<&Path>) -> GameUpdateInfo {
                 "Emulator not configured — set the emulator path in Settings → Paths".to_string()
             });
         }
+        "SilverPalace" => {
+            return silver_palace_update_info(crate::silver_palace_install::resolve_install(exe));
+        }
         _ => {
             info.provider = "launcher".to_string();
         }
     }
     info
+}
+
+fn silver_palace_update_info(install: crate::silver_palace_install::SilverPalaceInstall) -> GameUpdateInfo {
+    let root = install.game_root.as_deref().filter(|p| p.is_dir());
+    let launcher_available = install.launcher_exe.is_some();
+    GameUpdateInfo {
+        game_id: "SilverPalace".to_string(),
+        provider: "launcher".to_string(),
+        region: "global".to_string(),
+        install_dir: root.map(|p| p.to_string_lossy().to_string()),
+        installed_version: root.and_then(|p| crate::silver_palace_install::read_game_meta(p).version),
+        launcher_available,
+        status_note: Some(if launcher_available {
+            "Game updates are managed by the Silver Palace launcher.".to_string()
+        } else {
+            "Silver Palace launcher not found. Set Launcher.exe in Settings → Games & Paths.".to_string()
+        }),
+        ..Default::default()
+    }
 }
 
 pub fn open_platform_updater(game_id: &str, action: &str, exe: Option<&Path>) -> Result<String, String> {
@@ -363,6 +389,7 @@ pub fn open_platform_updater(game_id: &str, action: &str, exe: Option<&Path>) ->
             spawn_exe(&launcher)?;
             Ok("Opened the GRYPHLINK launcher".to_string())
         }
+        "SilverPalace" => crate::silver_palace_install::open_silver_palace_launcher(exe),
         "FateGrandOrder" => Err(
             "Fate/Grand Order updates through the emulator's Play Store — launch the emulator from Halcyon".to_string(),
         ),
@@ -376,6 +403,30 @@ pub fn open_platform_updater(game_id: &str, action: &str, exe: Option<&Path>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silver_palace_updater_requires_a_validated_launcher_independently_of_client() {
+        use crate::silver_palace_install::{resolve_install_with, BOOTSTRAPPER_EXE, LAUNCHER_EXE, LAUNCHER_GLOBAL_EXE};
+        let root = std::env::temp_dir().join(format!("halcyon_sp_updater_{}", std::process::id()));
+        let client = root.join("Silver Palace").join(BOOTSTRAPPER_EXE);
+        let launcher = root.join(LAUNCHER_EXE);
+        fs::create_dir_all(client.parent().unwrap()).unwrap();
+        fs::write(&client, b"").unwrap();
+        fs::write(&launcher, b"").unwrap();
+        let check = |exe: &Path| silver_palace_update_info(resolve_install_with(Some(exe), None, &[]));
+        let client_only = check(&client);
+        assert!(client_only.install_dir.is_some());
+        assert!(!client_only.launcher_available);
+        fs::write(root.join(LAUNCHER_GLOBAL_EXE), b"").unwrap();
+        assert!(check(&client).launcher_available);
+        fs::remove_file(&client).unwrap();
+        let launcher_only = check(&launcher);
+        assert!(launcher_only.install_dir.is_none());
+        assert!(launcher_only.launcher_available);
+        fs::remove_file(&launcher).unwrap();
+        assert!(!check(&launcher).launcher_available);
+        let _ = fs::remove_dir_all(root);
+    }
 
     const ACF: &str = r#""AppState"
 {

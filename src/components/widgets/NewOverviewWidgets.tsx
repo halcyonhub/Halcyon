@@ -860,7 +860,10 @@ export function LaunchDockWidget({
     if (rt?.running) {
       return { text: "", tone: "live", runningEntry: rt };
     }
-    if (activeRunGame === id || activeRunGame === "All") {
+    if (
+      activeRunGame === id ||
+      (!GAMES[id].launcherOnly && activeRunGame === "All")
+    ) {
       return { text: "Automating...", tone: "bot" };
     }
     if (id === "GenshinImpact" && hoyolabNotes?.genshin) {
@@ -919,6 +922,13 @@ export function LaunchDockWidget({
       return {
         text: `Master Lv.${acc.master_level} · ${acc.region}`,
         compactText: `Lv.${acc.master_level} · ${acc.region}`,
+        tone: "muted",
+      };
+    }
+    if (id === "SilverPalace") {
+      return {
+        text: "Official launcher",
+        compactText: "Launcher",
         tone: "muted",
       };
     }

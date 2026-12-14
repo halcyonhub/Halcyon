@@ -21,6 +21,7 @@ const GAME_WIDGET_TO_GAME_ID: Record<string, GameId> = {
   game_nikke: "Nikke",
   game_morimens: "Morimens",
   game_wuwa: "WutheringWaves",
+  game_silverpalace: "SilverPalace",
   game_fgo: "FateGrandOrder",
 };
 
@@ -43,7 +44,8 @@ function isAutomatedGameWidget(widgetId: string): boolean {
   return (
     widgetId !== "game_morimens" &&
     widgetId !== "game_wuwa" &&
-    widgetId !== "game_fgo"
+    widgetId !== "game_fgo" &&
+    widgetId !== "game_silverpalace"
   );
 }
 

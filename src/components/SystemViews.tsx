@@ -778,7 +778,7 @@ function computeGameReset(gameId: GameId, region: ServerRegion, now: Date) {
       serverClock: "04:00 UTC (NA)",
     };
   }
-  // HoYoverse (Genshin, HSR, ZZZ), Endfield & Wuthering Waves: 04:00 in selected region server time
+  // HoYoverse (Genshin, HSR, ZZZ), Endfield, Wuthering Waves & Silver Palace: 04:00 in selected region server time
   const offset = REGION_OFFSET_HOURS[region].utcOffset;
   return {
     ...computeNextResetAtUtcHour(4 - offset, now),

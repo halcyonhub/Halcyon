@@ -74,6 +74,8 @@ pub(crate) const EXCLUDED_GAME_AND_HOST_EXES: &[&str] = &[
     "client-win64-shipping.exe",
     "wuthering waves.exe",
     "morimens.exe",
+    "silverpalaceclient-win64-shipping.exe",
+    "silverpalaceclient.exe",
     "collapse.exe",
     "launcher.exe",
     "hyp.exe",

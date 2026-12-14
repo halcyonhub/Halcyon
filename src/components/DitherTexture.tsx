@@ -326,12 +326,13 @@ export type PillPatternId =
   | "GenshinImpact"
   | "StarRail"
   | "ZenlessZoneZero"
-  | "Arknights"
   | "Endfield"
-  | "FateGrandOrder"
-  | "WutheringWaves"
+  | "Arknights"
   | "Nikke"
-  | "Morimens";
+  | "Morimens"
+  | "WutheringWaves"
+  | "SilverPalace"
+  | "FateGrandOrder";
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace("#", "");
@@ -479,6 +480,26 @@ function getOrRenderPillSurface(
         const cutout = Math.hypot(lx - 0.13, ly + 0.05) < 0.27 ? 0.22 : 1;
         const inner = Math.exp(-Math.pow((dist - 0.15) * 20, 2)) * 0.42;
         field = Math.min(1, ring * cutout * 0.95 + inner);
+      } else if (gameId === "SilverPalace") {
+        // Simplified tilted Victorian pocket-watch rim and two hands
+        const tx = lx * 0.94 - ly * 0.34;
+        const ty = lx * 0.34 + ly * 0.94;
+        const tDist = Math.hypot(tx * 0.92, ty);
+        const rim = Math.exp(-Math.pow((tDist - 0.34) * 17, 2));
+        const h1Proj = tx * -0.74 + ty * -0.67;
+        const h1Perp = Math.abs(tx * 0.67 - ty * -0.74);
+        const hand1 =
+          h1Proj > 0.0 && h1Proj < 0.21
+            ? Math.exp(-Math.pow(h1Perp * 26, 2)) * 0.85
+            : 0;
+        const h2Proj = tx * 0.84 + ty * -0.54;
+        const h2Perp = Math.abs(tx * 0.54 + ty * 0.84);
+        const hand2 =
+          h2Proj > 0.0 && h2Proj < 0.27
+            ? Math.exp(-Math.pow(h2Perp * 28, 2)) * 0.78
+            : 0;
+        const hub = Math.exp(-Math.pow(tDist * 18, 2)) * 0.72;
+        field = Math.min(1, Math.max(rim * 0.92, hand1, hand2, hub));
       } else {
         // NIKKE: crisp tactical radar reticle + subtle horizontal sightline
         const ring = Math.exp(-Math.pow((dist - 0.34) * 17, 2));

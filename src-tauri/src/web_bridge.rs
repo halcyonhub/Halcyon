@@ -85,6 +85,10 @@ use crate::setup_manager::{
     install_dependency_sync, load_paths_config_sync, pick_folder_sync,
     save_and_reload_paths_config_sync, set_workspace_root_sync,
 };
+use crate::silver_palace_api::{
+    check_silver_palace_launcher_sync, fetch_silver_palace_news_sync,
+    get_silver_palace_install_sync,
+};
 use crate::skport_nikke_profile::load_arknights_profile_cache;
 use crate::startup::CoreServices;
 use crate::ui_state::{query_remote_access_with_store, set_tailscale_serve_with_store};
@@ -1266,6 +1270,15 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
         "get_wuwa_convene_cache" => val_json(get_wuwa_convene_cache_sync()),
         "disconnect_wuwa" => to_json(disconnect_wuwa_sync()),
         "get_fgo_status" => val_json(get_fgo_status_sync()),
+        "get_silver_palace_install" => val_json(get_silver_palace_install_sync()),
+        "fetch_silver_palace_news" => val_json(fetch_silver_palace_news_sync(
+            a.opt_bool(&["forceRefresh", "force_refresh"])
+                .unwrap_or(false),
+        )),
+        "check_silver_palace_launcher" => val_json(check_silver_palace_launcher_sync(
+            a.opt_bool(&["forceRefresh", "force_refresh"])
+                .unwrap_or(false),
+        )),
         "save_fgo_account" => to_json(save_fgo_account_sync(
             &a.opt_str(&["region"]).unwrap_or_else(|| "NA".to_string()),
             &a.opt_str(&["friendCode", "friend_code"]).unwrap_or_default(),
@@ -1413,6 +1426,9 @@ fn dispatch_command(cmd: &str, args: Value, ctx: &BridgeContext) -> Result<Value
             val_json(result)
         }
         "get_ui_state" => ctx.core.ui_state.get_json_value(),
+        "update_game_selection" => to_json(
+            ctx.core.ui_state.update_game_selection(a.json("change", "game selection")?),
+        ),
         "save_ui_state" => {
             let updated = ctx
                 .core
@@ -2759,6 +2775,26 @@ mod tests {
             "got: {webhook_err}"
         );
 
+        drop(ctx);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ui_state_silver_palace_paired_migration_cannot_reverse_a_desktop_choice() {
+        let (ctx, dir) = test_context("paired_migration");
+        let change = |payload| {
+            dispatch_command("update_game_selection", json!({ "change": payload }), &ctx).unwrap()
+        };
+        let migrate = json!({ "kind": "migrate", "games": ["SilverPalace"] });
+        ctx.core.ui_state.merge_json_value(json!({ "enabledGames": ["StarRail"] })).unwrap();
+        let first = change(migrate.clone());
+        assert_eq!(first["enabledGames"], json!(["StarRail", "SilverPalace"]));
+        assert_eq!(first["migratedGames"], json!(["SilverPalace"]));
+        let opt_out = change(json!({ "kind": "setEnabled", "game": "SilverPalace", "enabled": false }));
+        assert_eq!(opt_out["enabledGames"], json!(["StarRail"]));
+        dispatch_command("save_ui_state", json!({ "state": { "sidebarOpen": false } }), &ctx).unwrap();
+        assert_eq!(change(migrate), opt_out);
+        assert!(!ctx.core.ui_state.get().sidebar_open);
         drop(ctx);
         let _ = fs::remove_dir_all(dir);
     }

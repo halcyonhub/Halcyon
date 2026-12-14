@@ -507,8 +507,13 @@ fn resolved_exe_names(
             .and_then(|n| n.to_str())
         {
             let lower = fname.to_ascii_lowercase();
-            let is_generic_launcher = id == "WutheringWaves" && lower == "launcher.exe";
-            if lower.ends_with(".exe") && !is_generic_launcher && !names.contains(&lower) {
+            let is_disallowed_launcher = (id == "WutheringWaves" && lower == "launcher.exe")
+                || (id == "SilverPalace"
+                    && !matches!(
+                        lower.as_str(),
+                        "silverpalaceclient-win64-shipping.exe" | "silverpalaceclient.exe"
+                    ));
+            if lower.ends_with(".exe") && !is_disallowed_launcher && !names.contains(&lower) {
                 names.push(lower.clone());
             }
             if id == "FateGrandOrder"
@@ -958,6 +963,40 @@ mod tests {
             if idx != sr_idx {
                 assert!(pids.is_empty(), "unexpected match at idx {idx}");
             }
+        }
+    }
+
+    #[test]
+    fn silver_palace_excludes_launcher_exes_from_tracked_gameplay_processes() {
+        let defaults = crate::game_meta::by_id("SilverPalace")
+            .expect("SilverPalace meta")
+            .process_exes;
+
+        for configured in [
+            r"D:\SilverPalaceLauncherGlobal\Launcher.exe",
+            r"D:\SilverPalaceLauncherGlobal\1.2.8.2345\SilverPalaceLauncherGlobal.exe",
+            r"D:\SilverPalaceLauncherGlobal\Silver Palace\SilverPalaceClient.exe",
+            r"D:\SilverPalaceLauncherGlobal\Silver Palace\SilverPalace\Binaries\Win64\SilverPalaceClient-Win64-Shipping.exe",
+        ] {
+            let mut cfg = crate::setup_manager::PathsConfig::default();
+            cfg.games.insert(
+                "SilverPalace".to_string(),
+                crate::setup_manager::GamePathOverride {
+                    game_exe: configured.to_string(),
+                    bot_exe: String::new(),
+                },
+            );
+            let resolved = resolved_exe_names("SilverPalace", defaults, &cfg);
+            assert_eq!(
+                resolved,
+                vec![
+                    "silverpalaceclient-win64-shipping.exe".to_string(),
+                    "silverpalaceclient.exe".to_string()
+                ],
+                "configured={configured} produced unexpected tracked exes: {resolved:?}"
+            );
+            assert!(!resolved.contains(&"launcher.exe".to_string()));
+            assert!(!resolved.contains(&"silverpalacelauncherglobal.exe".to_string()));
         }
     }
 }

@@ -32,6 +32,7 @@ import {
   type SystemSetupReport,
 } from "../lib/tauri";
 import { GAME_LIST, cn, type GameId } from "../lib/utils";
+import { silverPalaceReadiness } from "../lib/silverPalaceReadiness";
 
 type StatusFilter = "all" | "ready" | "missing";
 
@@ -49,6 +50,7 @@ const DEFAULT_EXE_NAMES: Partial<
   Nikke: { game_exe: "nikke.exe", bot_exe: "nkas.exe" },
   Morimens: { game_exe: "Morimens.exe" },
   WutheringWaves: { game_exe: "Wuthering Waves.exe" },
+  SilverPalace: { game_exe: "SilverPalaceClient.exe" },
   FateGrandOrder: { bot_exe: "MaaFgo.exe" },
 };
 
@@ -89,6 +91,9 @@ function gameExecutableLabel(gameId: GameId): string {
   }
   if (gameId === "FateGrandOrder") {
     return "Emulator or shortcut executable (e.g. MuMuPlayer / BlueStacks, optional)";
+  }
+  if (gameId === "SilverPalace") {
+    return "Silver Palace executable (SilverPalaceClient.exe or Launcher.exe — launches via official launcher)";
   }
   return "Game executable";
 }
@@ -402,7 +407,8 @@ export function PathsAndSetupCard({
     return GAME_LIST.map((game) => {
       const probe = probeByGame.get(game.id);
       const entry = paths?.games[game.id] ?? { game_exe: "", bot_exe: "" };
-      const gameReady = Boolean(probe?.game_detected);
+      const palace = game.id === "SilverPalace" ? silverPalaceReadiness(probe) : null;
+      const gameReady = palace?.launcher ?? Boolean(probe?.game_detected);
       const botReady = game.launcherOnly ? true : Boolean(probe?.bot_detected);
       const isFullyReady = gameReady && botReady;
       const hasAnyPath =
@@ -411,6 +417,7 @@ export function PathsAndSetupCard({
         game,
         probe,
         entry,
+        palace,
         gameReady,
         botReady,
         isFullyReady,
@@ -855,7 +862,7 @@ export function PathsAndSetupCard({
                 )}
               </div>
             ) : (
-              filteredGames.map(({ game, entry, gameReady, botReady, hasAnyPath }) => {
+              filteredGames.map(({ game, entry, gameReady, botReady, palace, hasAnyPath }) => {
                 const isExpanded = Boolean(expandedIds[game.id]);
                 const rowDirty = isGameDirty(game.id);
                 const gameSummary = compactPathSummary(entry.game_exe);
@@ -941,7 +948,7 @@ export function PathsAndSetupCard({
                                 )}
                               />
                               <span>
-                                {gameReady
+                                {palace ? palace.label : gameReady
                                   ? "Game ready"
                                   : game.id === "Morimens" && !entry.game_exe.trim()
                                     ? "Steam fallback"
@@ -1068,6 +1075,8 @@ export function PathsAndSetupCard({
                                     <span>
                                       {rowDirty
                                         ? "Edited"
+                                        : palace
+                                          ? palace.label
                                         : gameReady
                                           ? "Detected"
                                           : entry.game_exe.trim()

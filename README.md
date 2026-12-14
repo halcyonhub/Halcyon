@@ -5,11 +5,11 @@
 
   <p>
     <a href="https://github.com/halcyonhub/Halcyon/releases/latest">
-      <img src="https://img.shields.io/badge/release-v0.7.0-d7d0c5?style=flat-square&labelColor=1e1c22" alt="Release v0.7.0" />
+      <img src="https://img.shields.io/badge/release-v0.7.1-d7d0c5?style=flat-square&labelColor=1e1c22" alt="Release v0.7.1" />
     </a>
     <img src="https://img.shields.io/badge/Windows%2010%2F11-x64-7E97B8?style=flat-square&labelColor=1e1c22" alt="Windows 10/11 x64" />
     <a href="./docs/PERFORMANCE.md">
-      <img src="https://img.shields.io/badge/installer-16.9%20MB-a696d6?style=flat-square&labelColor=1e1c22" alt="16.9 MB native installer" />
+      <img src="https://img.shields.io/badge/installer-17.2%20MB-a696d6?style=flat-square&labelColor=1e1c22" alt="17.2 MB native installer" />
     </a>
     <a href="./LICENSE">
       <img src="https://img.shields.io/badge/license-AGPL--3.0-82be90?style=flat-square&labelColor=1e1c22" alt="AGPL-3.0 License" />
@@ -18,7 +18,7 @@
 
   <p>
     <strong>Wake up to finished gacha dailies.</strong><br />
-    A native Windows hub built with Tauri v2, Rust, and React 19 that brings scheduled community bots, visual routines, unified 9-game profiles, pre-launch graphics settings, playtime tracking, and Discord alerts into one 16.9 MB app.
+    A native Windows hub built with Tauri v2, Rust, and React 19 that brings scheduled community bots, visual routines, unified 10-game launch &amp; profiles, pre-launch graphics settings, playtime tracking, and Discord alerts into one 17.2 MB app.
   </p>
 </div>
 
@@ -27,12 +27,12 @@
 ## Quick start
 
 <p align="center">
-  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.7.0_x64-setup.exe">
-    <img src="./.github/assets/btn-download-exe.svg" alt="Download Setup (.exe) v0.7.0 for Windows x64 (16.9 MB)" />
+  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.7.1_x64-setup.exe">
+    <img src="./.github/assets/btn-download-exe.svg" alt="Download Setup (.exe) v0.7.1 for Windows x64 (17.2 MB)" />
   </a>
   &nbsp;
-  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.7.0_x64_en-US.msi">
-    <img src="./.github/assets/btn-download-msi.svg" alt="MSI Installer (.msi) v0.7.0 for Windows x64 (8.4 MB)" />
+  <a href="https://github.com/halcyonhub/Halcyon/releases/latest/download/Halcyon_0.7.1_x64_en-US.msi">
+    <img src="./.github/assets/btn-download-msi.svg" alt="MSI Installer (.msi) v0.7.1 for Windows x64 (8.6 MB)" />
   </a>
   &nbsp;
   <a href="https://halcyonhub.github.io/">
@@ -52,7 +52,7 @@
 
 ## Supported games
 
-Seven games are wired for daily bot automation (including **Fate/Grand Order** in Alpha with `MaaFgo`); all nine include unified profiles, launch controls, and automatic local playtime tracking (with zero bot automation for Morimens and Wuthering Waves).
+Seven games are wired for daily bot automation (including **Fate/Grand Order** in Alpha with `MaaFgo`); all ten include launch controls and automatic local playtime tracking, with unified profiles across nine titles and official news &amp; event countdowns for **Silver Palace** (zero bot automation for Morimens, Wuthering Waves, and Silver Palace).
 
 | Game | Bot engine | Telemetry &amp; profile | Endgame timers | Check-ins / codes | Pity counter |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -64,6 +64,7 @@ Seven games are wired for daily bot automation (including **Fate/Grand Order** i
 | <img src="./docs/assets/icon-nikke.jpg" width="20" height="20" alt="" align="absmiddle" /> **Goddess of Victory: NIKKE** | NIKKEAutoScript | BlaBlaLink | Outpost, Campaign, Towers | - | - |
 | <img src="./docs/assets/icon-morimens.jpg" width="20" height="20" alt="" align="absmiddle" /> **Morimens** | *Launcher &amp; profile* | Eremora (UID) | D-Zone, Phantasmal Dive | - | - |
 | <img src="./docs/assets/icon-wuwa.jpg" width="20" height="20" alt="" align="absmiddle" /> **Wuthering Waves** | *Launcher &amp; profile* | Kuro Pass + Wuthery | Waveplates, Activity, BP | - | Local `Client.log` |
+| **Silver Palace** | *Official launcher* | Public news &amp; events API | Featured event countdowns | - | - |
 | <img src="./docs/assets/icon-fgo.jpg" width="20" height="20" alt="" align="absmiddle" /> **Fate/Grand Order** *(Alpha)* | MaaFgo *(Alpha)* | Rayshift + Atlas Academy | Live NA/JP Events | - | - |
 
 ---
@@ -111,7 +112,7 @@ View cohesive in-app dossiers across all nine games without hopping between HoYo
   <img src="./.github/assets/feature-overview.png" alt="Halcyon customizable 6-column Overview dashboard with game cards, Quick routines, and Server resets" width="860" />
 </p>
 
-- **6-column overview grid:** Drag and resize from 29 widgets (or switch between 3 one-click presets: *Balanced Hub*, *Daily Command*, *Compact Focus*), including all 9 dithered Braille game cards, Action Queue, Launch Dock, Playtime Pulse, Daily Radar, Currency Ledger, Arknights RIIC, Automation Ops, Live Screen, Stamina/Resin/Sanity, Endgame & Resets, Daily Web Check-ins, Redeem Codes, Banner Pity, Quick Routines, Server Reset Odometers, Bot Health, Latest Captures, Recent Runs, and Quick Notes.
+- **6-column overview grid:** Drag and resize from 30 widgets (or switch between 3 one-click presets: *Balanced Hub*, *Daily Command*, *Compact Focus*), including all 10 dithered Braille game cards, Action Queue, Launch Dock, Playtime Pulse, Daily Radar, Currency Ledger, Arknights RIIC, Automation Ops, Live Screen, Stamina/Resin/Sanity, Endgame & Resets, Daily Web Check-ins, Redeem Codes, Banner Pity, Quick Routines, Server Reset Odometers, Bot Health, Latest Captures, Recent Runs, and Quick Notes.
 - **9 live endgame trackers:** Clear progress and exact reset countdowns for Spiral Abyss, Imaginarium Theater, Stygian Onslaught, Memory of Chaos, Pure Fiction, Apocalyptic Shadow, Shiyu Defense, Deadly Assault, and Arknights Weekly Annihilation.
 - **Auto web check-ins & redeem codes:** Claims HoYoLAB and SKPort daily attendance once per day and redeems active Genshin, Star Rail, and ZZZ codes with rate-limited **Redeem all**.
 - **Local 5★ / S-Rank pity & Convene analytics:** Safely reads a temp copy of each HoYo game's local Chromium `webCaches`—and Wuthering Waves' local `Client.log`—to compute 5★/4★ pity, 50/50 vs. Guaranteed status, average pity, pull history, and Wuthering Waves **Convene Forecast & Luck Percentile**.
@@ -138,8 +139,8 @@ View cohesive in-app dossiers across all nine games without hopping between HoYo
   - *Star Rail & ZZZ:* 120 FPS and NVIDIA DLSS (HSR), Unlimited FPS (ZZZ), and full graphics controls
   - *Endfield & Arknights:* 120 FPS, Frame Generation, quality presets, controller haptics (Endfield), Performance Rate, AA, and Bloom (Arknights)
   - *Morimens & NIKKE:* Graphic quality (`z1_use.cfg`) and 15 text languages (Morimens), display and custom CLI args (NIKKE)
-- **Automatic local playtime tracking:** Tracks active session clock, today's time, 7-day history, total hours, and session count across all 9 games with 1-click **Play** and **Stop**.
-- **Discord Rich Presence & webhooks:** Local Discord IPC presence across all 9 games plus 5 structured webhook embeds (Daily run, Routine timeline, Failure, Stamina watch/digest, Reset radar) with completion screenshots, circular avatar sync, and a 1:1 Settings preview.
+- **Automatic local playtime tracking:** Tracks active session clock, today's time, 7-day history, total hours, and session count across all 10 games with 1-click **Play** and **Stop**.
+- **Discord Rich Presence & webhooks:** Local Discord IPC presence across all 10 games plus 5 structured webhook embeds (Daily run, Routine timeline, Failure, Stamina watch/digest, Reset radar) with completion screenshots, circular avatar sync, and a 1:1 Settings preview.
 
 <details>
 <summary><strong>Webhook controls, guided setup & maintenance tools</strong></summary>
@@ -159,9 +160,9 @@ View cohesive in-app dossiers across all nine games without hopping between HoYo
 
 Compiled natively with **Tauri v2 + Rust** (`lto = true`, `strip = true`, `opt-level = 3`) and **React 19 + Vite 8.3.8 (Rolldown)** using Windows' built-in Edge WebView2 instead of bundling Chromium:
 
-| Metric | Halcyon (`v0.7.0`) | Typical Electron hubs |
+| Metric | Halcyon (`v0.7.1`) | Typical Electron hubs |
 | :--- | :--- | :--- |
-| **Installer &amp; binary** | **16.9 MB** (`16.86 MiB`) standalone setup `.exe` (`halcyon.exe`), **8.4 MB** MSI (`8.38 MiB`) | 180–350 MB installed |
+| **Installer &amp; binary** | **17.2 MB** (`17.23 MiB`) standalone setup `.exe` (`halcyon.exe`), **8.6 MB** MSI (`8.64 MiB`) | 180–350 MB installed |
 | **Background &amp; active memory** | **`10.7 MiB`** working set (`2.0 MiB` private) headless Rust mode · **`~78 MiB`** active desktop host · **`0 MB`** when closed | 150–350+ MB in tray |
 | **Background load** | **`< 0.1%`** (`~0.02–0.06%`) idle CPU · **0** background services · **0** open ports when bridge is off · `< 5ms` Win32 COM Task Scheduler queries · **1** bot at a time | Persistent Chromium/Node tray |
 | **Frontend bundle &amp; builds** | **`335.82 kB`** (`91.17 kB` gzip) eager entry (`-60.1%` vs. peak) · **`244.81 kB`** (`34.93 kB` gzip) CSS · `-30.4%` slimmer lazy 9-game studio chunks (`23.77–100.40 kB`) · **`1.98s`** clean `tsc && vite build` (`6,932` modules, `0` TS errors) | Monolithic bundled renderer |
@@ -197,7 +198,7 @@ This binds `127.0.0.1:1422` using the same Rust core services and event stream a
 ## Security & privacy
 
 - **Local storage only:** Cookies, tokens, webhook URLs, routines, playtime logs, and caches stay under `%APPDATA%\Halcyon\`. No telemetry, analytics, or cloud servers.
-- **No game binary modification & honest automation note:** Halcyon never patches executables, injects DLLs, reads game memory, or touches anti-cheat drivers. Optional automation caters mainly to routine dailies via open-source computer-vision bots rather than cheats or rapid-fire combat macros (which, along with memory/DLL mods and blocked x86 emulators, drive most real ban waves). Because automated input still violates most publishers' ToS—especially on kernel anti-cheat titles like ACE (NIKKE, Endfield)—bot runs are optional per game and strict titles like Morimens and Wuthering Waves stay launcher-only.
+- **No game binary modification & honest automation note:** Halcyon never patches executables, injects DLLs, reads game memory, or touches anti-cheat drivers. Optional automation caters mainly to routine dailies via open-source computer-vision bots rather than cheats or rapid-fire combat macros (which, along with memory/DLL mods and blocked x86 emulators, drive most real ban waves). Because automated input still violates most publishers' ToS—especially on kernel anti-cheat titles like ACE (NIKKE, Endfield)—bot runs are optional per game and launcher-only titles like Morimens, Wuthering Waves, and Silver Palace stay strictly free of bot automation.
 - **Safe backups & masked secrets:** **Export backup** exports routines, custom paths, widget layouts, and UI preferences only (never cookies, tokens, or webhook URLs), and sensitive inputs are veiled in-app behind a Braille cipher field.
 - **Arknights session safety:** Before contacting Yostar servers, Halcyon checks if `Arknights.exe` is running locally and projects Sanity / serves cached profiles while you play so it never kicks an active session.
 - **Loopback-only bridge:** The web bridge binds strictly to `127.0.0.1:1422` and is never exposed to your LAN or the public internet.
@@ -284,6 +285,6 @@ Halcyon is free and open-source software licensed under the **[GNU Affero Genera
   <sub>
     Halcyon is an independent, fan-made utility and is not affiliated with HoYoverse / COGNOSPHERE,
     Hypergryph / GRYPHLINE, Yostar, SHIFT UP / Level Infinite, B.I.A.V. Studio, Kuro Games,
-    TYPE-MOON / Aniplex / Lasengle, or Discord Inc.
+    TYPE-MOON / Aniplex / Lasengle, Elementa Games, or Discord Inc.
   </sub>
 </p>

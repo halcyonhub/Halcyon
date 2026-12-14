@@ -5,7 +5,7 @@ import { Check, Layers, Plus, Search, X } from "../icons";
 import { DitherTexture } from "../DitherTexture";
 import { SegmentedControl } from "../SegmentedControl";
 import { gentleEase, snappySpring } from "../../lib/motion";
-import { GAMES, SIDEBAR_GAME_ASCII, cn, type GameId } from "../../lib/utils";
+import { GAMES, GAME_LIST, SIDEBAR_GAME_ASCII, cn, type GameId } from "../../lib/utils";
 
 export interface WidgetPickerCatalogItem {
   id: string;
@@ -73,6 +73,7 @@ const GAME_WIDGET_TO_GAME_ID: Record<string, GameId> = {
   game_nikke: "Nikke",
   game_morimens: "Morimens",
   game_wuwa: "WutheringWaves",
+  game_silverpalace: "SilverPalace",
   game_fgo: "FateGrandOrder",
 };
 
@@ -733,8 +734,14 @@ export function WidgetPickerModal({
   }, [open, onClose]);
 
   const enabledOrder = useMemo(() => {
+    const enabledSet = new Set(enabledGames);
     const map = new Map<GameId, number>();
-    enabledGames.forEach((g, idx) => map.set(g, idx));
+    let idx = 0;
+    for (const g of GAME_LIST) {
+      if (enabledSet.has(g.id)) {
+        map.set(g.id, idx++);
+      }
+    }
     return map;
   }, [enabledGames]);
 

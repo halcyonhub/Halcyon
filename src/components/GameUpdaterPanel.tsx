@@ -44,6 +44,7 @@ import {
   type VerifyReport,
 } from "../lib/tauri";
 import { GAMES, GAME_LIST, cn, type GameId } from "../lib/utils";
+import { SILVER_PALACE_PATH_HINT } from "../lib/silverPalaceReadiness";
 
 /* ===========================
    SHARED LABELS & FORMATTERS
@@ -1412,7 +1413,11 @@ export function GameUpdateHeroControl({
       );
     }
 
-    if (info.provider === "launcher" && (info.install_dir || info.installed_version)) {
+    if (
+      info.provider === "launcher" &&
+      gameId !== "SilverPalace" &&
+      info.launcher_available
+    ) {
       return (
         <button
           type="button"
@@ -1610,7 +1615,9 @@ export function GameUpdateHeroControl({
         </button>
       )}
 
-      {info.provider === "launcher" && (info.install_dir || info.installed_version) && (
+      {info.provider === "launcher" &&
+        gameId !== "SilverPalace" &&
+        info.launcher_available && (
         <button
           type="button"
           disabled={actionBusy}
@@ -1754,7 +1761,11 @@ export function GameFilesIntegrityCard({ gameId }: { gameId: GameId }) {
               )}
             </div>
             <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-              Check for client patches, pre-download upcoming versions, or verify &amp; repair game files.
+              {info?.provider === "launcher"
+                ? "Updates and file verification are handled by the official launcher."
+                : info?.provider === "emulator"
+                ? "Updates and installs are managed inside your Android emulator."
+                : "Check for client patches, pre-download upcoming versions, or verify & repair game files."}
             </p>
           </div>
         </div>
@@ -2239,8 +2250,14 @@ export function GameClientsUpdatesSection({
     autoCheckedRef.current = true;
     if (infos.length === 0) {
       void checkAll(true);
+    } else if (!enabledSet || enabledSet.has("SilverPalace")) {
+      // The client cache can outlive Launcher.exe. Recheck local files on entry.
+      const previous = infoCache.get("SilverPalace");
+      void checkGameUpdate("SilverPalace").then((fresh) => {
+        if (infoCache.get("SilverPalace") === previous) setCachedGameUpdateInfo(fresh);
+      }).catch(() => {});
     }
-  }, [checkAll, infos.length]);
+  }, [checkAll, enabledSet, infos.length]);
 
   const orderedInfos = useMemo(() => {
     const map = new Map<string, GameUpdateInfo>();
@@ -2490,7 +2507,9 @@ export function GameClientsUpdatesSection({
               info.provider === "steam" && info.update_available;
             const hasSteamVerifyAction = info.provider === "steam";
             const hasLauncherAction =
-              info.provider === "launcher" && isInstalled;
+              info.provider === "launcher" && info.launcher_available === true;
+            const missingPalaceLauncher =
+              info.game_id === "SilverPalace" && !hasLauncherAction;
             const hasAnyAction =
               !isRunning &&
               (hasNativeUpdateAction ||
@@ -2533,9 +2552,11 @@ export function GameClientsUpdatesSection({
                             <Download className="h-2.5 w-2.5" />
                             Pre-download ready
                           </span>
-                        ) : info.provider === "launcher" && isInstalled ? (
+                        ) : hasLauncherAction || missingPalaceLauncher ? (
                           <span className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glyph-well)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
-                            Launcher managed
+                            {missingPalaceLauncher
+                              ? isInstalled ? "Client only" : "Launcher missing"
+                              : isInstalled ? "Launcher managed" : "Launcher ready"}
                           </span>
                         ) : info.provider === "emulator" && isInstalled ? (
                           <span className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glyph-well)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
@@ -2565,7 +2586,12 @@ export function GameClientsUpdatesSection({
                       {providerShort} · {info.region.toUpperCase()}
                     </span>
 
-                    {info.update_available && info.latest_version ? (
+                    {missingPalaceLauncher ? (
+                      <span className="text-[var(--text-subtle)]">
+                        {info.installed_version && `v${info.installed_version} · `}
+                        {SILVER_PALACE_PATH_HINT}
+                      </span>
+                    ) : info.update_available && info.latest_version ? (
                       <span className="font-mono-tech tabular-nums-ui truncate">
                         {info.installed_version
                           ? `v${info.installed_version}`

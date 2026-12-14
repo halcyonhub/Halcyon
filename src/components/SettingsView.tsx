@@ -82,6 +82,7 @@ import {
   type WuwaStatus,
 } from "../lib/tauri";
 import { GAME_LIST, cn, type GameId } from "../lib/utils";
+import { silverPalaceReadiness } from "../lib/silverPalaceReadiness";
 import type {
   ShortcutBinding,
   ShortcutId,
@@ -376,7 +377,7 @@ interface SettingsViewProps {
   onCleanup: () => void;
   onReplayOnboarding: () => void;
   onUninstallHalcyon?: () => void;
-  initialCategory?: "appearance" | "accounts";
+  initialCategory?: "appearance" | "accounts" | "games_paths";
 }
 
 export function SettingsView({
@@ -776,6 +777,10 @@ export function SettingsView({
   const [activeCategory, setActiveCategory] =
     useState<SettingsCategoryId>(initialCategory);
   const prevCategoryRef = useRef<SettingsCategoryId>(initialCategory);
+  useEffect(() => {
+    setActiveCategory(initialCategory);
+    prevCategoryRef.current = initialCategory;
+  }, [initialCategory]);
   const paneDirectionRef = useRef<"down" | "up" | "fade">("fade");
   const paneScrollRef = useRef<HTMLDivElement | null>(null);
   const navListRef = useRef<HTMLDivElement | null>(null);
@@ -1230,7 +1235,7 @@ export function SettingsView({
     "paths setup prerequisites winget powershell 7-zip git python install bot executable auto-detect folder"
   );
   const showAboutSection = matches(
-    "about halcyon version v0.7.0 connected bots bettergi march7th onedragon maaend maa nikkeautoscript updates"
+    "about halcyon version v0.7.1 connected bots bettergi march7th onedragon maaend maa nikkeautoscript updates"
   );
 
   const isSearching = q.length > 0;
@@ -1481,7 +1486,7 @@ export function SettingsView({
 
         <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 flex items-center justify-between gap-2">
           <span className="font-mono-tech text-[10.5px] text-[var(--text-subtle)]">
-            Halcyon v0.7.0
+            Halcyon v0.7.1
           </span>
         </div>
       </aside>
@@ -2702,7 +2707,7 @@ export function SettingsView({
                       </div>
 
                       <div className="border-t border-[var(--border-subtle)] px-5 py-3 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-                        Supports all 9 games automatically whenever Discord is open on this PC.
+                        Supports all {GAME_LIST.length} games automatically whenever Discord is open on this PC.
                       </div>
                     </div>
 
@@ -2761,7 +2766,9 @@ export function SettingsView({
                   const probe = scan?.games.find((g) => g.id === game.id);
                   const enabled = enabledGames.includes(game.id);
                   const tileTitle = game.id === "Nikke" ? "NIKKE" : game.name;
-                  const statusLabel = game.launcherOnly
+                  const statusLabel = game.id === "SilverPalace"
+                    ? silverPalaceReadiness(probe).label
+                    : game.launcherOnly
                     ? probe?.game_detected
                       ? "Launcher · Ready"
                       : "Launcher only"

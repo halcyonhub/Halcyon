@@ -1354,6 +1354,31 @@ pub fn scan_environment_sync() -> EnvironmentScan {
     scan
 }
 
+fn probe_silver_palace_with(
+    configured_game_exe: Option<&Path>,
+    appdata: Option<&Path>,
+    drives: &[String],
+) -> (String, bool, String, bool) {
+    let install = crate::silver_palace_install::resolve_install_with(
+        configured_game_exe,
+        appdata,
+        drives,
+    );
+    let game_exe = install
+        .game_exe
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let game_detected = install.game_exe.is_some();
+    let launcher_exe = install
+        .launcher_exe
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let launcher_detected = install.launcher_exe.is_some();
+    (game_exe, game_detected, launcher_exe, launcher_detected)
+}
+
 fn scan_environment_uncached() -> EnvironmentScan {
     let custom_paths = crate::setup_manager::load_paths_config_sync();
     let root_path = PathBuf::from(&custom_paths.automation_root);
@@ -1378,40 +1403,53 @@ fn scan_environment_uncached() -> EnvironmentScan {
                 (String::new(), String::new())
             };
             let override_entry = custom_paths.games.get(id);
-            let mut game_exe = override_entry
-                .map(|o| o.game_exe.trim())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(default_game_exe)
-                .to_string();
-            let mut game_detected = !game_exe.is_empty() && Path::new(&game_exe).is_file();
-            if !game_detected {
-                if let Some(found) = crate::setup_manager::resolve_existing_game_exe_sync(id) {
-                    game_exe = found;
-                    game_detected = true;
-                }
-            }
-            let custom_bot = override_entry
-                .map(|o| o.bot_exe.trim())
-                .filter(|s| !s.is_empty());
-            let (resolved_bot_exe, bot_detected) = if let Some(cb) = custom_bot {
-                if Path::new(cb).exists() {
-                    (cb.to_string(), true)
+            let (game_exe, game_detected, resolved_bot_exe, bot_detected) =
+                if id == "SilverPalace" {
+                    let configured = override_entry
+                        .map(|o| o.game_exe.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(Path::new);
+                    let appdata = crate::silver_palace_install::appdata_dir();
+                    let drives = crate::game_detect::mounted_drives();
+                    probe_silver_palace_with(configured, appdata.as_deref(), &drives)
                 } else {
-                    match find_fallback_bot_exe(id) {
-                        Some(p) => (p.to_string_lossy().to_string(), true),
-                        None => (cb.to_string(), false),
+                    let mut game_exe = override_entry
+                        .map(|o| o.game_exe.trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(default_game_exe)
+                        .to_string();
+                    let mut game_detected = !game_exe.is_empty() && Path::new(&game_exe).is_file();
+                    if !game_detected {
+                        if let Some(found) = crate::setup_manager::resolve_existing_game_exe_sync(id)
+                        {
+                            game_exe = found;
+                            game_detected = true;
+                        }
                     }
-                }
-            } else {
-                match find_fallback_bot_exe(id) {
-                    Some(p) => (p.to_string_lossy().to_string(), true),
-                    None => {
-                        let exists =
-                            !default_bot_exe.is_empty() && Path::new(&default_bot_exe).exists();
-                        (default_bot_exe, exists)
-                    }
-                }
-            };
+                    let custom_bot = override_entry
+                        .map(|o| o.bot_exe.trim())
+                        .filter(|s| !s.is_empty());
+                    let (resolved_bot_exe, bot_detected) = if let Some(cb) = custom_bot {
+                        if Path::new(cb).exists() {
+                            (cb.to_string(), true)
+                        } else {
+                            match find_fallback_bot_exe(id) {
+                                Some(p) => (p.to_string_lossy().to_string(), true),
+                                None => (cb.to_string(), false),
+                            }
+                        }
+                    } else {
+                        match find_fallback_bot_exe(id) {
+                            Some(p) => (p.to_string_lossy().to_string(), true),
+                            None => {
+                                let exists = !default_bot_exe.is_empty()
+                                    && Path::new(&default_bot_exe).exists();
+                                (default_bot_exe, exists)
+                            }
+                        }
+                    };
+                    (game_exe, game_detected, resolved_bot_exe, bot_detected)
+                };
             GameProbe {
                 id: id.to_string(),
                 display_name: display_name.to_string(),
@@ -6079,6 +6117,19 @@ pub fn launch_game_sync(game: String) -> Result<String, String> {
         }
     }
 
+    if game == "SilverPalace" {
+        let paths_cfg = crate::setup_manager::load_paths_config_sync();
+        let configured = paths_cfg
+            .games
+            .get("SilverPalace")
+            .map(|g| g.game_exe.trim())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| (!probe.bot_exe.trim().is_empty()).then(|| PathBuf::from(&probe.bot_exe)))
+            .or_else(|| (!probe.game_exe.trim().is_empty()).then(|| PathBuf::from(&probe.game_exe)));
+        return crate::silver_palace_install::open_silver_palace_launcher(configured.as_deref());
+    }
+
     if game == "Nikke" {
         // NIKKE requires signing in through Level Infinite's launcher rather than running nikke.exe directly
         if let Some(launcher) = resolve_nikke_launcher_exe(&exe_path) {
@@ -6198,6 +6249,11 @@ pub fn start_run_internal(
         return Err(
             "Wuthering Waves enforces strict anti-cheat/bot policies — automated daily runs are disabled for Wuthering Waves."
                 .to_string(),
+        );
+    }
+    if game == "SilverPalace" {
+        return Err(
+            "Silver Palace is launcher-only — automation bots are not supported.".to_string(),
         );
     }
     let allowed = [
@@ -6996,13 +7052,14 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.0";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.1";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Midnight Blue-Slate Overhaul & 60fps+ Sidebar:** Refreshed the entire desktop palette to match `halcyonhub.github.io`, replaced sidebar layout-width thrashing with a zero-reflow GPU curtain, moved Updates next to the new Broom process-cleanup icon with a T3-style 2-state icon + dismissible dot, and revamped both the Bot Config and Updates pages into 2-column hubs filtered to your selected games.
-- **Genshin Impact Team Rotation Builder & Full Farming Support:** Built a visual + raw `.txt` combat rotation editor backed by BetterGI's live `combat_avatar.json`, added missing `自动幽境危战` (Stygian Onslaught), added MaaFgo v2.0.48 apple refill fallback & event banner position (#3, thanks @zequen), and exposed full Config + Visual Routine per-step controls for Genshin Ley Lines, World Bosses (47 bosses), Stygian Onslaught, HSR Echo of War / Divergent Universe / Currency Wars, ZZZ Notorious Hunt / Lost Void / Drive Discs, NIKKE Interception / Sim Room, and native bot config syncing for FGO, MAA, MaaEnd, and NKAS.
-- **Per-Run Log Viewer & Routine Discord Screenshots:** Segmented BetterGI, March7thAssistant, and OneDragon logs into per-run troubleshooting sessions with `Jump to first error`, `Shift+Click` line selection, privacy-sanitized `Copy summary`, and native `Save .log` export — and attached downscaled per-step completion screenshots to Visual Routine Discord webhooks.
-- **Major Automation & Reliability Fixes:** Auto-migrated legacy ZZZ `.venv` wrappers onto `OneDragon-RuntimeLauncher.exe` (fixing `exit_code: 103`), auto-upgraded legacy pre-rename runner scripts to v14, enabled BetterGI focus recovery (`restoreFocusOnLostEnabled`), removed fake `领取纪行奖励` task & hardened BetterGI/ZZZ log failure detection, fixed March7thAssistant `userdata/config.yaml` migration, fixed PS 5.1 `cleaned_procs` breaking Run History & Discord webhooks, fixed `-Game All` skipping Arknights/Endfield/NIKKE/FGO, fixed Game Updater settings `snake_case` keys & 8× speed-limit unit mismatch, fixed headless `--run-routine` exit & Win32 true Sleep, fixed ZZZ Profile infinite HoYoLAB loop, and fixed 20+ additional frontend/backend edge cases."#;
+- **Silver Palace Official Launcher Integration:** Added Silver Palace as a first-class 10th game in Halcyon with automatic official launcher/install detection, one-click launch, native in-game graphics/settings support, and launcher-backed install management.
+- **Live Elementa News, Events & Highlight Countdowns:** Built a dedicated Silver Palace profile studio surfacing public Elementa announcements, event banners, and live timed highlight countdowns without requiring private account credentials.
+- **Local Version & Remote Launcher Update Checks:** Reads Silver Palace's local installation manifest and checks the remote official launcher feed so you can spot new builds and launcher updates directly from Halcyon.
+- **Playtime Tracking & Discord Rich Presence:** Wired full Silver Palace process tracking, session duration logging, and Discord RPC status alongside Halcyon's existing 9-game roster.
+- **Launcher-Only `Run All` & Cross-Device Persistence Fixes:** Fixed `Run All` handling for launcher-only games (no community bot) and fixed cross-device `migratedGames` UI state persistence so newly added games sync cleanly across devices."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -7916,7 +7973,7 @@ mod monotonic_progress_tests {
     fn warm_scan_environment_hits_cache_under_5ms() {
         invalidate_environment_scan_cache();
         let first = scan_environment_sync();
-        assert_eq!(first.games.len(), 9);
+        assert_eq!(first.games.len(), 10);
 
         let t0 = Instant::now();
         let second = scan_environment_sync();
@@ -9225,6 +9282,85 @@ RuntimeError: boom
         assert_eq!(gi_first.status, "success");
         assert_eq!(gi_first.exit_code, Some(0));
         assert!(gi_first.stale_bot_log_notice.is_none());
+    }
+
+    #[test]
+    fn silver_palace_probe_validates_game_and_launcher_separately() {
+        let base = std::env::temp_dir().join(format!(
+            "halcyon_runner_sp_probe_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let touch = |p: &Path| {
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(p, b"stub").unwrap();
+        };
+
+        // 1. Nonexistent configured path must NOT be reported as installed or launcher-ready.
+        let missing = base.join("Missing").join("SilverPalaceClient.exe");
+        let (g_exe, g_det, l_exe, l_det) = probe_silver_palace_with(Some(&missing), None, &[]);
+        assert!(!g_det);
+        assert!(g_exe.is_empty());
+        assert!(!l_det);
+        assert!(l_exe.is_empty());
+
+        // 2. Client-only split layout (with an unrelated generic Launcher.exe next to it):
+        //    game client is detected, but launcher readiness MUST remain false.
+        let split_root = base.join("Games");
+        let unrelated_launcher = split_root.join("Launcher.exe");
+        let split_client = split_root.join("Silver Palace").join("SilverPalaceClient.exe");
+        touch(&unrelated_launcher);
+        touch(&split_client);
+
+        let (g_exe, g_det, l_exe, l_det) =
+            probe_silver_palace_with(Some(&split_client), None, &[]);
+        assert!(g_det);
+        assert_eq!(PathBuf::from(&g_exe), split_client);
+        assert!(!l_det, "client-only install must not report launcher readiness");
+        assert!(l_exe.is_empty());
+
+        // Unrelated generic Launcher.exe configured directly is rejected for both.
+        let (g_exe, g_det, l_exe, l_det) =
+            probe_silver_palace_with(Some(&unrelated_launcher), None, &[]);
+        assert!(!g_det);
+        assert!(g_exe.is_empty());
+        assert!(!l_det);
+        assert!(l_exe.is_empty());
+
+        // 3. Launcher-only valid layout: launcher is ready, game client is not installed yet.
+        let launcher_only = base.join("LauncherOnly");
+        let official_launcher = launcher_only.join("Launcher.exe");
+        touch(&official_launcher);
+        touch(
+            &launcher_only
+                .join("1.2.8.2345")
+                .join("SilverPalaceLauncherGlobal.exe"),
+        );
+
+        let (g_exe, g_det, l_exe, l_det) =
+            probe_silver_palace_with(Some(&official_launcher), None, &[]);
+        assert!(!g_det);
+        assert!(g_exe.is_empty());
+        assert!(l_det);
+        assert_eq!(PathBuf::from(&l_exe), official_launcher);
+
+        // 4. Full official layout: both client and validated launcher are detected.
+        let full_client = launcher_only
+            .join("Silver Palace")
+            .join("SilverPalaceClient.exe");
+        touch(&full_client);
+        let (g_exe, g_det, l_exe, l_det) =
+            probe_silver_palace_with(Some(&full_client), None, &[]);
+        assert!(g_det);
+        assert_eq!(PathBuf::from(&g_exe), full_client);
+        assert!(l_det);
+        assert_eq!(PathBuf::from(&l_exe), official_launcher);
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// Manual benchmark (captures the real screen in memory, writes nothing):

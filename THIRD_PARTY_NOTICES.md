@@ -19,13 +19,14 @@ Halcyon **does not** bundle or redistribute the source code of these automation 
 | **MaaFgo** *(Alpha)* | Fate/Grand Order | **AGPL-3.0** | [xlxyvergil/MaaFgo](https://github.com/xlxyvergil/MaaFgo) |
 | **MaaFramework** *(underlying framework)* | Arknights / Endfield / FGO ecosystem | **LGPL-3.0** | [MaaXYZ/MaaFramework](https://github.com/MaaXYZ/MaaFramework) |
 
-*(Note: **Morimens** and **Wuthering Waves** support are direct game launcher and read-only profile/tracking companions only — no automation bots are integrated.)*
+*(Note: **Morimens**, **Wuthering Waves**, and **Silver Palace** support are direct/official game launcher and read-only profile or news/event companions only — no automation bots are integrated.)*
 
 ### Community Data Feeds & Asset Repositories
 - **HoYoverse Profile Enrichment & Namecards:** [Enka.Network](https://enka.network) and [EnkaNetwork/API-docs](https://github.com/EnkaNetwork/API-docs) *(Genshin Impact, Honkai: Star Rail, and Zenless Zone Zero)*
 - **HoYoverse Redeem Codes:** [hoyo-codes.seria.moe](https://hoyo-codes.seria.moe)
 - **Morimens Profiles & Challenges:** [Eremora](https://eremora.com)
 - **Wuthering Waves Metadata & Art:** Kuro Launcher API and [Wuthery](https://files.wuthery.com)
+- **Silver Palace Public News & Launcher Metadata:** [Elementa Games](https://silverpalace.elementagames.com/en-us/) *(read-only public news/events API and local official launcher metadata)*
 - **Fate/Grand Order Support Lists & Servant Database:** [Rayshift.io](https://rayshift.io) and [Atlas Academy](https://atlasacademy.io)
 - **Arknights Catalog & Operator Art:** [Kengxxiao/ArknightsGameData_YoStar](https://github.com/Kengxxiao/ArknightsGameData_YoStar), [yuanyan3060/ArknightsGameResource](https://github.com/yuanyan3060/ArknightsGameResource), and [fexli/ArknightsResource](https://github.com/fexli/ArknightsResource)
 - **NIKKE Catalog & Character Art:** [NKAS BlaBlaLink Data](https://nkas.pages.dev), [nikke-db-legacy](https://nikke-db-legacy.pages.dev), and [DotGG NIKKE](https://dotgg.gg/nikke/)
@@ -67,6 +68,7 @@ Halcyon is an independent, fan-made desktop utility and is **not** affiliated wi
 - **SHIFT UP Corp. / Level Infinite** (*Goddess of Victory: NIKKE*, *BlaBlaLink*)
 - **B.I.A.V. Studio** (*Morimens*)
 - **Kuro Games** (*Wuthering Waves*)
+- **Elementa Games** (*Silver Palace*)
 - **TYPE-MOON / Aniplex / Lasengle** (*Fate/Grand Order*)
 - **Discord Inc.**
 

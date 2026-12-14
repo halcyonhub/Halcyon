@@ -983,6 +983,8 @@ import {
   saveMorimensUid,
   saveNikkeCookie,
   saveUiState,
+  updateGameSelection,
+  type GameSelectionChange,
   scanEnvironment,
   sendArknightsEmailCode,
   sendEndgameAlert,
@@ -1033,9 +1035,11 @@ import {
   type RunRecord,
   type ScheduleInfo,
   type ScreenshotEntry,
+  type UiState,
   type WuwaProfile,
   type WuwaStatus,
 } from "./lib/tauri";
+import { diffUiPreferences } from "./lib/uiStatePatch";
 import {
   GAMES,
   GAME_LIST,
@@ -1247,6 +1251,7 @@ function loadEnabledGames(): GameId[] {
     "Nikke",
     "Morimens",
     "WutheringWaves",
+    "SilverPalace",
     "FateGrandOrder",
   ];
 }
@@ -1849,7 +1854,8 @@ const AppSidebar = memo(function AppSidebar({
                     {sidebarGames.map((game) => {
                       const active = page === game.id;
                       const isBotRunningThis =
-                        activeRunGame === game.id || activeRunGame === "All";
+                        activeRunGame === game.id ||
+                        (!game.launcherOnly && activeRunGame === "All");
                       const isGameOpenThis = Boolean(gameRuntimeMap[game.id]?.running);
                       const isRunningThis = isBotRunningThis || isGameOpenThis;
                       const todayStatus = todayStatusByGame[game.id];
@@ -2133,7 +2139,8 @@ const AppSidebar = memo(function AppSidebar({
             runtime={hoveredRuntime}
             isRunning={
               hoveredGame.kind === "active" &&
-              (activeRunGame === hoveredGame.id || activeRunGame === "All")
+              (activeRunGame === hoveredGame.id ||
+                (!GAMES[hoveredGame.id].launcherOnly && activeRunGame === "All"))
             }
             todayStatus={
               hoveredGame.kind === "active"
@@ -2294,6 +2301,8 @@ export default function App() {
   }, []);
 
   const [enabledGames, setEnabledGames] = useState<GameId[]>(loadEnabledGames);
+  const [migratedGames, setMigratedGames] = useState<string[]>([]);
+  const [uiStateHydrated, setUiStateHydrated] = useState(false);
   const [overviewWidgets, setOverviewWidgets] =
     useState<OverviewWidgetInstance[]>(loadOverviewWidgets);
 
@@ -2493,7 +2502,7 @@ export default function App() {
     () => localStorage.getItem(STORAGE_SIDEBAR_OPEN) !== "false"
   );
   const [settingsInitialCategory, setSettingsInitialCategory] = useState<
-    "appearance" | "accounts"
+    "appearance" | "accounts" | "games_paths"
   >("appearance");
   const sidebarBeforeSettingsRef = useRef<boolean | null>(null);
   const [navState, setNavState] = useState<{
@@ -2602,6 +2611,7 @@ export default function App() {
     Set<
       | "widgets"
       | "enabledGames"
+      | "migratedGames"
       | "prefs"
       | "collapsedGroups"
       | "shortcuts"
@@ -2612,6 +2622,7 @@ export default function App() {
   const latestUiStateRef = useRef({
     overviewWidgets,
     enabledGames,
+    migratedGames,
     prefs,
     collapsedGroups,
     shortcuts,
@@ -2621,13 +2632,37 @@ export default function App() {
   latestUiStateRef.current = {
     overviewWidgets,
     enabledGames,
+    migratedGames,
     prefs,
     collapsedGroups,
     shortcuts,
     serverRegion,
     quickNotes,
   };
-  const lastSavedUiStateRef = useRef<string | null>(null);
+  const lastSavedUiStateRef = useRef<UiState>({});
+  const gameSelectionQueue = useRef(Promise.resolve());
+
+  // Serialize this device's edits. A late migration response must never replace
+  // a newer optimistic toggle, and the backend applies each change to live state.
+  const changeGameSelection = useCallback((change: GameSelectionChange) => {
+    const pending = gameSelectionQueue.current
+      .then(() => updateGameSelection(change))
+      .then((selection) => {
+        if (gameSelectionQueue.current !== settled) return;
+        latestUiStateRef.current.enabledGames = selection.enabledGames;
+        latestUiStateRef.current.migratedGames = selection.migratedGames;
+        setEnabledGames(selection.enabledGames);
+        setMigratedGames(selection.migratedGames);
+        localStorage.setItem(STORAGE_GAMES, JSON.stringify(selection.enabledGames));
+      });
+    const settled = pending.catch(() => {
+      if (change.kind === "setEnabled") {
+        halcyonToast.error("Could not save active games", { category: "Settings" });
+      }
+    });
+    gameSelectionQueue.current = settled;
+    return pending;
+  }, []);
   const [updates, setUpdates] = useState<BotUpdateInfo[] | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const checkingUpdatesRef = useRef(false);
@@ -3032,6 +3067,7 @@ export default function App() {
         "gameUpdaterMaxThreads" in patch ||
         "gameUpdaterSpeedLimitMbps" in patch
       ) {
+        lastSavedUiStateRef.current.prefs = next;
         saveUiState({ prefs: next }).catch(() => {});
       }
       return next;
@@ -3431,11 +3467,10 @@ export default function App() {
   // Cross-device UI state sync (Desktop <-> Phone over Tailscale via %APPDATA%\Halcyon\ui_state.json)
   // Hydrated from the single-round-trip bootstrap snapshot (with getUiState fallback).
   const hydrateUiStateFromSaved = useCallback(
-    (saved: Record<string, unknown> | null | undefined) => {
+    (saved: UiState | null | undefined) => {
         const mutated = userMutatedUiStateRef.current;
         const current = latestUiStateRef.current;
         let hydratedWidgets = current.overviewWidgets;
-        let hydratedGames = current.enabledGames;
         let hydratedPrefs = current.prefs;
         let hydratedCollapsed = current.collapsedGroups;
         let hydratedShortcuts = current.shortcuts;
@@ -3443,6 +3478,18 @@ export default function App() {
         let hydratedNotes = current.quickNotes;
 
         if (saved && typeof saved === "object") {
+          if (!mutated.has("migratedGames")) {
+            const rawMigrated = Array.isArray(saved.migratedGames)
+              ? Array.from(
+                  new Set(
+                    saved.migratedGames.filter(
+                      (v): v is string => typeof v === "string" && v.length > 0
+                    )
+                  )
+                )
+              : [];
+            setMigratedGames(rawMigrated);
+          }
           if (
             !mutated.has("widgets") &&
             Array.isArray(saved.widgets) &&
@@ -3458,26 +3505,21 @@ export default function App() {
             Array.isArray(saved.enabledGames) &&
             saved.enabledGames.length > 0
           ) {
-            const g = [...(saved.enabledGames as GameId[])];
-            if (!localStorage.getItem(STORAGE_MORIMENS_UI_MIGRATED)) {
-              localStorage.setItem(STORAGE_MORIMENS_UI_MIGRATED, "1");
-              if (!g.includes("Morimens")) {
-                g.push("Morimens");
+            const g = saved.enabledGames as GameId[];
+            const legacyGames: GameId[] = [];
+            for (const [key, id] of [
+              [STORAGE_MORIMENS_UI_MIGRATED, "Morimens"],
+              [STORAGE_WUWA_UI_MIGRATED, "WutheringWaves"],
+              [STORAGE_FGO_UI_MIGRATED, "FateGrandOrder"],
+            ] as const) {
+              if (!localStorage.getItem(key)) {
+                localStorage.setItem(key, "1");
+                if (!g.includes(id)) legacyGames.push(id);
               }
             }
-            if (!localStorage.getItem(STORAGE_WUWA_UI_MIGRATED)) {
-              localStorage.setItem(STORAGE_WUWA_UI_MIGRATED, "1");
-              if (!g.includes("WutheringWaves")) {
-                g.push("WutheringWaves");
-              }
+            if (legacyGames.length) {
+              void changeGameSelection({ kind: "migrate", games: legacyGames });
             }
-            if (!localStorage.getItem(STORAGE_FGO_UI_MIGRATED)) {
-              localStorage.setItem(STORAGE_FGO_UI_MIGRATED, "1");
-              if (!g.includes("FateGrandOrder")) {
-                g.push("FateGrandOrder");
-              }
-            }
-            hydratedGames = g;
             setEnabledGames(g);
             localStorage.setItem(STORAGE_GAMES, JSON.stringify(g));
           }
@@ -3666,73 +3708,59 @@ export default function App() {
             }
           }
         }
-        const finalPayload = {
+        const preferences = {
           widgets: hydratedWidgets,
-          enabledGames: hydratedGames,
-          theme: "dark",
           prefs: hydratedPrefs,
           collapsedGroups: hydratedCollapsed,
           shortcuts: hydratedShortcuts,
           serverRegion: hydratedRegion,
           quickNotes: serializeQuickNotesForSync(hydratedNotes),
         };
-        lastSavedUiStateRef.current = JSON.stringify(finalPayload);
+        const patch = diffUiPreferences(lastSavedUiStateRef.current, preferences, mutated);
+        lastSavedUiStateRef.current = preferences;
         uiStateHydratedRef.current = true;
-        if (mutated.size > 0) {
-          saveUiState(finalPayload).catch(() => {});
+        setUiStateHydrated(true);
+        if (Object.keys(patch).length) {
+          saveUiState(patch).catch(() => {});
         }
     },
-    []
+    [changeGameSelection]
   );
 
-  const finalizeUiStateOnError = useCallback(() => {
-    uiStateHydratedRef.current = true;
-    if (userMutatedUiStateRef.current.size > 0) {
-      const current = latestUiStateRef.current;
-      const payload = {
-        widgets: current.overviewWidgets,
-        enabledGames: current.enabledGames,
-        theme: "dark",
-        prefs: current.prefs,
-        collapsedGroups: current.collapsedGroups,
-        shortcuts: current.shortcuts,
-        serverRegion: current.serverRegion,
-        quickNotes: serializeQuickNotesForSync(current.quickNotes),
-      };
-      lastSavedUiStateRef.current = JSON.stringify(payload);
-      saveUiState(payload).catch(() => {});
-    }
-  }, []);
+  // The scan establishes eligibility only. The store checks the shared marker
+  // and returns the current selection even if another device already opted out.
+  const silverPalaceMigrationPending = useRef(false);
+  useEffect(() => {
+    if (!onboarded || !uiStateHydrated || silverPalaceMigrationPending.current) return;
+    if (migratedGames.includes("SilverPalace")) return;
+    if (!scan?.games.some((g) => g.id === "SilverPalace" && g.game_detected)) return;
+    silverPalaceMigrationPending.current = true;
+    void changeGameSelection({ kind: "migrate", games: ["SilverPalace"] })
+      .catch(() => {})
+      .finally(() => {
+        silverPalaceMigrationPending.current = false;
+      });
+  }, [onboarded, uiStateHydrated, scan, migratedGames, changeGameSelection]);
 
   useEffect(() => {
     if (!uiStateHydratedRef.current) return;
     const timer = window.setTimeout(() => {
       const current = latestUiStateRef.current;
-      const payload = {
+      const preferences = {
         widgets: current.overviewWidgets,
-        enabledGames: current.enabledGames,
-        theme: "dark",
         prefs: current.prefs,
         collapsedGroups: current.collapsedGroups,
         shortcuts: current.shortcuts,
         serverRegion: current.serverRegion,
         quickNotes: serializeQuickNotesForSync(current.quickNotes),
       };
-      const serialized = JSON.stringify(payload);
-      if (serialized === lastSavedUiStateRef.current) return;
-      lastSavedUiStateRef.current = serialized;
-      saveUiState(payload).catch(() => {});
+      const patch = diffUiPreferences(lastSavedUiStateRef.current, preferences);
+      if (!Object.keys(patch).length) return;
+      lastSavedUiStateRef.current = preferences;
+      saveUiState(patch).catch(() => {});
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [
-    overviewWidgets,
-    enabledGames,
-    prefs,
-    collapsedGroups,
-    shortcuts,
-    serverRegion,
-    quickNotes,
-  ]);
+  }, [overviewWidgets, prefs, collapsedGroups, shortcuts, serverRegion, quickNotes]);
 
   const initialBootstrapPromiseRef = useRef<Promise<AppBootstrapSnapshot | null> | null>(null);
   const getInitialBootstrap = useCallback(() => {
@@ -3983,10 +4011,15 @@ export default function App() {
     setLaunchingGame(target);
     try {
       const msg = await launchGame(target);
-      halcyonToast.success(`Launched ${GAMES[target].shortName}`, {
-        category: "Automation",
-        description: msg,
-      });
+      halcyonToast.success(
+        target === "SilverPalace"
+          ? "Opened Silver Palace Launcher"
+          : `Launched ${GAMES[target].shortName}`,
+        {
+          category: "Automation",
+          description: msg,
+        }
+      );
       // Poll runtime status promptly so the button flips to Running / Close quickly
       window.setTimeout(() => {
         getGameRuntimeStatus()
@@ -4535,7 +4568,7 @@ export default function App() {
           if (active) hydrateUiStateFromSaved(saved);
         })
         .catch(() => {
-          if (active) finalizeUiStateOnError();
+          if (active) hydrateUiStateFromSaved(null);
         });
       getWebhookConfig()
         .then((c) => {
@@ -4554,7 +4587,6 @@ export default function App() {
   }, [
     getInitialBootstrap,
     hydrateUiStateFromSaved,
-    finalizeUiStateOnError,
     applyRuntimeSnapshot,
     refreshInstallStatus,
     hydrateActiveRoutine,
@@ -5562,20 +5594,35 @@ export default function App() {
       setInitialLoading(false);
       deferRefreshAfterOnboardingRef.current = true;
 
+      const prevMigrated = latestUiStateRef.current.migratedGames;
+      const nextMigrated = prevMigrated.includes("SilverPalace")
+        ? prevMigrated
+        : [...prevMigrated, "SilverPalace"];
+      latestUiStateRef.current.enabledGames = selected;
+      latestUiStateRef.current.migratedGames = nextMigrated;
+      latestUiStateRef.current.overviewWidgets = seededWidgets;
       userMutatedUiStateRef.current.add("enabledGames");
+      userMutatedUiStateRef.current.add("migratedGames");
       userMutatedUiStateRef.current.add("widgets");
       setEnabledGames(selected);
+      setMigratedGames(nextMigrated);
       setOverviewWidgets(seededWidgets);
       setOnboarded(true);
       setPage("overview");
 
+      lastSavedUiStateRef.current.widgets = seededWidgets;
+      const save = gameSelectionQueue.current.then(() =>
+        saveUiState({
+          onboarded: true,
+          enabledGames: selected,
+          migratedGames: nextMigrated,
+          widgets: seededWidgets,
+        })
+      );
+      gameSelectionQueue.current = save.catch(() => {});
       if (handoffExe) {
         try {
-          await saveUiState({
-            onboarded: true,
-            enabledGames: selected,
-            widgets: seededWidgets,
-          });
+          await save;
           await handoffToInstalledHalcyon(handoffExe);
           return;
         } catch (err) {
@@ -5635,12 +5682,14 @@ export default function App() {
       latestUiStateRef.current.enabledGames = next;
       localStorage.setItem(STORAGE_GAMES, JSON.stringify(next));
       userMutatedUiStateRef.current.add("enabledGames");
+      userMutatedUiStateRef.current.add("migratedGames");
       setEnabledGames(next);
+      void changeGameSelection({ kind: "setEnabled", game: id, enabled: !exists });
       if (page === id && !next.includes(id)) {
         setPage("overview");
       }
     },
-    [page, setPage]
+    [changeGameSelection, page, setPage]
   );
 
   const handleRun = useCallback(
@@ -6020,6 +6069,10 @@ export default function App() {
   const handleOpenHistory = useCallback(() => setPage("history"), [setPage]);
   const handleOpenSettingsAccounts = useCallback(() => {
     setSettingsInitialCategory("accounts");
+    setPage("settings");
+  }, [setPage]);
+  const handleOpenSettingsGamesPaths = useCallback(() => {
+    setSettingsInitialCategory("games_paths");
     setPage("settings");
   }, [setPage]);
   const handleOpenSettingsAppearance = useCallback(() => {
@@ -6609,12 +6662,15 @@ export default function App() {
               page === "Nikke" ||
               page === "Morimens" ||
               page === "WutheringWaves" ||
-              page === "FateGrandOrder") && (
+              page === "FateGrandOrder" ||
+              page === "SilverPalace") && (
               <Suspense fallback={<ViewLoadingFallback variant="game" />}>
                 <GameDetailView
                   gameId={page}
                   accountConnected={
-                    page === "Endfield"
+                    page === "SilverPalace"
+                      ? null
+                      : page === "Endfield"
                       ? endfieldStatus
                         ? endfieldStatus.connected
                         : null
@@ -6698,6 +6754,7 @@ export default function App() {
                   onConnectEndfield={handleConnectEndfield}
                   onConnectNikke={handleConnectNikke}
                   onOpenSettings={handleOpenSettingsAccounts}
+                  onOpenGamePathsSettings={handleOpenSettingsGamesPaths}
                 />
               </Suspense>
             )}
@@ -6855,6 +6912,7 @@ export default function App() {
           lowPerfMode={prefs.lowPerformanceMode}
           currentGameId={page in GAMES ? (page as GameId) : null}
           runningGames={runningGamesMap}
+          silverPalaceLauncherReady={scan?.games.find((g) => g.id === "SilverPalace")?.bot_detected}
           onGoBack={handleGoBack}
           onGoForward={handleGoForward}
           onRefresh={handleRefreshDashboard}

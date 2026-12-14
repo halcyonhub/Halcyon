@@ -247,6 +247,8 @@ const GRAPHICS_FALLBACK_NOTES: Partial<Record<GameId, string>> = {
     "NIKKE stores in-game graphics presets inside its client config. Display flags, custom Unity CLI start-up arguments, and process priority boost configured here are applied whenever you launch via Halcyon's Play button.",
   WutheringWaves:
     "Wuthering Waves stores in-game graphics and audio presets inside its Unreal Engine config. Custom launch flags (such as -dx11, -dx12, or -windowed) and process priority boost configured here are applied whenever you launch via Halcyon's Play button.",
+  SilverPalace:
+    "Silver Palace manages client updates and Unreal Engine 5 graphics settings through its official launcher and in-game settings.",
   FateGrandOrder:
     "Fate/Grand Order runs on Android and emulators, so it has no Windows Registry graphics, audio, or language settings. Configure your emulator or shortcut executable in Settings → Games & Paths, and optionally set launch flags or priority boost here.",
 };

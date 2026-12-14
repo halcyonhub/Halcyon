@@ -1067,6 +1067,7 @@ fn game_id_for_exe_filename(filename_lower: &str) -> Option<&'static str> {
         "nikke.exe" => Some("Nikke"),
         "morimens.exe" => Some("Morimens"),
         "wuthering waves.exe" => Some("WutheringWaves"),
+        "silverpalaceclient-win64-shipping.exe" | "silverpalaceclient.exe" => Some("SilverPalace"),
         _ => None,
     }
 }
@@ -1145,6 +1146,13 @@ pub(crate) fn detect_all_games_uncached() -> HashMap<String, String> {
 
     // 5. Collapse Launcher config.ini (GI, HSR, ZZZ)
     detect_from_collapse_config(&mut found);
+
+    // 5b. Silver Palace launcher install binding (%APPDATA%\SilverPalaceLauncherGlobal\game_install_binding.conf.dat)
+    if !found.contains_key("SilverPalace") {
+        if let Some(sp_exe) = crate::silver_palace_install::detect_from_binding() {
+            found.insert("SilverPalace".to_string(), sp_exe);
+        }
+    }
 
     // 6. Windows UserGpuPreferences (custom install folders for previously launched games)
     detect_from_gpu_preferences(&mut found);

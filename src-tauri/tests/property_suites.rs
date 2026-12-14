@@ -1219,6 +1219,7 @@ const GAME_ALIASES: &[(&str, &[&str])] = &[
     ("nikke", &["NIKKE", "Goddess of Victory: NIKKE", "nikke"]),
     ("morimens", &["Morimens"]),
     ("wutheringwaves", &["WutheringWaves", "Wuthering Waves", "WuWa"]),
+    ("silverpalace", &["SilverPalace", "Silver Palace", "silver_palace", "silver-palace"]),
     ("fategrandorder", &["FateGrandOrder", "Fate/Grand Order", "FGO"]),
 ];
 

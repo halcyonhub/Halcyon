@@ -556,14 +556,27 @@ pub fn dry_run_routine_sync(routine: RoutineDocument) -> Result<RoutineDryRunRes
                     .and_then(|v| v.as_str())
                     .unwrap_or("GenshinImpact")
                     .to_string();
-                planned_games.push(gid.clone());
-                results.push(DryRunNodeResult {
-                    node_id: node.id.clone(),
-                    status: "running".to_string(),
-                    detail: format!("Would run {gid}"),
-                });
-                current_id =
-                    find_next_node_id(&routine.edges, &node.id, &["success", "out"], true);
+                if let Some(reason) = launcher_only_routine_error(&gid) {
+                    results.push(DryRunNodeResult {
+                        node_id: node.id.clone(),
+                        status: "failed".to_string(),
+                        detail: reason,
+                    });
+                    let fail_next =
+                        find_next_node_id(&routine.edges, &node.id, &["failure"], false);
+                    let fallback_next =
+                        find_next_node_id(&routine.edges, &node.id, &["success", "out"], true);
+                    current_id = fail_next.or(fallback_next);
+                } else {
+                    planned_games.push(gid.clone());
+                    results.push(DryRunNodeResult {
+                        node_id: node.id.clone(),
+                        status: "running".to_string(),
+                        detail: format!("Would run {gid}"),
+                    });
+                    current_id =
+                        find_next_node_id(&routine.edges, &node.id, &["success", "out"], true);
+                }
             }
             "action" => {
                 let act = node
@@ -2451,6 +2464,17 @@ fn collect_step_telemetry_in(
     telemetry
 }
 
+fn launcher_only_routine_error(game_id: &str) -> Option<String> {
+    let meta = crate::game_meta::by_id(game_id)?;
+    if meta.bot_name.is_some() {
+        return None;
+    }
+    Some(format!(
+        "{} is launcher-only — automation bots are not supported.",
+        meta.display_name
+    ))
+}
+
 fn run_single_game_step(
     events: &EventSink,
     guard: &ActiveSlotGuard,
@@ -2470,6 +2494,10 @@ fn run_single_game_step(
             ..Default::default()
         },
     };
+
+    if let Some(reason) = launcher_only_routine_error(game_id) {
+        return early_err(reason);
+    }
 
     let script_path = runner_script_path();
     let root_dir = automation_root_dir();
@@ -3812,5 +3840,57 @@ mod tests {
         assert_eq!(stale.screenshot_path, None);
         assert_eq!(stale.error, None);
         assert!(stale.duration_sec.is_some());
+    }
+
+    #[test]
+    fn launcher_only_games_are_rejected_in_routines_and_dry_run() {
+        for gid in ["SilverPalace", "Morimens", "WutheringWaves"] {
+            assert!(
+                launcher_only_routine_error(gid).is_some(),
+                "expected {gid} to be rejected as launcher-only"
+            );
+        }
+        for gid in ["GenshinImpact", "StarRail", "FateGrandOrder"] {
+            assert!(
+                launcher_only_routine_error(gid).is_none(),
+                "expected {gid} to be allowed in routines"
+            );
+        }
+
+        let routine = RoutineDocument {
+            id: "test-sp".to_string(),
+            name: "Imported SP".to_string(),
+            description: None,
+            icon: None,
+            color: None,
+            is_default: false,
+            updated_at: String::new(),
+            nodes: vec![
+                RoutineNode {
+                    id: "t1".to_string(),
+                    node_type: "trigger".to_string(),
+                    position: RoutinePosition { x: 0.0, y: 0.0 },
+                    data: json!({}),
+                },
+                RoutineNode {
+                    id: "g1".to_string(),
+                    node_type: "game".to_string(),
+                    position: RoutinePosition { x: 100.0, y: 0.0 },
+                    data: json!({ "gameId": "SilverPalace" }),
+                },
+            ],
+            edges: vec![RoutineEdge {
+                id: "e1".to_string(),
+                source: "t1".to_string(),
+                target: "g1".to_string(),
+                source_handle: Some("out".to_string()),
+                target_handle: None,
+                label: None,
+            }],
+        };
+        let dry = dry_run_routine_sync(routine).expect("dry run succeeds");
+        let g1 = dry.nodes.iter().find(|r| r.node_id == "g1").unwrap();
+        assert_eq!(g1.status, "failed");
+        assert!(g1.detail.contains("Silver Palace"));
     }
 }

@@ -54,6 +54,7 @@ pub fn game_app_id(game_id: &str) -> &'static str {
         "Nikke" => "1576647666266407192",
         "Morimens" => "1576647725943103670",
         "WutheringWaves" => "1576862742328119398",
+        "SilverPalace" => DEFAULT_HALCYON_APP_ID,
         "FateGrandOrder" => "1577000803477233765",
         _ => DEFAULT_HALCYON_APP_ID,
     }
@@ -70,6 +71,7 @@ pub fn game_asset_url(game_id: &str) -> Option<&'static str> {
         "Nikke" => Some("https://halcyonhub.github.io/assets/icon-nikke.jpg"),
         "Morimens" => Some("https://halcyonhub.github.io/assets/icon-morimens.jpg"),
         "WutheringWaves" => Some("https://halcyonhub.github.io/assets/icon-wuwa.jpg"),
+        "SilverPalace" => Some("https://silverpalace.elementagames.com/apple-touch-icon.png"),
         "FateGrandOrder" => Some("https://halcyonhub.github.io/assets/icon-fgo.jpg"),
         _ => None,
     }
@@ -924,5 +926,29 @@ mod tests {
         });
         let err = check_rpc_response(&err_without_msg, "Discord rejected SET_ACTIVITY").unwrap_err();
         assert!(err.contains("Discord rejected SET_ACTIVITY"), "got: {err}");
+    }
+
+    #[test]
+    fn silver_palace_uses_shared_halcyon_rpc_app_and_official_icon() {
+        assert_eq!(game_app_id("SilverPalace"), DEFAULT_HALCYON_APP_ID);
+        assert_eq!(
+            game_asset_url("SilverPalace"),
+            Some("https://silverpalace.elementagames.com/apple-touch-icon.png")
+        );
+
+        let prefs = AppPreferences::default();
+        let input = RpcActivityInput {
+            running_game: Some("SilverPalace".to_string()),
+            ..Default::default()
+        };
+        let act = derive_background_rpc_activity(&prefs, &input).expect("presence active");
+        assert_eq!(act.client_id, DEFAULT_HALCYON_APP_ID);
+        assert_eq!(act.details, "Silver Palace · In Game");
+        assert_eq!(act.activity_state, "");
+        assert_eq!(
+            act.large_image.as_deref(),
+            Some("https://silverpalace.elementagames.com/apple-touch-icon.png")
+        );
+        assert_eq!(act.large_text.as_deref(), Some("Silver Palace"));
     }
 }

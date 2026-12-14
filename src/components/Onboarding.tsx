@@ -9,6 +9,7 @@ import arknightsImg from "../assets/arknights.webp";
 import nikkeImg from "../assets/nikke.webp";
 import morimensImg from "../assets/morimens.webp";
 import wuwaImg from "../assets/wuwa.webp";
+import silverPalaceImg from "../assets/silverpalace.webp";
 import fgoImg from "../assets/fgo.webp";
 import { AsciiHorizon } from "./AsciiHorizon";
 import { BrailleArtCanvas } from "./BrailleArtCanvas";
@@ -48,6 +49,7 @@ import {
   type SystemSetupReport,
 } from "../lib/tauri";
 import { GAMES, GAME_LIST, cn, type GameId } from "../lib/utils";
+import { silverPalaceReadiness } from "../lib/silverPalaceReadiness";
 import { halcyonToast } from "../lib/halcyonToast";
 import { formatBytes, formatEta, formatSpeed } from "../lib/activityToast";
 
@@ -84,6 +86,7 @@ function artForGame(id: GameId) {
   if (id === "Nikke") return { src: nikkeImg, motif: "nikke" as const, anchor: "center" as const };
   if (id === "Morimens") return { src: morimensImg, motif: "morimens" as const, anchor: "center" as const };
   if (id === "WutheringWaves") return { src: wuwaImg, motif: "wuwa" as const, anchor: "center" as const };
+  if (id === "SilverPalace") return { src: silverPalaceImg, motif: "silverpalace" as const, anchor: "center" as const };
   if (id === "FateGrandOrder") return { src: fgoImg, motif: "fgo" as const, anchor: "center" as const };
   return { src: bangbooImg, motif: "zzz" as const, anchor: "center" as const };
 }
@@ -223,6 +226,7 @@ export function Onboarding({
     Nikke: true,
     Morimens: true,
     WutheringWaves: true,
+    SilverPalace: true,
     FateGrandOrder: true,
   });
   const [verifiedCount, setVerifiedCount] = useState(0);
@@ -272,6 +276,7 @@ export function Onboarding({
         return "bot_maafgo";
       case "Morimens":
       case "WutheringWaves":
+      case "SilverPalace":
         return null;
     }
   };
@@ -291,6 +296,7 @@ export function Onboarding({
           Nikke: false,
           Morimens: false,
           WutheringWaves: false,
+          SilverPalace: false,
           FateGrandOrder: false,
         };
         for (const g of res.games) {
@@ -305,6 +311,7 @@ export function Onboarding({
           nextSel.Nikke = true;
           nextSel.Morimens = true;
           nextSel.WutheringWaves = true;
+          nextSel.SilverPalace = true;
           nextSel.FateGrandOrder = true;
         }
         setSelected(nextSel);
@@ -1039,6 +1046,7 @@ export function Onboarding({
       Nikke: nextVal,
       Morimens: nextVal,
       WutheringWaves: nextVal,
+      SilverPalace: nextVal,
       FateGrandOrder: nextVal,
     });
   };
@@ -1564,6 +1572,7 @@ export function Onboarding({
                   {GAME_LIST.map((game) => {
                     const probe = scan?.games.find((g) => g.id === game.id);
                     const isSelected = selected[game.id];
+                    const palace = game.id === "SilverPalace" ? silverPalaceReadiness(probe) : null;
                     const art = artForGame(game.id);
 
                     return (
@@ -1630,14 +1639,14 @@ export function Onboarding({
                         </div>
 
                         <div className="relative z-10 mt-3">
-                          {probe?.game_detected ? (
+                          {(palace ? palace.launcher : probe?.game_detected) ? (
                             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#82be90]/25 bg-[#82be90]/10 px-2 py-0.5 text-[10.5px] text-[#82be90]">
                               <span className="h-1.5 w-1.5 rounded-full bg-[#82be90]" />
-                              Detected on PC
+                              {palace?.label ?? "Detected on PC"}
                             </span>
                           ) : (
                             <span className="text-[10.5px] text-[var(--text-subtle)]">
-                              Not found locally
+                              {palace?.label ?? "Not found locally"}
                             </span>
                           )}
                         </div>
@@ -1688,8 +1697,9 @@ export function Onboarding({
                 const depId = botDepIdForGame(id);
                 const depItem = depId ? depById.get(depId) : undefined;
                 const isLauncherOnly = Boolean(meta.launcherOnly);
+                const palace = id === "SilverPalace" ? silverPalaceReadiness(probe) : null;
                 const installed = isLauncherOnly
-                  ? Boolean(probe?.game_detected)
+                  ? palace?.launcher ?? Boolean(probe?.game_detected)
                   : Boolean(probe?.bot_detected || depItem?.installed);
                 return {
                   gameId: id,
@@ -1697,6 +1707,7 @@ export function Onboarding({
                   probe,
                   depId,
                   isLauncherOnly,
+                  palace,
                   installed,
                 };
               });
@@ -1957,7 +1968,9 @@ export function Onboarding({
                             const canToggle =
                               !row.isLauncherOnly && !row.installed && Boolean(row.depId);
                             const isChecked = canToggle && Boolean(selectedBotsToInstall[row.depId!]);
-                            const subtitle = row.isLauncherOnly
+                            const subtitle = row.palace?.launcher
+                              ? row.probe?.bot_exe
+                              : row.isLauncherOnly
                               ? row.probe?.game_exe || row.meta.tagline
                               : row.installed
                               ? row.probe?.bot_exe || "Detected & ready"
@@ -2062,7 +2075,7 @@ export function Onboarding({
                                     ) : (
                                       <span className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-0.5 text-[11px] text-[var(--text-muted)]">
                                         <Gamepad2 className="h-3 w-3" />
-                                        Not detected
+                                        {row.palace?.label ?? "Not detected"}
                                       </span>
                                     )
                                   ) : row.installed ? (
@@ -2237,10 +2250,13 @@ export function Onboarding({
                             const probe = scan?.games.find((g) => g.id === id);
                             const checked = idx < verifiedCount;
                             const isLauncherOnly = Boolean(meta.launcherOnly);
+                            const palace = id === "SilverPalace" ? silverPalaceReadiness(probe) : null;
                             const ok = isLauncherOnly
-                              ? Boolean(probe?.game_detected)
+                              ? palace?.launcher ?? Boolean(probe?.game_detected)
                               : Boolean(probe?.bot_detected);
-                            const subtitlePath = isLauncherOnly
+                            const subtitlePath = palace?.launcher
+                              ? probe?.bot_exe
+                              : isLauncherOnly
                               ? probe?.game_exe || meta.tagline
                               : probe?.bot_exe;
                             const spanLastSolo =
@@ -2292,7 +2308,7 @@ export function Onboarding({
                                   ) : (
                                     <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] text-[var(--text-muted)]">
                                       <Gamepad2 className="h-3 w-3" />
-                                      Not detected
+                                      {palace?.label ?? "Not detected"}
                                     </span>
                                   )}
                                 </div>

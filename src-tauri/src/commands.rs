@@ -27,6 +27,9 @@ use crate::{
         LogSession, RunHistoryResponse, ScheduleInfo, ScreenshotEntry,
     },
     setup_manager::{self, BackupExportFileResult, BackupImportResult, PathsConfig, SystemSetupReport},
+    silver_palace_api::{
+        self, SilverPalaceInstallInfo, SilverPalaceLauncherCheck, SilverPalaceNewsResponse,
+    },
     skport_nikke_profile::{
         self, ArknightsProfile, ArknightsProfileResponse, EndfieldProfileResponse,
         NikkeCharacterDetailResponse, NikkeProfileResponse,
@@ -516,6 +519,10 @@ blocking_cmd! {
         let store = core.ui_state.clone();
         => store.get_json_value()
     };
+    pub fn update_game_selection(core: State<'_, CoreServices>, change: ui_state::GameSelectionChange) -> Result<ui_state::GameSelection, String> {
+        let store = core.ui_state.clone();
+        => store.update_game_selection(change)
+    };
     pub fn get_remote_access_status(core: State<'_, CoreServices>) -> ok RemoteAccessStatus {
         let store = core.ui_state.clone();
         => ui_state::query_remote_access_with_store(&store)
@@ -703,6 +710,16 @@ blocking_cmd! {
         collection_no: i64,
         region: Option<String>,
     ) -> Result<FgoServantDossier, String> => fgo_api::fetch_fgo_servant_detail_sync(collection_no, region.as_deref());
+}
+
+/* ===========================
+   SILVER PALACE (LOCAL INSTALL & ELEMENTA PUBLIC API)
+=========================== */
+
+blocking_cmd! {
+    pub fn get_silver_palace_install() -> ok SilverPalaceInstallInfo => silver_palace_api::get_silver_palace_install_sync();
+    pub fn fetch_silver_palace_news(force_refresh: Option<bool>) -> ok SilverPalaceNewsResponse => silver_palace_api::fetch_silver_palace_news_sync(force_refresh.unwrap_or(false));
+    pub fn check_silver_palace_launcher(force_refresh: Option<bool>) -> ok SilverPalaceLauncherCheck => silver_palace_api::check_silver_palace_launcher_sync(force_refresh.unwrap_or(false));
 }
 
 /* ===========================

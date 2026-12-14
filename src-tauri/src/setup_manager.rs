@@ -171,6 +171,13 @@ fn default_paths_for_root(root_str: &str) -> PathsConfig {
             bot_exe: default_bot_exe_for_root(root, "FateGrandOrder"),
         },
     );
+    games.insert(
+        "SilverPalace".to_string(),
+        GamePathOverride {
+            game_exe: String::new(),
+            bot_exe: String::new(),
+        },
+    );
     PathsConfig {
         automation_root: root_str.to_string(),
         runner_script: root
@@ -698,6 +705,7 @@ $NeverHideProcs = @(
     "Arknights.exe", "Arknights_EN_Gamelauncher.exe", "Endfield.exe",
     "nikke.exe", "nikke_launcher.exe", "tbs_browser.exe",
     "Client-Win64-Shipping.exe", "Wuthering Waves.exe", "Morimens.exe",
+    "SilverPalaceClient-Win64-Shipping.exe", "SilverPalaceClient.exe",
     "Collapse.exe", "Launcher.exe", "HYP.exe", "steam.exe", "steamwebhelper.exe",
     "HD-Player.exe", "MuMuPlayer.exe", "MuMuNxMain.exe", "MuMuNxDevice.exe",
     "MuMuVMMHeadless.exe", "NemuPlayer.exe", "NemuHeadless.exe", "dnplayer.exe",
@@ -724,6 +732,7 @@ $GameExeNamesByGame = @{
     Nikke           = @("nikke.exe")
     FateGrandOrder  = @("MuMuPlayer.exe", "MuMuNxMain.exe", "dnplayer.exe", "HD-Player.exe", "MEmu.exe")
     WutheringWaves  = @("Client-Win64-Shipping.exe", "Wuthering Waves.exe")
+    SilverPalace    = @("SilverPalaceClient-Win64-Shipping.exe", "SilverPalaceClient.exe")
 }
 
 # Load custom paths from Halcyon's paths.json when available
@@ -3264,6 +3273,18 @@ pub(crate) const GAME_EXE_PROBES: &[(&str, &[&str], &[&str])] = &[
         &[],
     ),
     (
+        "SilverPalace",
+        &[
+            r"SilverPalaceLauncherGlobal\Silver Palace\SilverPalaceClient.exe",
+            r"Program Files\SilverPalaceLauncherGlobal\Silver Palace\SilverPalaceClient.exe",
+            r"Program Files (x86)\SilverPalaceLauncherGlobal\Silver Palace\SilverPalaceClient.exe",
+            r"Games\SilverPalaceLauncherGlobal\Silver Palace\SilverPalaceClient.exe",
+            r"Silver Palace\SilverPalaceClient.exe",
+            r"Games\Silver Palace\SilverPalaceClient.exe",
+        ],
+        &[],
+    ),
+    (
         "FateGrandOrder",
         FGO_EMULATOR_CANDIDATES,
         &[
@@ -3283,6 +3304,17 @@ pub(crate) const GAME_EXE_PROBES: &[(&str, &[&str], &[&str])] = &[
 /// `Some(path)` only if the path is non-empty and exists as a file on disk.
 pub(crate) fn resolve_existing_game_exe_sync(game: &str) -> Option<String> {
     let cfg = load_paths_config_sync();
+    if game == "SilverPalace" {
+        let configured = cfg
+            .games
+            .get(game)
+            .map(|e| e.game_exe.trim())
+            .filter(|s| !s.is_empty())
+            .map(Path::new);
+        return crate::silver_palace_install::resolve_install(configured)
+            .game_exe
+            .map(|p| p.to_string_lossy().to_string());
+    }
     if let Some(entry) = cfg.games.get(game) {
         let configured = entry.game_exe.trim();
         if !configured.is_empty() && Path::new(configured).is_file() {

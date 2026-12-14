@@ -1293,6 +1293,7 @@ export const DISCORD_RPC_APPS = {
   Nikke: "1576647666266407192",
   Morimens: "1576647725943103670",
   WutheringWaves: "1576862742328119398",
+  SilverPalace: "1575574401481445406",
   FateGrandOrder: "1577000803477233765",
 } as const;
 
@@ -1308,6 +1309,7 @@ export const DISCORD_RPC_GAME_ASSETS: Record<GameId, string> = {
   Nikke: "https://halcyonhub.github.io/assets/icon-nikke.jpg",
   Morimens: "https://halcyonhub.github.io/assets/icon-morimens.jpg",
   WutheringWaves: "https://halcyonhub.github.io/assets/icon-wuwa.jpg",
+  SilverPalace: "https://silverpalace.elementagames.com/apple-touch-icon.png",
   FateGrandOrder: "https://halcyonhub.github.io/assets/icon-fgo.jpg",
 };
 
@@ -1492,6 +1494,7 @@ export interface GameUpdateInfo {
   provider: GameUpdateProvider;
   region: "global" | "cn";
   install_dir: string | null;
+  launcher_available?: boolean;
   installed_version: string | null;
   latest_version: string | null;
   predownload_version: string | null;
@@ -2077,12 +2080,43 @@ export async function testDiscordWebhook(
   });
 }
 
-export async function getUiState(): Promise<Record<string, unknown> | null> {
-  return callBackend<Record<string, unknown> | null>("get_ui_state");
+export interface UiState {
+  onboarded?: boolean;
+  enabledGames?: string[];
+  migratedGames?: string[];
+  widgets?: unknown[];
+  theme?: string;
+  sidebarOpen?: boolean;
+  statusCardCollapsed?: boolean;
+  collapsedGroups?: Record<string, boolean>;
+  prefs?: object;
+  shortcuts?: object;
+  serverRegion?: string;
+  server_region?: string;
+  quickNotes?: unknown[];
+  quick_notes?: unknown[];
+  redeemedCodes?: string[];
+  bridgeEnabled?: boolean;
+  [key: string]: unknown;
+}
+
+export async function getUiState(): Promise<UiState | null> {
+  return callBackend<UiState | null>("get_ui_state");
+}
+
+export type GameSelectionChange =
+  | { kind: "migrate"; games: GameId[] }
+  | { kind: "setEnabled"; game: GameId; enabled: boolean };
+
+export async function updateGameSelection(change: GameSelectionChange) {
+  return callBackend<{ enabledGames: GameId[]; migratedGames: string[] }>(
+    "update_game_selection",
+    { change }
+  );
 }
 
 export async function saveUiState(
-  state: Record<string, unknown>
+  state: Partial<UiState>
 ): Promise<void> {
   return callBackend<void>("save_ui_state", { state });
 }
@@ -3451,7 +3485,7 @@ export async function relaunchAsAdmin(): Promise<void> {
 
 export interface AppBootstrapSnapshot {
   install_status: InstallStatus;
-  ui_state: Record<string, unknown> | null;
+  ui_state: UiState | null;
   environment: EnvironmentScan | null;
   run_history: RunHistoryResponse | null;
   active_run: ActiveRun | null;
@@ -3464,4 +3498,76 @@ export interface AppBootstrapSnapshot {
 
 export async function bootstrapAppState(): Promise<AppBootstrapSnapshot> {
   return callBackend<AppBootstrapSnapshot>("bootstrap_app_state");
+}
+
+/* ===========================
+   SILVER PALACE (LOCAL + PUBLIC FEED)
+=========================== */
+
+export interface SilverPalaceEvent {
+  article_id: string;
+  title: string;
+  start_time_ms: number | null;
+  end_time_ms: number;
+  image_url: string | null;
+}
+
+export interface SilverPalaceInstallInfo {
+  game_installed: boolean;
+  launcher_installed: boolean;
+  game_root: string | null;
+  game_exe: string | null;
+  launcher_exe: string | null;
+  game_version: string | null;
+  game_region: string | null;
+  game_environment: string | null;
+  install_date: string | null;
+  launcher_version: string | null;
+  template_version: string | null;
+  events: SilverPalaceEvent[];
+}
+
+export interface SilverPalaceArticle {
+  id: string;
+  title: string;
+  description: string;
+  category: "news" | "announcements" | "events" | "other";
+  cover_url: string | null;
+  published_at: number; // Unix seconds
+  publish_date: string | null;
+}
+
+export interface SilverPalaceNewsResponse {
+  articles: SilverPalaceArticle[];
+  fetched_at: number | null; // Unix seconds
+  stale: boolean;
+  error: string | null;
+}
+
+export interface SilverPalaceLauncherCheck {
+  latest_version: string | null;
+  update_available: boolean | null;
+  checked_at: number | null; // Unix seconds
+  stale: boolean;
+  error: string | null;
+}
+
+export async function getSilverPalaceInstall(): Promise<SilverPalaceInstallInfo> {
+  return callBackend<SilverPalaceInstallInfo>("get_silver_palace_install");
+}
+
+export async function fetchSilverPalaceNews(
+  forceRefresh = false
+): Promise<SilverPalaceNewsResponse> {
+  return callBackend<SilverPalaceNewsResponse>("fetch_silver_palace_news", {
+    forceRefresh,
+  });
+}
+
+export async function checkSilverPalaceLauncher(
+  forceRefresh = false
+): Promise<SilverPalaceLauncherCheck> {
+  return callBackend<SilverPalaceLauncherCheck>("check_silver_palace_launcher", {
+    forceRefresh,
+  });
 }

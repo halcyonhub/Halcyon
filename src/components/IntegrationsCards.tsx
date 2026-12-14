@@ -2393,6 +2393,7 @@ export function DiscordRpcPreview({
     Nikke: "Goddess of Victory NIKKE",
     Morimens: "Morimens",
     WutheringWaves: "Wuthering Waves",
+    SilverPalace: "Silver Palace",
     FateGrandOrder: "Fate/Grand Order",
   };
   const sampleAccountOverlay: Record<
@@ -2431,6 +2432,10 @@ export function DiscordRpcPreview({
       identity: "Rover · UL 80 · 180/240 WP",
       hasProfileButton: false,
     },
+    SilverPalace: {
+      identity: "",
+      hasProfileButton: false,
+    },
     FateGrandOrder: {
       identity: "Master Lv.170 · NA · 4 support decks",
       hasProfileButton: true,
@@ -2460,9 +2465,11 @@ export function DiscordRpcPreview({
       details = usesSharedHalcyonApp
         ? `${meta.name} · Automating dailies`
         : "Automating dailies";
-      stateLine = showAccountDetails ? sample.identity : meta.botName;
+      stateLine =
+        showAccountDetails && sample.identity ? sample.identity : meta.botName;
       largeImageUrl = DISCORD_RPC_GAME_ASSETS[activeGameId];
-      largeText = showAccountDetails ? sample.identity : meta.name;
+      largeText =
+        showAccountDetails && sample.identity ? sample.identity : meta.name;
       showSmallBadge = true;
       showProfileButton = showAccountDetails && sample.hasProfileButton;
       elapsed = "03:24";
@@ -2482,9 +2489,11 @@ export function DiscordRpcPreview({
       details = usesSharedHalcyonApp
         ? `${meta.name} · In Game`
         : "In Game";
-      stateLine = showAccountDetails ? sample.identity : "";
+      stateLine =
+        showAccountDetails && sample.identity ? sample.identity : "";
       largeImageUrl = DISCORD_RPC_GAME_ASSETS[activeGameId];
-      largeText = showAccountDetails ? sample.identity : meta.name;
+      largeText =
+        showAccountDetails && sample.identity ? sample.identity : meta.name;
       showSmallBadge = true;
       showProfileButton = showAccountDetails && sample.hasProfileButton;
       elapsed = "28:15";

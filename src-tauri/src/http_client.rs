@@ -333,6 +333,32 @@ pub fn get(url: &str, headers: &[(&str, &str)], timeout_secs: u64) -> Result<Htt
     read_response(resp)
 }
 
+/// Perform a short-timeout HTTP GET with redirects disabled (`max_redirects(0)`),
+/// returning `(status, location_header)` without following redirects or downloading the body.
+pub fn get_no_redirect_location(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout_secs: u64,
+) -> Result<(u16, Option<String>), String> {
+    let mut req = apply_timeouts(agent().get(url), timeout_secs)
+        .config()
+        .max_redirects(0)
+        .build();
+    for &(k, v) in headers {
+        req = req.header(k, v);
+    }
+    let resp = req
+        .call()
+        .map_err(|e| format!("HTTP GET (no-redirect) failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let location = resp
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    Ok((status, location))
+}
+
 /// Fast HTTP HEAD probe checking that a remote image URL responds 2xx with an `image/*` content type.
 pub fn head_ok_image(url: &str, timeout_secs: u64) -> bool {
     let req = apply_timeouts(agent().head(url), timeout_secs);

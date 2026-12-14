@@ -22,9 +22,9 @@ import { HalcyonLogo } from "./HalcyonLogo";
 import { gentleEase } from "../lib/motion";
 import { useVisualPrefs } from "../lib/preferences";
 import { isTauriEnv, type EnvironmentScan } from "../lib/tauri";
-import { GAMES, cn, type GameId } from "../lib/utils";
+import { GAMES, GAME_LIST, cn, type GameId } from "../lib/utils";
 
-const FALLBACK_APP_VERSION = "0.7.0";
+const FALLBACK_APP_VERSION = "0.7.1";
 const RELEASES_URL = "https://github.com/halcyonhub/Halcyon/releases";
 const LICENSE_URL = "https://github.com/halcyonhub/Halcyon/blob/main/LICENSE";
 const THIRD_PARTY_NOTICES_URL =
@@ -141,18 +141,23 @@ const LAUNCHER_CREDITS: readonly EngineCreditItem[] = [
     name: "Steam Launcher & Profile",
     gameTag: "Morimens · Steam",
   },
+  {
+    gameId: "SilverPalace",
+    name: "Official Launcher & News",
+    gameTag: "Silver Palace · Elementa",
+  },
 ];
 
 const TELEMETRY_METRICS = [
   {
     id: "worlds",
-    value: 9,
+    value: GAME_LIST.length,
     label: "Supported Worlds",
     detail: "Unified launch & live profiles",
   },
   {
     id: "engines",
-    value: 7,
+    value: ENGINE_CREDITS.length,
     label: "Automation Engines",
     detail: "Open-source daily runners",
   },
@@ -1617,8 +1622,8 @@ export function AboutHalcyonSection({
           </div>
           <span className="tabular-nums-ui text-[11.5px] text-[var(--text-subtle)]">
             {scan && detectedBotCount > 0
-              ? `${detectedBotCount}/7 detected · 9 worlds`
-              : "7 engines · 2 native launchers"}
+              ? `${detectedBotCount}/${ENGINE_CREDITS.length} detected · ${GAME_LIST.length} worlds`
+              : `${ENGINE_CREDITS.length} engines · ${LAUNCHER_CREDITS.length} native launchers`}
           </span>
         </div>
 
@@ -1677,7 +1682,7 @@ export function AboutHalcyonSection({
             })}
           </div>
 
-          {/* 2 Clean Non-Link Launcher & Profile Rows */}
+          {/* Non-Link Launcher & Profile Rows */}
           <div className="grid grid-cols-1 gap-2 pt-0.5 sm:grid-cols-2">
             {LAUNCHER_CREDITS.map((item) => {
               const meta = GAMES[item.gameId];

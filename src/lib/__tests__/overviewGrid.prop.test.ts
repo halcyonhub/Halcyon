@@ -26,6 +26,7 @@ const KNOWN_IDS: OverviewWidgetId[] = [
   "game_nikke",
   "game_morimens",
   "game_wuwa",
+  "game_silverpalace",
   "game_fgo",
   "stamina_tracker",
   "endgame_tracker",

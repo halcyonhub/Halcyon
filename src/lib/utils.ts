@@ -14,6 +14,7 @@ export type GameId =
   | "Nikke"
   | "Morimens"
   | "WutheringWaves"
+  | "SilverPalace"
   | "FateGrandOrder";
 
 export interface GameMeta {
@@ -106,6 +107,16 @@ export const GAMES: Record<GameId, GameMeta> = {
     tagline: "Direct launcher, live Waveplates, Rover profile, and Convene history",
     launcherOnly: true,
   },
+  SilverPalace: {
+    id: "SilverPalace",
+    name: "Silver Palace",
+    shortName: "Silver Palace",
+    botName: "Official launcher",
+    accent: "#a5b9d6",
+    accentSoft: "rgba(165, 185, 214, 0.14)",
+    tagline: "Official launcher, news, and event countdowns",
+    launcherOnly: true,
+  },
   FateGrandOrder: {
     id: "FateGrandOrder",
     name: "Fate/Grand Order",
@@ -130,6 +141,7 @@ export const GAME_LIST: GameMeta[] = [
   GAMES.Nikke,
   GAMES.Morimens,
   GAMES.WutheringWaves,
+  GAMES.SilverPalace,
   GAMES.FateGrandOrder,
 ];
 
@@ -142,12 +154,13 @@ export const SIDEBAR_GAME_ASCII: Record<GameId, string> = {
   GenshinImpact: "· ✦ · ✧ ✿ · ✦ ·",
   StarRail: "⋆ · ═◈═ · ⋆ · ✧",
   ZenlessZoneZero: "░▒▓ 01 ▓▒░ ▸ ░",
-  Arknights: "◆ ░ ◈ ░ ◆ ░ ◈",
   Endfield: "⊞ · ⌖ · ⊞ · ⌖",
-  FateGrandOrder: "⊹ ✧ ❖ ✧ ⊹ ✧ ❖",
-  WutheringWaves: "∿ ∼ 〰 ∼ ∿ ∼ 〰",
+  Arknights: "◆ ░ ◈ ░ ◆ ░ ◈",
   Nikke: "┼ ╌ ◎ ╌ ┼ ╌ ◎",
   Morimens: "☽ · ◈ · ☾ · ✦",
+  WutheringWaves: "∿ ∼ 〰 ∼ ∿ ∼ 〰",
+  SilverPalace: "◷ · ◇ · ◴ · ◇",
+  FateGrandOrder: "⊹ ✧ ❖ ✧ ⊹ ✧ ❖",
 };
 
 export function formatDuration(seconds?: number | null): string {
