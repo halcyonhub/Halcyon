@@ -26,7 +26,10 @@ import {
   FGO_APPLE_REFILLS,
   FGO_BATTLE_MODES,
   FGO_CARD_STRATEGIES,
+  FGO_CHALDEA_GATE_EMBER_LEVELS,
+  FGO_CHALDEA_GATE_EMBER_SUBTYPES,
   FGO_CHALDEA_GATE_TYPES,
+  FGO_CN_CHANNELS,
   FGO_CONNECT_METHODS,
   FGO_DPS_SLOTS,
   FGO_EVENT_ENTRY_INDICES,
@@ -1023,6 +1026,12 @@ const MAAEND_BASE_CARDS: SettingCardSpec<MaaEndSettings>[] = [
       toggle("credit_shopping", "Credit shop", "Collects daily credits and purchases priority items from the Credit Store."),
       toggle("delivery_jobs", "Delivery jobs (Valley IV & Wuling)", "Accepts and completes regional delivery jobs across unlocked hubs."),
       toggle("sell_product", "Sell surplus products", "Automatically sells excess manufactured goods for regional currency."),
+      toggle(
+        "sell_ignore_ticket_cap",
+        "Bypass dispatch voucher cap check",
+        "Keeps selling surplus goods in full even when dispatch vouchers are capped. Vouchers above the cap are discarded by the game.",
+        (s) => s.sell_product
+      ),
       toggle("daily_rewards", "Claim daily & Protocol Pass rewards", "Claims mailbox, daily activity milestones, events, and Protocol Pass XP."),
     ],
   },
@@ -1196,6 +1205,26 @@ function buildFgoFarmingCards(
         select("chaldea_gate_type", "Chaldea Gate target", "Preferred Chaldea Gate daily quest for Ember, Training Grounds, or QP.", FGO_CHALDEA_GATE_TYPES, {
           when: whenBattle,
         }),
+        select("chaldea_gate_ember_subtype", "Ember Gathering class", "Class pairing for Chaldea Gate Ember Gathering.", FGO_CHALDEA_GATE_EMBER_SUBTYPES, {
+          fallback: "剑骑60",
+          when: (s) =>
+            s.daily_battle &&
+            s.chaldea_gate_type === "Ember" &&
+            s.preset !== "EventFarming" &&
+            s.preset !== "OrdealCall" &&
+            s.preset !== "BlueAppleOnly" &&
+            s.preset !== "Custom",
+        }),
+        select("chaldea_gate_ember_level", "Ember Gathering difficulty", "Difficulty tier for Chaldea Gate Ember Gathering (Lv.5 to Lv.60).", FGO_CHALDEA_GATE_EMBER_LEVELS, {
+          fallback: "60",
+          when: (s) =>
+            s.daily_battle &&
+            s.chaldea_gate_type === "Ember" &&
+            s.preset !== "EventFarming" &&
+            s.preset !== "OrdealCall" &&
+            s.preset !== "BlueAppleOnly" &&
+            s.preset !== "Custom",
+        }),
         select("event_entry_index", "Home screen event banner position", "Position of the active event banner on the FGO home screen when Event Farming is selected.", FGO_EVENT_ENTRY_INDICES, {
           fallback: "1",
           when: (s) => s.daily_battle && s.preset === "EventFarming",
@@ -1265,7 +1294,11 @@ const MAAFGO_DAILY_AND_ENGINE_CARDS: SettingCardSpec<MaaFgoSettings>[] = [
         mono: true,
         fallback: "",
       }),
-      select("resource_pack", "MaaFgo resource pack", "Server asset pack used by MaaFgo (JP or CN/Bilibili resources).", FGO_RESOURCE_PACKS),
+      select("resource_pack", "MaaFgo resource pack", "Server asset pack used by MaaFgo (JP or CN resources).", FGO_RESOURCE_PACKS),
+      select("cn_channel", "CN server channel / package", "Android package channel used by MaaFgo for Login & Close Game on CN.", FGO_CN_CHANNELS, {
+        fallback: "B服",
+        when: (s) => s.resource_pack === "CN",
+      }),
       select("battle_mode", "Auto-battle engine", "Native MaaFramework auto-battle or external BBchannel.", FGO_BATTLE_MODES),
       select("connect_method", "Emulator ADB connection", "How MaaFgo connects to your Android emulator (1280×720 16:9 recommended).", FGO_CONNECT_METHODS),
       text("adb_address", "ADB address", "Host and port of your emulator's ADB endpoint (e.g. 127.0.0.1:16384 for MuMu 12).", { mono: true }),

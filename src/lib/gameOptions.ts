@@ -234,7 +234,7 @@ export const HSR_STAGES_BY_TYPE: Record<string, DomainOption[]> = {
     { value: "坚城不倒", label: "Unbreakable Fortress", drops: "Space Sealing Station · Fleet of the Ageless", category: "Planar" },
   ],
   "凝滞虚影": [
-    { value: "吞噬之形", label: "Shape of Devouring", drops: "Rin Tohsaka · Aventurine (Wave)", category: "Stagnant Shadow" },
+    { value: "吞噬之形", label: "Shape of Devouring", drops: "Rin Tohsaka · Aventurine (Wave) · Aha", category: "Stagnant Shadow" },
     { value: "音爆之形", label: "Shape of Sonic Boom", drops: "Undying Path · Gilgamesh", category: "Stagnant Shadow" },
     { value: "残灰之形", label: "Shape of Embers", drops: "Dahlia · Sparkle SP · Blade SP · Himeko SP", category: "Stagnant Shadow" },
     { value: "塞壬之形", label: "Shape of Siren", drops: "Evernight · Cyrene · Pearl", category: "Stagnant Shadow" },
@@ -271,7 +271,7 @@ export const HSR_STAGES_BY_TYPE: Record<string, DomainOption[]> = {
     { value: "晨昏的回眸", label: "Glance of Twilight", drops: "Sublime, Radiant, Avatar of the Sky", category: "Echo of War" },
     { value: "心兽的战场", label: "Inner Beast's Battlefield", drops: "Shadow of Feixiao", category: "Echo of War" },
     { value: "尘梦的赞礼", label: "Salutations of Ashen Dreams", drops: "The Great Septimus (Sunday)", category: "Echo of War" },
-    { value: "蛀星的旧靥", label: "Borehole Planet's Old Crater", drops: "Starcrusher Swarm King: Skaracabaz", category: "Echo of War" },
+    { value: "蛀星的旧魇", label: "Borehole Planet's Old Crater", drops: "Starcrusher Swarm King: Skaracabaz", category: "Echo of War" },
     { value: "不死的神实", label: "Divine Seed", drops: "Phantylia the Undying", category: "Echo of War" },
     { value: "寒潮的落幕", label: "End of the Eternal Freeze", drops: "Cocolia, Mother of Deception", category: "Echo of War" },
     { value: "毁灭的开端", label: "Destruction's Beginning", drops: "Doomsday Beast", category: "Echo of War" },
@@ -758,7 +758,20 @@ export const FGO_PRESETS: SelectOption[] = [
 
 export const FGO_RESOURCE_PACKS: SelectOption[] = [
   { value: "JP", label: "Japan (JP)", sublabel: "日服资源包" },
-  { value: "CN", label: "China (Bilibili / CN)", sublabel: "B服 / 小米 / 应用宝资源包" },
+  { value: "CN", label: "China (CN — select channel at login)", sublabel: "国服（登录选渠道）" },
+];
+
+export const FGO_CN_CHANNELS: SelectOption[] = [
+  { value: "B服", label: "Bilibili (B服)", sublabel: "Official CN Bilibili server" },
+  { value: "应用宝服", label: "Tencent MyApp (应用宝服)", sublabel: "com.tencent.tmgp.fgo" },
+  { value: "小米服", label: "Xiaomi (小米服)", sublabel: "com.bilibili.fgo.mi" },
+  { value: "华为服", label: "Huawei (华为服)", sublabel: "com.bilibili.fgo.huawei" },
+  { value: "vivo服", label: "vivo (vivo服)", sublabel: "com.bilibili.fgo.vivo" },
+  { value: "OPPO服", label: "OPPO (OPPO服)", sublabel: "com.bilibili.fgo.nearme.gamecenter" },
+  { value: "360服", label: "360 (360服)", sublabel: "com.bilibili.fgo.qihoo" },
+  { value: "9游服", label: "UC / 9Game (9游服)", sublabel: "com.bilibili.fgo.uc" },
+  { value: "4399服", label: "4399 (4399服)", sublabel: "com.bilibili.fgo.m4399" },
+  { value: "迁移服", label: "Migrated Channel (迁移服)", sublabel: "Legacy migrated CN package" },
 ];
 
 export const FGO_BATTLE_MODES: SelectOption[] = [
@@ -779,6 +792,24 @@ export const FGO_CHALDEA_GATE_TYPES: SelectOption[] = [
   { value: "Training", label: "Training Ground", sublabel: "Class gems & monuments" },
   { value: "QP", label: "Treasure Vault", sublabel: "QP farming" },
   { value: "None", label: "Free Quest / Event only", sublabel: "Skip Chaldea Gate" },
+];
+
+export const FGO_CHALDEA_GATE_EMBER_SUBTYPES: SelectOption[] = [
+  { value: "剑骑60", label: "Saber & Rider (剑骑)", sublabel: "Ember Gathering class pairing" },
+  { value: "弓术60", label: "Archer & Caster (弓术)", sublabel: "Ember Gathering class pairing" },
+  { value: "枪杀60", label: "Lancer & Assassin (枪杀)", sublabel: "Ember Gathering class pairing" },
+  { value: "骑剑60", label: "Rider & Saber (骑剑)", sublabel: "Ember Gathering class pairing" },
+  { value: "术弓60", label: "Caster & Archer (术弓)", sublabel: "Ember Gathering class pairing" },
+  { value: "杀枪60", label: "Assassin & Lancer (杀枪)", sublabel: "Ember Gathering class pairing" },
+  { value: "问号60", label: "Random / All Classes (随机问号)", sublabel: "Any available daily class node" },
+];
+
+export const FGO_CHALDEA_GATE_EMBER_LEVELS: SelectOption[] = [
+  { value: "60", label: "Extreme (Lv.60)", sublabel: "极级 · Highest 5★ Ember yield" },
+  { value: "40", label: "Expert (Lv.40)", sublabel: "超级" },
+  { value: "25", label: "Advanced (Lv.25)", sublabel: "上级" },
+  { value: "10", label: "Intermediate (Lv.10)", sublabel: "中级" },
+  { value: "5", label: "Novice (Lv.5)", sublabel: "初级" },
 ];
 
 export const FGO_RUN_COUNTS: SelectOption[] = [

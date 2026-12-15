@@ -1555,7 +1555,9 @@ export function FgoBattlePlanEditor({
                   type="button"
                   onClick={() => {
                     const cur = draft.slots[pickingSlot];
+                    const nextSupport = !cur?.support;
                     setInitialSlot(pickingSlot, {
+                      ...cur,
                       svt_id: cur?.svt_id ?? null,
                       name:
                         cur?.name ||
@@ -1563,7 +1565,10 @@ export function FgoBattlePlanEditor({
                           ? `Servant ${pickingSlot + 1}`
                           : `Back ${pickingSlot - 2}`),
                       face_url: cur?.face_url ?? null,
-                      support: !cur?.support,
+                      support: nextSupport,
+                      support_class_filter: nextSupport
+                        ? cur?.support_class_filter ?? "def"
+                        : null,
                     });
                   }}
                   className={cn(
@@ -1577,6 +1582,51 @@ export function FgoBattlePlanEditor({
                     ? "Friend Support ✓"
                     : "Mark as Support"}
                 </button>
+                {draft.slots[pickingSlot]?.support && (
+                  <div
+                    className="inline-flex items-center rounded border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-0.5 text-[10px]"
+                    title="Which Support list tab MaaFgo searches for this Friend Support. External BBC mode does not support the ALL tab (Native Auto-Battle only)."
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = draft.slots[pickingSlot];
+                        if (!cur) return;
+                        setInitialSlot(pickingSlot, {
+                          ...cur,
+                          support_class_filter: "def",
+                        });
+                      }}
+                      className={cn(
+                        "rounded px-1.5 py-0.5 font-medium transition-colors",
+                        (draft.slots[pickingSlot]?.support_class_filter ?? "def") !== "all"
+                          ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      Default Tab
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = draft.slots[pickingSlot];
+                        if (!cur) return;
+                        setInitialSlot(pickingSlot, {
+                          ...cur,
+                          support_class_filter: "all",
+                        });
+                      }}
+                      className={cn(
+                        "rounded px-1.5 py-0.5 font-medium transition-colors",
+                        draft.slots[pickingSlot]?.support_class_filter === "all"
+                          ? "bg-[#d6b46a]/20 text-[#d6b46a]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      ALL Tab
+                    </button>
+                  </div>
+                )}
                 {draft.slots[pickingSlot] && (
                   <button
                     type="button"
@@ -1598,6 +1648,13 @@ export function FgoBattlePlanEditor({
                 </button>
               </div>
             </div>
+
+            {draft.slots[pickingSlot]?.support &&
+              draft.slots[pickingSlot]?.support_class_filter === "all" && (
+                <p className="text-[10.5px] text-[var(--text-subtle)]">
+                  ALL Tab searches only the ALL support tab (MaaFgo Native Auto-Battle only; external BBC mode rejects ALL tab).
+                </p>
+              )}
 
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--text-subtle)]" />
@@ -1622,11 +1679,17 @@ export function FgoBattlePlanEditor({
                     key={sv.id}
                     type="button"
                     onClick={() => {
+                      const prev = draft.slots[pickingSlot];
+                      const sameServant = prev?.svt_id === sv.id;
                       setInitialSlot(pickingSlot, {
+                        ...(sameServant ? prev : undefined),
                         svt_id: sv.id,
                         name: sv.name,
                         face_url: sv.face_url || null,
-                        support: Boolean(draft.slots[pickingSlot]?.support),
+                        support: Boolean(prev?.support),
+                        support_class_filter: prev?.support
+                          ? prev.support_class_filter ?? "def"
+                          : null,
                       });
                       setPickingSlot(null);
                     }}
@@ -1769,7 +1832,7 @@ export function FgoBattlePlanEditor({
                         </span>
                         {sl?.support && (
                           <span className="text-[10px] font-medium text-[#d6b46a]">
-                            Sup
+                            {sl.support_class_filter === "all" ? "Sup · ALL" : "Sup"}
                           </span>
                         )}
                         {swappedIn && (
