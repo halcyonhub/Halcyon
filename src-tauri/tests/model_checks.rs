@@ -787,20 +787,23 @@ mod kani_proofs {
     use halcyon_lib::game_updater::validate_rel_path;
     use halcyon_lib::runner::scale_phase_ratio;
 
-    /// Band-clamping and monotonicity over bounded `done`/`total` so CBMC bit-blasts 8-bit
-    /// multiply/divide instead of two unconstrained 128-bit symbolic divisions.
+    /// Band-clamping and monotonicity over bounded 4-bit `done`/`total` (so CBMC's SAT solver
+    /// verifies two symbolic divisions in <1s; full `u8` band + `u64::MAX` overflow-freedom is
+    /// covered by `scale_phase_ratio_u64_boundaries_no_overflow`).
     #[kani::proof]
     fn scale_phase_ratio_stays_in_band() {
         let done: u8 = kani::any();
         let total: u8 = kani::any();
         let start: u8 = kani::any();
         let end: u8 = kani::any();
+        kani::assume(done <= 15 && total <= 15);
+        kani::assume(start <= 105 && end <= 105);
         let r = scale_phase_ratio(u64::from(done), u64::from(total), start, end);
         assert!(r <= 100);
         if total > 0 && end > start {
             assert!(r >= start.min(100) && r <= end.min(100));
             let done2: u8 = kani::any();
-            kani::assume(done2 >= done);
+            kani::assume(done2 <= 15 && done2 >= done);
             assert!(scale_phase_ratio(u64::from(done2), u64::from(total), start, end) >= r);
         }
     }
