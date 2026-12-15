@@ -773,23 +773,14 @@ fn backup_files_for_game(game: &str) -> Result<Vec<PathBuf>, String> {
         "Endfield" => {
             let mut paths = vec![crate::bot_config::resolve_maaend_config_path()];
             if let Some(root) = crate::bot_config::resolve_maaend_root_opt() {
-                let cfg_dir = root.join("config");
-                let mxu = cfg_dir.join("mxu-MaaEnd.json");
-                let legacy = cfg_dir.join("config.json");
-                if mxu.is_file() || !legacy.is_file() {
-                    paths.push(mxu);
-                } else {
-                    paths.push(legacy);
-                }
+                paths.push(crate::bot_config::maaend_native_path(&root)?);
             }
             Ok(paths)
         }
         "Arknights" => {
-            let mut paths = vec![crate::bot_config::resolve_maa_config_path()];
-            if let Some(root) = crate::bot_config::resolve_maa_root_opt() {
-                paths.push(root.join("config").join("gui.json"));
-            }
-            Ok(paths)
+            let maa_cfg = crate::bot_config::resolve_maa_config_path();
+            let maa_root = crate::bot_config::resolve_maa_root_opt();
+            Ok(backup_files_for_arknights(&maa_cfg, maa_root.as_deref()))
         }
         "Nikke" => {
             let mut paths = vec![crate::bot_config::resolve_nkas_config_path()];
@@ -809,9 +800,18 @@ fn backup_files_for_game(game: &str) -> Result<Vec<PathBuf>, String> {
     }
 }
 
-pub(crate) fn restore_game_overrides_sync() -> Result<OverrideRecoveryReport, String> {
-    let backup_path = override_backup_path();
-    let raw = match fs::read_to_string(&backup_path) {
+fn backup_files_for_arknights(maa_config_path: &Path, maa_root: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths = vec![maa_config_path.to_path_buf()];
+    if let Some(root) = maa_root {
+        let cfg_dir = root.join("config");
+        paths.push(cfg_dir.join("gui.new.json"));
+        paths.push(cfg_dir.join("gui.json"));
+    }
+    paths
+}
+
+fn restore_game_overrides_at(backup_path: &Path) -> Result<OverrideRecoveryReport, String> {
+    let raw = match fs::read_to_string(backup_path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(OverrideRecoveryReport {
@@ -838,7 +838,7 @@ pub(crate) fn restore_game_overrides_sync() -> Result<OverrideRecoveryReport, St
         }
     }
 
-    let _ = fs::remove_file(&backup_path);
+    let _ = fs::remove_file(backup_path);
     Ok(OverrideRecoveryReport {
         recovered: true,
         games: vec![backup.game.clone()],
@@ -849,8 +849,13 @@ pub(crate) fn restore_game_overrides_sync() -> Result<OverrideRecoveryReport, St
     })
 }
 
+pub(crate) fn restore_game_overrides_sync() -> Result<OverrideRecoveryReport, String> {
+    restore_game_overrides_at(&override_backup_path())
+}
+
 struct OverrideGuard {
     active: bool,
+    backup_path: PathBuf,
 }
 
 impl OverrideGuard {
@@ -859,19 +864,35 @@ impl OverrideGuard {
         routine_id: &str,
         overrides: &Map<String, Value>,
     ) -> Result<Self, String> {
+        let backup_path = override_backup_path();
         if overrides.is_empty() {
-            return Ok(Self { active: false });
-        }
-
-        // If a stale backup exists from a prior interrupted run, restore it first
-        if override_backup_path().exists() {
-            let _ = restore_game_overrides_sync();
+            return Ok(Self {
+                active: false,
+                backup_path,
+            });
         }
 
         let paths = backup_files_for_game(game)?;
+        Self::apply_with(&backup_path, game, routine_id, &paths, || {
+            mutate_bot_config_with_overrides(game, overrides)
+        })
+    }
+
+    fn apply_with(
+        backup_path: &Path,
+        game: &str,
+        routine_id: &str,
+        paths: &[PathBuf],
+        mutate: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Self, String> {
+        // If a stale backup exists from a prior interrupted run, restore it first
+        if backup_path.exists() {
+            restore_game_overrides_at(backup_path)?;
+        }
+
         let mut backed_up = Vec::new();
-        for p in &paths {
-            if p.exists() {
+        for p in paths {
+            if p.try_exists().map_err(|e| format!("Failed to inspect {}: {e}", p.display()))? {
                 let bytes = fs::read(p)
                     .map_err(|e| format!("Failed to snapshot {}: {e}", p.display()))?;
                 backed_up.push(OverrideBackupFile {
@@ -897,12 +918,15 @@ impl OverrideGuard {
 
         let backup_json = serde_json::to_string_pretty(&backup)
             .map_err(|e| format!("Failed to serialize override backup: {e}"))?;
-        crate::http_client::atomic_write(&override_backup_path(), backup_json.as_bytes())
+        crate::http_client::atomic_write(backup_path, backup_json.as_bytes())
             .map_err(|e| format!("Failed to write override backup: {e}"))?;
 
-        let guard = Self { active: true };
+        let guard = Self {
+            active: true,
+            backup_path: backup_path.to_path_buf(),
+        };
 
-        if let Err(e) = mutate_bot_config_with_overrides(game, overrides) {
+        if let Err(e) = mutate() {
             drop(guard);
             return Err(e);
         }
@@ -913,7 +937,7 @@ impl OverrideGuard {
     fn restore_now(mut self) -> Result<(), String> {
         if self.active {
             self.active = false;
-            restore_game_overrides_sync()?;
+            restore_game_overrides_at(&self.backup_path)?;
         }
         Ok(())
     }
@@ -923,7 +947,7 @@ impl Drop for OverrideGuard {
     fn drop(&mut self) {
         if self.active {
             self.active = false;
-            let _ = restore_game_overrides_sync();
+            let _ = restore_game_overrides_at(&self.backup_path);
         }
     }
 }
@@ -1773,6 +1797,37 @@ fn apply_onedragon_overrides_to_dir(
     Ok(())
 }
 
+/// Apply routine settings to the Halcyon file and the native file under one guard.
+fn apply_json_overrides_to_paths<T: Default + Serialize + serde::de::DeserializeOwned>(
+    path: &Path,
+    root: Option<&Path>,
+    overrides: &Map<String, Value>,
+    sync_native: fn(&Path, &T) -> Result<PathBuf, String>,
+) -> Result<(), String> {
+    let mut doc = serde_json::to_value(T::default())
+        .map_err(|e| format!("Failed to serialize defaults for {}: {e}", path.display()))?;
+    let settings = doc.as_object_mut()
+        .ok_or_else(|| format!("Expected object settings for {}", path.display()))?;
+    if let Some(Value::Object(existing)) = crate::bot_config::read_bot_json_object(path)? {
+        settings.extend(existing);
+    }
+    settings.extend(overrides.clone());
+    let bytes = serde_json::to_vec_pretty(&doc)
+        .map_err(|e| format!("Failed to serialize overrides for {}: {e}", path.display()))?;
+    let typed: T = serde_json::from_value(doc)
+        .map_err(|e| format!("Invalid overrides for {}: {e}", path.display()))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+    }
+    crate::http_client::atomic_write(path, &bytes)
+        .map_err(|e| format!("Failed to write overrides to {}: {e}", path.display()))?;
+    if let Some(root) = root {
+        sync_native(root, &typed)?;
+    }
+    Ok(())
+}
+
 fn mutate_bot_config_with_overrides(
     game: &str,
     overrides: &Map<String, Value>,
@@ -1791,87 +1846,30 @@ fn mutate_bot_config_with_overrides(
             let cfg_dir = resolve_onedragon_config_dir();
             apply_onedragon_overrides_to_dir(&cfg_dir, overrides)
         }
-        "Endfield" | "Arknights" | "Nikke" | "FateGrandOrder" => {
-            let path = match game {
-                "Arknights" => crate::bot_config::resolve_maa_config_path(),
-                "Nikke" => crate::bot_config::resolve_nkas_config_path(),
-                "FateGrandOrder" => crate::bot_config::resolve_maafgo_config_path(),
-                _ => crate::bot_config::resolve_maaend_config_path(),
-            };
-            let mut val: Value = match game {
-                "Arknights" => serde_json::to_value(crate::bot_config::MaaSettings::default())
-                    .unwrap_or_else(|_| json!({})),
-                "Nikke" => serde_json::to_value(crate::bot_config::NkasSettings::default())
-                    .unwrap_or_else(|_| json!({})),
-                "FateGrandOrder" => {
-                    serde_json::to_value(crate::bot_config::MaaFgoSettings::default())
-                        .unwrap_or_else(|_| json!({}))
-                }
-                _ => serde_json::to_value(crate::bot_config::MaaEndSettings::default())
-                    .unwrap_or_else(|_| json!({})),
-            };
-            if path.exists() {
-                if let Ok(raw) = fs::read_to_string(&path) {
-                    if let Ok(existing) =
-                        serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
-                    {
-                        if let (Some(dst), Some(src)) =
-                            (val.as_object_mut(), existing.as_object())
-                        {
-                            for (k, v) in src {
-                                dst.insert(k.clone(), v.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some(obj) = val.as_object_mut() {
-                for (k, v) in overrides {
-                    obj.insert(k.clone(), v.clone());
-                }
-            }
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let out = serde_json::to_string_pretty(&val)
-                .map_err(|e| format!("Failed to serialize {game} overrides: {e}"))?;
-            crate::http_client::atomic_write(&path, out.as_bytes())
-                .map_err(|e| format!("Failed to write {game} overrides: {e}"))?;
-
-            // Sync native bot config so routine overrides actually reach the bot executable.
-            match game {
-                "FateGrandOrder" => {
-                    if let Some(root) = crate::bot_config::resolve_maafgo_root_opt() {
-                        let s: crate::bot_config::MaaFgoSettings = serde_json::from_value(val)
-                            .map_err(|e| format!("Failed to deserialize MaaFgo settings: {e}"))?;
-                        crate::bot_config::sync_mxu_maafgo_config_at(&root, &s)?;
-                    }
-                }
-                "Endfield" => {
-                    if let Some(root) = crate::bot_config::resolve_maaend_root_opt() {
-                        let s: crate::bot_config::MaaEndSettings = serde_json::from_value(val)
-                            .map_err(|e| format!("Failed to deserialize MaaEnd settings: {e}"))?;
-                        crate::bot_config::sync_maaend_native_config(&root, &s)?;
-                    }
-                }
-                "Arknights" => {
-                    if let Some(root) = crate::bot_config::resolve_maa_root_opt() {
-                        let s: crate::bot_config::MaaSettings = serde_json::from_value(val)
-                            .map_err(|e| format!("Failed to deserialize MAA settings: {e}"))?;
-                        crate::bot_config::sync_maa_native_config(&root, &s)?;
-                    }
-                }
-                "Nikke" => {
-                    if let Some(root) = crate::bot_config::resolve_nkas_root_opt() {
-                        let s: crate::bot_config::NkasSettings = serde_json::from_value(val)
-                            .map_err(|e| format!("Failed to deserialize NKAS settings: {e}"))?;
-                        crate::bot_config::sync_nkas_native_config(&root, &s)?;
-                    }
-                }
-                _ => {}
-            }
-            Ok(())
-        }
+        "Arknights" => apply_json_overrides_to_paths(
+            &crate::bot_config::resolve_maa_config_path(),
+            crate::bot_config::resolve_maa_root_opt().as_deref(),
+            overrides,
+            crate::bot_config::sync_maa_native_config,
+        ),
+        "Endfield" => apply_json_overrides_to_paths(
+            &crate::bot_config::resolve_maaend_config_path(),
+            crate::bot_config::resolve_maaend_root_opt().as_deref(),
+            overrides,
+            crate::bot_config::sync_maaend_native_config,
+        ),
+        "Nikke" => apply_json_overrides_to_paths(
+            &crate::bot_config::resolve_nkas_config_path(),
+            crate::bot_config::resolve_nkas_root_opt().as_deref(),
+            overrides,
+            crate::bot_config::sync_nkas_native_config,
+        ),
+        "FateGrandOrder" => apply_json_overrides_to_paths(
+            &crate::bot_config::resolve_maafgo_config_path(),
+            crate::bot_config::resolve_maafgo_root_opt().as_deref(),
+            overrides,
+            crate::bot_config::sync_mxu_maafgo_config_at,
+        ),
         _ => Err(format!("Unsupported game: {game}")),
     }
 }
@@ -2534,7 +2532,13 @@ fn run_single_game_step(
 
     // Zero-touch bot config heal BEFORE OverrideGuard snapshots bot config files so
     // newly seeded files exist and healed game_exe paths survive override restoration.
-    let _ = crate::bot_config::ensure_bot_runtime_config_ready(game_id);
+    if let Err(e) = crate::bot_config::ensure_bot_runtime_config_ready(game_id) {
+        let message = format!("Failed to prepare {game_id} config: {e}");
+        if matches!(game_id, "Arknights" | "Endfield" | "Nikke") {
+            return early_err(message);
+        }
+        emit_log(events, game_id, message, "stderr");
+    }
 
     let override_guard = if !overrides.is_empty() {
         emit_log(
@@ -2929,6 +2933,20 @@ fn should_skip_game_step_cleanup(
         })
 }
 
+/// These bots can close the game themselves before the runner reaches -SkipCleanup.
+/// Include the native setting in the same guard as any user-specified step overrides.
+fn game_step_overrides(game: &str, data: &Value, skip_cleanup: bool) -> Map<String, Value> {
+    let mut overrides = data
+        .get("overrides")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if skip_cleanup && matches!(game, "Arknights" | "Endfield" | "Nikke") {
+        overrides.insert("after_finish".to_string(), json!("DoNothing"));
+    }
+    overrides
+}
+
 /// Routine worker body. Owns the slot guard: it is released (and `running: false` emitted)
 /// only after the last step's overrides are restored and its bot process has exited.
 fn run_routine_graph(
@@ -3022,12 +3040,6 @@ fn run_routine_graph(
                     .get("gameId")
                     .and_then(|v| v.as_str())
                     .unwrap_or("GenshinImpact");
-                let overrides = node
-                    .data
-                    .get("overrides")
-                    .and_then(|v| v.as_object())
-                    .cloned()
-                    .unwrap_or_default();
                 let step_cleanup = node
                     .data
                     .get("cleanup")
@@ -3041,6 +3053,7 @@ fn run_routine_graph(
                     step_cleanup,
                     next_success_id.as_deref(),
                 );
+                let overrides = game_step_overrides(game_id, &node.data, skip_cleanup);
 
                 emit_node_state(
                     events_ref,
@@ -3892,5 +3905,148 @@ mod tests {
         let g1 = dry.nodes.iter().find(|r| r.node_id == "g1").unwrap();
         assert_eq!(g1.status, "failed");
         assert!(g1.detail.contains("Silver Palace"));
+    }
+
+    #[test]
+    fn leave_open_overrides_native_cleanup_and_restores_original_files() {
+        fn check<T: Default + Serialize + serde::de::DeserializeOwned>(
+            game: &str,
+            sync: fn(&Path, &T) -> Result<PathBuf, String>,
+            cleanup_value: impl Fn(&Value) -> Value,
+            before: Value,
+            during: Value,
+        ) {
+            let tmp = TestTempDir::new(game);
+            let root = tmp.path();
+            let settings = root.join("settings.json");
+            let backup = root.join("backup.json");
+            if game == "Arknights" {
+                fs::write(root.join("MAA.runtimeconfig.json"), "{}").unwrap();
+            }
+            let original = serde_json::to_vec(&T::default()).unwrap();
+            fs::write(&settings, &original).unwrap();
+            let native = sync(root, &T::default()).unwrap();
+            let original_native = fs::read(&native).unwrap();
+            let read_native = || serde_json::from_slice(&fs::read(&native).unwrap()).unwrap();
+            assert_eq!(cleanup_value(&read_native()), before, "{game}");
+            let paths = [settings.clone(), native.clone()];
+            let skip = should_skip_game_step_cleanup(&[], "leave_open", None);
+            for explicit_restore in [true, false] {
+                let data = if explicit_restore {
+                    json!({})
+                } else {
+                    json!({"overrides": {"after_finish": "CloseGame", "keep": 123}})
+                };
+                let overrides = game_step_overrides(game, &data, skip);
+                assert_eq!(overrides["after_finish"], "DoNothing");
+                let guard = OverrideGuard::apply_with(&backup, game, "step", &paths, || {
+                    apply_json_overrides_to_paths(&settings, Some(root), &overrides, sync)
+                }).unwrap();
+                assert_eq!(cleanup_value(&read_native()), during, "{game}");
+                if explicit_restore {
+                    guard.restore_now().unwrap();
+                } else {
+                    assert_eq!(overrides["keep"], 123);
+                    drop(guard);
+                }
+                assert_eq!(fs::read(&native).unwrap(), original_native);
+                assert_eq!(fs::read(&settings).unwrap(), original);
+                assert!(!backup.exists());
+            }
+            assert!(game_step_overrides(game, &json!({}), false).is_empty());
+        }
+        check(
+            "Arknights",
+            crate::bot_config::sync_maa_native_config,
+            |doc| doc["Configurations"]["Default"]["Gui"]["PostActions"].clone(),
+            json!("ExitPCClient, ExitSelf"),
+            json!("ExitSelf"),
+        );
+        check(
+            "Endfield",
+            crate::bot_config::sync_maaend_native_config,
+            |doc| doc["instances"][0]["tasks"].as_array().unwrap()
+                .iter().find(|task| task["taskName"] == "CloseGamePC").unwrap()["enabled"].clone(),
+            json!(true),
+            json!(false),
+        );
+        check(
+            "Nikke",
+            crate::bot_config::sync_nkas_native_config,
+            |doc| doc["NKAS"]["Optimization"]["WhenTaskQueueEmpty"].clone(),
+            json!("close_game"),
+            json!("goto_main"),
+        );
+        assert!(game_step_overrides("StarRail", &json!({}), true).is_empty());
+    }
+
+    #[test]
+    fn arknights_override_guard_snapshots_modifies_and_restores_maa_v6_gui_new_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_ak_override_v6_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let maa_root = dir.join("MAA");
+        let cfg_dir = maa_root.join("config");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(maa_root.join("MAA.runtimeconfig.json"), b"{}").unwrap();
+
+        let maa_cfg = dir.join("maa_config.json");
+        let backup_path = dir.join("active_override_backup.json");
+        let gui_new = cfg_dir.join("gui.new.json");
+
+        let mut base = crate::bot_config::MaaSettings::default();
+        base.stage = "1-7".to_string();
+        base.roguelike_enable = false;
+        fs::write(&maa_cfg, serde_json::to_string_pretty(&base).unwrap()).unwrap();
+        crate::bot_config::sync_maa_native_config(&maa_root, &base).unwrap();
+        let original_gui_new = fs::read_to_string(&gui_new).unwrap();
+        let original_maa_cfg = fs::read_to_string(&maa_cfg).unwrap();
+
+        let paths = backup_files_for_arknights(&maa_cfg, Some(&maa_root));
+        assert!(paths.contains(&gui_new), "backup list must include gui.new.json");
+        assert!(paths.contains(&cfg_dir.join("gui.json")));
+
+        let mut overrides = Map::new();
+        overrides.insert("stage".to_string(), json!("LS-6"));
+        overrides.insert("roguelike_enable".to_string(), json!(true));
+        overrides.insert("use_medicine".to_string(), json!(4));
+
+        {
+            let guard = OverrideGuard::apply_with(
+                &backup_path,
+                "Arknights",
+                "routine-ak-v6",
+                &paths,
+                || apply_json_overrides_to_paths(
+                    &maa_cfg,
+                    Some(&maa_root),
+                    &overrides,
+                    crate::bot_config::sync_maa_native_config,
+                ),
+            )
+            .unwrap();
+
+            let mutated: Value =
+                serde_json::from_str(&fs::read_to_string(&gui_new).unwrap()).unwrap();
+            let queue = mutated["Configurations"]["Default"]["TaskQueue"]
+                .as_array()
+                .unwrap();
+            let fight = queue.iter().find(|t| t["TaskType"] == "Fight").unwrap();
+            assert_eq!(fight["StagePlan"], json!(["LS-6"]));
+            assert_eq!(fight["UseMedicine"], true);
+            assert_eq!(fight["MedicineCount"], 4);
+            let rogue = queue.iter().find(|t| t["TaskType"] == "Roguelike").unwrap();
+            assert_eq!(rogue["IsEnable"], true);
+
+            guard.restore_now().unwrap();
+        }
+
+        assert_eq!(fs::read_to_string(&gui_new).unwrap(), original_gui_new);
+        assert_eq!(fs::read_to_string(&maa_cfg).unwrap(), original_maa_cfg);
+        assert!(!backup_path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

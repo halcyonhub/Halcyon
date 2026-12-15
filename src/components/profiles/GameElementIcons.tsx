@@ -542,7 +542,7 @@ export function ZzzAttributeIcon({
   }
 
   if (key.includes("genesis") || key.includes("flare")) {
-    // Radiant solar flare / tri-flame crown glyph for Sunbringer's Genesis Flare
+    // Blue azure flame with 4-point star core for Sunbringer's Genesis Flare
     return (
       <svg
         viewBox="0 0 24 24"
@@ -554,7 +554,7 @@ export function ZzzAttributeIcon({
         <path
           fillRule="evenodd"
           clipRule="evenodd"
-          d="M12 1.8 C14.6 5.4 16.4 7.8 16.4 10.6 C17.8 9.2 18.8 7.8 19.2 6.6 C20.8 9.2 21.4 12.2 20.4 15.2 C19.2 18.8 15.8 21.6 12 22.0 C8.2 21.6 4.8 18.8 3.6 15.2 C2.6 12.2 3.2 9.2 4.8 6.6 C5.2 7.8 6.2 9.2 7.6 10.6 C7.6 7.8 9.4 5.4 12 1.8 Z M12 10.4 L14.4 14.4 L12 18.2 L9.6 14.4 Z"
+          d="M13.2 1.8 C12.4 5.2 15.6 6.8 16.0 10.2 C17.4 9.0 18.4 7.6 18.8 6.4 C20.6 9.0 21.2 12.2 20.2 15.4 C19.0 19.0 15.8 21.8 12.0 22.0 C8.0 21.8 4.6 19.0 3.6 15.2 C2.8 12.2 3.4 9.2 5.2 6.8 C5.6 8.2 6.6 9.4 8.0 10.4 C7.4 7.0 9.6 3.8 13.2 1.8 Z M12.0 11.4 L13.1 14.3 L16.0 15.4 L13.1 16.5 L12.0 19.4 L10.9 16.5 L8.0 15.4 L10.9 14.3 Z"
           fill="currentColor"
         />
       </svg>

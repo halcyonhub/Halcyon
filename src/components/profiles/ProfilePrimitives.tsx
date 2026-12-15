@@ -315,7 +315,7 @@ export function getZzzAttributePalette(el: string): AccentPalette {
   if (k.includes("auric")) return { cssVar: "var(--zzz-auric)", bright: "#e8b858", label: "Auric Ink" };
   if (k.includes("honed")) return { cssVar: "var(--zzz-honed)", bright: "#c6d5e6", label: "Honed Edge" };
   if (k.includes("lumi") || k.includes("lumen")) return { cssVar: "var(--zzz-lumiflux)", bright: "#f08cc4", label: "Lumiflux" };
-  if (k.includes("genesis") || k.includes("flare")) return { cssVar: "var(--zzz-genesis)", bright: "#ff7a45", label: "Genesis Flare" };
+  if (k.includes("genesis") || k.includes("flare")) return { cssVar: "var(--zzz-genesis)", bright: "#52a4ff", label: "Genesis Flare" };
   // Standard ZZZ core attributes
   if (k.includes("fire")) return { cssVar: "var(--zzz-fire)", bright: "#d97c66", label: "Fire" };
   if (k.includes("ice")) return { cssVar: "var(--zzz-ice)", bright: "#78bfd4", label: "Ice" };

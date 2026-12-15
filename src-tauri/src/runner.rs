@@ -6419,8 +6419,21 @@ impl RunLaunch {
         // game_exe paths before launching so existing users are healed automatically.
         if game == "All" {
             let _ = crate::bot_config::sync_all_bot_game_paths_if_missing();
-        } else {
-            let _ = crate::bot_config::ensure_bot_runtime_config_ready(&game);
+        } else if let Err(e) = crate::bot_config::ensure_bot_runtime_config_ready(&game) {
+            let message = format!("Failed to prepare {game} config: {e}");
+            if matches!(game.as_str(), "Arknights" | "Endfield" | "Nikke") {
+                guard.finish(SlotOutcome {
+                    exit_code: None,
+                    message: message.clone(),
+                    had_failure: true,
+                });
+                return Err(message);
+            }
+            events.emit_runner_log(RunnerLogEvent {
+                line: message,
+                stream: "stderr".to_string(),
+                game: game.clone(),
+            });
         }
 
         // Mandatory crash-safe display/language switch for single-game runs (also guards
@@ -7059,14 +7072,14 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.1";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.2";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Silver Palace Official Launcher Integration:** Added Silver Palace as a first-class 10th game in Halcyon with automatic official launcher/install detection, one-click launch, native in-game graphics/settings support, and launcher-backed install management.
-- **Live Elementa News, Events & Highlight Countdowns:** Built a dedicated Silver Palace profile studio surfacing public Elementa announcements, event banners, and live timed highlight countdowns without requiring private account credentials.
-- **Local Version & Remote Launcher Update Checks:** Reads Silver Palace's local installation manifest and checks the remote official launcher feed so you can spot new builds and launcher updates directly from Halcyon.
-- **Playtime Tracking & Discord Rich Presence:** Wired full Silver Palace process tracking, session duration logging, and Discord RPC status alongside Halcyon's existing 9-game roster.
-- **Launcher-Only `Run All` & Cross-Device Persistence Fixes:** Fixed `Run All` handling for launcher-only games (no community bot) and fixed cross-device `migratedGames` UI state persistence so newly added games sync cleanly across devices."#;
+- **Arknights (MAA v6):** Native read-modify-write sync for `config/gui.new.json`, exact v6 `ClientType` enum mapping (`YoStarEN → EN`, etc.), automatic PC client launch (`ConnectSettings.Config = "PC"`, `StartPcClient`, `PcClientPath`, `RunDirectly`), `TaskChainError` failure tracking, `OverrideGuard` backup/restore, and pre-run config self-healing.
+- **Endfield (MaaEnd):** Unattended `--autostart --instance Halcyon --quit-after-run` CLI launch, `__MXU_PRETASK__LaunchGamePC` pretask with automatic `Launcher.exe` discovery, and `CloseGamePC` sync.
+- **NIKKE (NKAS):** Headless one-shot `toolkit\python.exe` execution (instead of opening the idle WebUI), automatic `LauncherPath` discovery, safe `"intl"`/`"hmt"` client mapping, and clean `WhenTaskQueueEmpty = "close_game"` exit.
+- **Routines & Runner v15:** Routine "Leave open" steps now temporarily override native post-run close actions for MAA, MaaEnd, and NKAS; corrupt bot configs are preserved with explicit errors instead of being silently overwritten; `run_gacha_dailies.ps1` auto-upgrades to v15.
+- **ZZZ Profile Polish:** Updated **Genesis Flare** attribute tint to azure blue (`#52a4ff`) with its 4-point star flame glyph."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

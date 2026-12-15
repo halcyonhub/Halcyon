@@ -3331,9 +3331,7 @@ fn read_maaend_from(
             "settings": null
         }));
     }
-    if config_path.is_file() || maaend_root.is_some() {
-        let _ = ensure_maaend_runtime_config_at(config_path, maaend_root, detected_game_exe);
-    }
+    ensure_maaend_runtime_config_at(config_path, maaend_root, detected_game_exe)?;
     let mut settings = if config_path.is_file() {
         fs::read_to_string(config_path)
             .ok()
@@ -3782,6 +3780,22 @@ fn backfill_existing_json_exe_keys(obj: &mut serde_json::Map<String, Value>, exe
     dirty
 }
 
+/// Only a missing config can be seeded. A failed read or an invalid document must
+/// never be treated as an empty object, even during the first automatic sync.
+pub(crate) fn read_bot_json_object(path: &Path) -> Result<Option<Value>, String> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Failed to read {}: {e}", path.display())),
+    };
+    let doc: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("Failed to parse {}: {e}", path.display()))?;
+    if !doc.is_object() {
+        return Err(format!("Expected a JSON object in {}", path.display()));
+    }
+    Ok(Some(doc))
+}
+
 /// Non-destructively backfill MaaEnd's `game_path` in Halcyon's `maaend_config.json` (and any
 /// existing path field in MaaEnd's native `config/mxu-MaaEnd.json` or `config/config.json`)
 /// when empty/missing/broken while Halcyon has a valid `Endfield.exe`.
@@ -3795,11 +3809,7 @@ pub(crate) fn ensure_maaend_runtime_config_at(
 
     let mut effective_settings: Option<MaaEndSettings> = None;
 
-    if maaend_config_path.is_file() {
-        let raw = fs::read_to_string(maaend_config_path)
-            .map_err(|e| format!("Failed to read MaaEnd config: {e}"))?;
-        let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-            .map_err(|e| format!("Failed to parse MaaEnd config: {e}"))?;
+    if let Some(mut v) = read_bot_json_object(maaend_config_path)? {
         let mut dirty = false;
         if let Some(exe) = valid_exe {
             let cur = j_str(&v, &["game_path"], "");
@@ -3839,10 +3849,9 @@ pub(crate) fn ensure_maaend_runtime_config_at(
     }
 
     if let Some(root) = maaend_root.filter(|r| r.exists()) {
-        let mxu_path = root.join("config").join("mxu-MaaEnd.json");
-        let legacy_cfg = root.join("config").join("config.json");
-        if !mxu_path.is_file() && !legacy_cfg.is_file() {
-            if let Some(ref s) = effective_settings {
+        let native = read_bot_json_object(&maaend_native_path(root)?)?;
+        if let Some(ref s) = effective_settings {
+            if changed || native.as_ref().is_none_or(|doc| maaend_mxu_needs_heal(doc, s)) {
                 sync_maaend_native_config(root, s)?;
                 changed = true;
             }
@@ -3909,11 +3918,7 @@ pub(crate) fn ensure_maa_runtime_config_at(
     let mut changed = false;
     let effective_settings: Option<MaaSettings>;
 
-    if maa_config_path.is_file() {
-        let raw = fs::read_to_string(maa_config_path)
-            .map_err(|e| format!("Failed to read MAA config: {e}"))?;
-        let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-            .map_err(|e| format!("Failed to parse MAA config: {e}"))?;
+    if let Some(mut v) = read_bot_json_object(maa_config_path)? {
         if let Some(exe) = valid_exe {
             let cur = j_str(&v, &["game_path"], "");
             if is_missing_or_stale_file(&cur) {
@@ -3946,9 +3951,14 @@ pub(crate) fn ensure_maa_runtime_config_at(
     }
 
     if let Some(root) = maa_root.filter(|r| r.exists()) {
-        let gui_path = root.join("config").join("gui.json");
-        if !gui_path.is_file() {
-            if let Some(ref s) = effective_settings {
+        let v6 = is_maa_v6_root(root)?;
+        let filename = if v6 { "gui.new.json" } else { "gui.json" };
+        let native = read_bot_json_object(&root.join("config").join(filename))?;
+        if let Some(ref s) = effective_settings {
+            if native
+                .as_ref()
+                .is_none_or(|doc| v6 && (changed || maa_v6_config_needs_heal(doc, s)))
+            {
                 sync_maa_native_config(root, s)?;
                 changed = true;
             }
@@ -3968,11 +3978,7 @@ pub(crate) fn ensure_nkas_runtime_config_at(
     let mut changed = false;
     let effective_settings: Option<NkasSettings>;
 
-    if nkas_config_path.is_file() {
-        let raw = fs::read_to_string(nkas_config_path)
-            .map_err(|e| format!("Failed to read NKAS config: {e}"))?;
-        let mut v: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-            .map_err(|e| format!("Failed to parse NKAS config: {e}"))?;
+    if let Some(mut v) = read_bot_json_object(nkas_config_path)? {
         if let Some(exe) = valid_exe {
             let cur = j_str(&v, &["game_path"], "");
             if is_missing_or_stale_file(&cur) {
@@ -4005,9 +4011,9 @@ pub(crate) fn ensure_nkas_runtime_config_at(
     }
 
     if let Some(root) = nkas_root.filter(|r| r.exists()) {
-        let nkas_json = root.join("config").join("nkas.json");
-        if !nkas_json.is_file() {
-            if let Some(ref s) = effective_settings {
+        let native = read_bot_json_object(&root.join("config").join("nkas.json"))?;
+        if let Some(ref s) = effective_settings {
+            if changed || native.as_ref().is_none_or(|doc| nkas_json_needs_heal(doc, s)) {
                 sync_nkas_native_config(root, s)?;
                 changed = true;
             }
@@ -4144,6 +4150,129 @@ pub fn sync_all_bot_game_paths_if_missing() -> Vec<String> {
     updated
 }
 
+fn resolve_endfield_launcher_exe(game_path: &str) -> Option<PathBuf> {
+    let trimmed = game_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = Path::new(trimmed);
+    if let Some(fname) = p.file_name().and_then(|s| s.to_str()) {
+        if fname.eq_ignore_ascii_case("launcher.exe") && p.is_file() {
+            return Some(p.to_path_buf());
+        }
+    }
+    let mut cur = p.parent();
+    for _ in 0..4 {
+        let Some(dir) = cur else { break };
+        for name in ["Launcher.exe", "launcher.exe"] {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+fn infer_maaend_launch_region(game_path: &str) -> &'static str {
+    let lower = game_path.trim().to_ascii_lowercase();
+    if lower.contains("bilibili") {
+        "Bilibili"
+    } else if lower.contains("taptap") {
+        "TapTap"
+    } else if lower.contains("steam") {
+        "Steam"
+    } else if lower.contains("epic") {
+        "Epic"
+    } else if lower.contains("hypergryph") && !lower.contains("gryphlink") {
+        "CN"
+    } else {
+        "Global"
+    }
+}
+
+pub(crate) fn maaend_native_path(root: &Path) -> Result<PathBuf, String> {
+    let dir = root.join("config");
+    let mxu = dir.join("mxu-MaaEnd.json");
+    let legacy = dir.join("config.json");
+    if mxu
+        .try_exists()
+        .map_err(|e| format!("Failed to inspect {}: {e}", mxu.display()))?
+        || !legacy.is_file()
+    {
+        Ok(mxu)
+    } else {
+        Ok(legacy)
+    }
+}
+
+fn maaend_mxu_needs_heal(root: &Value, s: &MaaEndSettings) -> bool {
+    let Some(instances) = root.get("instances").and_then(Value::as_array) else {
+        return true;
+    };
+    let Some(inst) = instances.iter().find(|inst| {
+        inst.get("id").and_then(Value::as_str) == Some("halcyon-default")
+            || inst.get("name").and_then(Value::as_str) == Some("Halcyon")
+    }) else {
+        return true;
+    };
+    let Some(tasks) = inst.get("tasks").and_then(Value::as_array) else {
+        return true;
+    };
+    let Some(launch) = tasks
+        .iter()
+        .find(|t| t.get("taskName").and_then(Value::as_str) == Some("__MXU_PRETASK__LaunchGamePC"))
+    else {
+        return true;
+    };
+    if launch.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return true;
+    }
+    let path_mode = j_str(
+        launch,
+        &["optionValues", "LaunchGamePCLauncherPath", "caseName"],
+        "",
+    );
+    let expected_launcher = resolve_endfield_launcher_exe(&s.game_path);
+    match expected_launcher {
+        Some(expected) => {
+            let expected_s = expected.to_string_lossy();
+            let cur_exe = j_str(
+                launch,
+                &["optionValues", "LaunchGamePCLauncherExe", "values", "LauncherExe"],
+                "",
+            );
+            if path_mode != "Manual" || cur_exe != expected_s.as_ref() {
+                return true;
+            }
+        }
+        None => {
+            if path_mode == "Manual" {
+                let cur_exe = j_str(
+                    launch,
+                    &["optionValues", "LaunchGamePCLauncherExe", "values", "LauncherExe"],
+                    "",
+                );
+                if is_missing_or_stale_file(&cur_exe) {
+                    return true;
+                }
+            } else if path_mode != "Auto" {
+                return true;
+            }
+        }
+    }
+    if let Some(close_task) = tasks
+        .iter()
+        .find(|t| t.get("taskName").and_then(Value::as_str) == Some("CloseGamePC"))
+    {
+        if j_opt(close_task, &["optionValues", "CloseGamePCCloseLauncher"]).is_none() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Sync Halcyon's `MaaEndSettings` into MaaEnd's native `config/mxu-MaaEnd.json`
 /// (or existing MXU/MFA config on disk), preserving all unrelated keys and other instances.
 pub(crate) fn sync_maaend_native_config(
@@ -4153,32 +4282,14 @@ pub(crate) fn sync_maaend_native_config(
     let config_dir = maaend_root.join("config");
     fs::create_dir_all(&config_dir)
         .map_err(|e| format!("Failed to create MaaEnd config folder: {e}"))?;
-    let mxu_path = config_dir.join("mxu-MaaEnd.json");
-    let target_path = if mxu_path.is_file() || !config_dir.join("config.json").is_file() {
-        mxu_path
-    } else {
-        config_dir.join("config.json")
-    };
-
-    let mut root: Value = if target_path.is_file() {
-        fs::read_to_string(&target_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
-            .filter(Value::is_object)
-            .unwrap_or_else(|| {
-                json!({
-                    "version": "1.0",
-                    "instances": [],
-                    "settings": { "theme": "dark", "language": "en-US" }
-                })
-            })
-    } else {
+    let target_path = maaend_native_path(maaend_root)?;
+    let mut root = read_bot_json_object(&target_path)?.unwrap_or_else(|| {
         json!({
             "version": "1.0",
             "instances": [],
             "settings": { "theme": "dark", "language": "en-US" }
         })
-    };
+    });
 
     if let Some(obj) = root.as_object_mut() {
         obj.entry("version".to_string())
@@ -4188,6 +4299,39 @@ pub(crate) fn sync_maaend_native_config(
         if !obj.get("instances").is_some_and(Value::is_array) {
             obj.insert("instances".to_string(), json!([]));
         }
+    }
+
+    let existing_launch_region = root
+        .get("instances")
+        .and_then(Value::as_array)
+        .and_then(|instances| {
+            instances.iter().find(|inst| {
+                inst.get("id").and_then(Value::as_str) == Some("halcyon-default")
+                    || inst.get("name").and_then(Value::as_str) == Some("Halcyon")
+            })
+        })
+        .and_then(|inst| inst.get("tasks"))
+        .and_then(Value::as_array)
+        .and_then(|tasks| {
+            tasks
+                .iter()
+                .find(|t| t.get("taskName").and_then(Value::as_str) == Some("__MXU_PRETASK__LaunchGamePC"))
+        })
+        .map(|t| j_str(t, &["optionValues", "LaunchGamePCRegion", "caseName"], ""))
+        .filter(|r| matches!(r.as_str(), "CN" | "Global" | "Bilibili" | "TapTap" | "Steam" | "Epic"));
+
+    let launch_region = existing_launch_region
+        .unwrap_or_else(|| infer_maaend_launch_region(&s.game_path).to_string());
+    let mut launch_opts = serde_json::Map::new();
+    launch_opts.insert("LaunchGamePCRegion".to_string(), mxu_select(&launch_region));
+    if let Some(launcher_exe) = resolve_endfield_launcher_exe(&s.game_path) {
+        launch_opts.insert("LaunchGamePCLauncherPath".to_string(), mxu_select("Manual"));
+        launch_opts.insert(
+            "LaunchGamePCLauncherExe".to_string(),
+            mxu_input("LauncherExe", &launcher_exe.to_string_lossy()),
+        );
+    } else {
+        launch_opts.insert("LaunchGamePCLauncherPath".to_string(), mxu_select("Auto"));
     }
 
     let protocol_runs = s.protocol_space_runs.trim();
@@ -4200,6 +4344,13 @@ pub(crate) fn sync_maaend_native_config(
     };
 
     let tasks = vec![
+        json!({
+            "id": "halcyon-launch-game",
+            "taskName": "__MXU_PRETASK__LaunchGamePC",
+            "enabled": true,
+            "optionValues": Value::Object(launch_opts),
+            "expanded": false
+        }),
         json!({
             "id": "halcyon-visit-friends",
             "taskName": "VisitFriends",
@@ -4262,7 +4413,9 @@ pub(crate) fn sync_maaend_native_config(
             "id": "halcyon-close-game",
             "taskName": "CloseGamePC",
             "enabled": s.after_finish == "CloseGame",
-            "optionValues": {},
+            "optionValues": {
+                "CloseGamePCCloseLauncher": mxu_switch(true)
+            },
             "expanded": false
         }),
     ];
@@ -4384,7 +4537,151 @@ fn is_maa_root_dir(dir: &Path) -> bool {
     dir.is_dir()
         && (dir.join("MAA.exe").is_file()
             || dir.join("MaaCore.dll").is_file()
+            || dir.join("config").join("gui.new.json").is_file()
             || dir.join("config").join("gui.json").is_file())
+}
+
+fn is_maa_v6_root(maa_root: &Path) -> Result<bool, String> {
+    let gui_new = maa_root.join("config").join("gui.new.json");
+    Ok(gui_new
+        .try_exists()
+        .map_err(|e| format!("Failed to inspect {}: {e}", gui_new.display()))?
+        || maa_root.join("MAA.runtimeconfig.json").is_file()
+        || maa_root.join("MaaWin32ControlUnit.dll").is_file())
+}
+
+fn is_maa_pc_client_exe(game_path: &str) -> bool {
+    let trimmed = game_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some(fname) = trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let lower = fname.to_ascii_lowercase();
+    if !lower.ends_with(".exe") {
+        return false;
+    }
+    const EMULATOR_EXES: &[&str] = &[
+        "hd-player.exe",
+        "mumuplayer.exe",
+        "mumunxmain.exe",
+        "mumunxdevice.exe",
+        "mumuvmmheadless.exe",
+        "nemuplayer.exe",
+        "nemuheadless.exe",
+        "dnplayer.exe",
+        "nox.exe",
+        "ldvboxheadless.exe",
+        "memu.exe",
+        "adb.exe",
+        "bluestacks.exe",
+    ];
+    !EMULATOR_EXES.contains(&lower.as_str())
+}
+
+fn map_maa_v6_client_type(server: &str) -> &'static str {
+    match server.trim().to_ascii_lowercase().as_str() {
+        "official" => "Official",
+        "bilibili" => "Bilibili",
+        "yostaren" | "en" => "EN",
+        "yostarjp" | "jp" => "JP",
+        "yostarkr" | "kr" => "KR",
+        "txwy" => "Txwy",
+        _ => "EN",
+    }
+}
+
+fn maa_v6_post_actions(after_finish: &str, pc_mode: bool) -> &'static str {
+    match after_finish.trim().to_ascii_lowercase().as_str() {
+        "closegame" | "closeall" | "shutdown" => {
+            if pc_mode {
+                "ExitPCClient, ExitSelf"
+            } else {
+                "ExitArknights, ExitSelf"
+            }
+        }
+        _ => "ExitSelf",
+    }
+}
+
+fn maa_v6_config_needs_heal(root: &Value, s: &MaaSettings) -> bool {
+    if !j_bool(root, &["AnnouncementInfo", "DoNotShow"], false)
+        || !j_bool(root, &["AnnouncementInfo", "DoNotShowAgain"], false)
+    {
+        return true;
+    }
+    let current = root
+        .get("Current")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or("Default");
+    let Some(prof) = j_opt(root, &["Configurations", current]) else {
+        return true;
+    };
+    if !j_bool(prof, &["Gui", "StartUpSettings", "RunDirectly"], false) {
+        return true;
+    }
+    if j_bool(
+        prof,
+        &["Gui", "StartUpSettings", "SkipStartupAutoRunAfterUpdate"],
+        true,
+    ) {
+        return true;
+    }
+    if !j_bool(prof, &["Gui", "RuntimeSettings", "StartGame"], false) {
+        return true;
+    }
+    if j_str(prof, &["Gui", "RuntimeSettings", "ClientType"], "")
+        != map_maa_v6_client_type(&s.server)
+    {
+        return true;
+    }
+    let post_actions = j_str(prof, &["Gui", "PostActions"], "");
+    // SkipOnError can suppress ExitSelf after a failed chain, leaving MAA in the tray.
+    let mut actions = post_actions.split(',').map(str::trim);
+    if !actions.clone().any(|a| a.eq_ignore_ascii_case("ExitSelf"))
+        || actions.any(|a| a.eq_ignore_ascii_case("SkipOnError"))
+    {
+        return true;
+    }
+    // Older Halcyon profiles disabled only CreditFight, leaving visits and shopping active.
+    if !s.mall_credit_fight {
+        let mall = prof["TaskQueue"].as_array().and_then(|tasks| {
+            tasks.iter().find(|t| t["$type"] == "MallTask" || t["TaskType"] == "Mall")
+        });
+        if mall.is_some_and(|task| task["IsEnable"] == true || task["CreditFight"] == true) {
+            return true;
+        }
+    }
+    if is_maa_pc_client_exe(&s.game_path) {
+        if j_str(prof, &["Gui", "ConnectSettings", "Config"], "") != "PC" {
+            return true;
+        }
+        if !j_bool(prof, &["Gui", "StartUpSettings", "StartPcClient"], false) {
+            return true;
+        }
+        if !j_bool(
+            prof,
+            &["Gui", "StartUpSettings", "RestartPcClientWhenConnectFailed"],
+            false,
+        ) {
+            return true;
+        }
+        if j_str(prof, &["Gui", "StartUpSettings", "PcClientPath"], "").trim() != s.game_path.trim()
+        {
+            return true;
+        }
+    } else if j_bool(prof, &["Gui", "StartUpSettings", "StartPcClient"], false) {
+        return true;
+    }
+    false
 }
 
 pub(crate) fn resolve_maa_root_from(
@@ -4437,9 +4734,7 @@ fn read_maa_from(
             "settings": null
         }));
     }
-    if !config_path.is_file() && maa_root.is_some() {
-        let _ = ensure_maa_runtime_config_at(config_path, maa_root, detected_game_exe);
-    }
+    ensure_maa_runtime_config_at(config_path, maa_root, detected_game_exe)?;
     let settings = if config_path.is_file() {
         fs::read_to_string(config_path)
             .ok()
@@ -4466,25 +4761,264 @@ fn read_maa_sync() -> Result<Value, String> {
     read_maa_from(&path, root.as_deref(), detected.as_deref())
 }
 
-/// Sync Halcyon's `MaaSettings` into MAA's native `config/gui.json` under the active
-/// configuration profile (`Current`, defaulting to `"Default"`), preserving all unrelated
-/// connection, ADB, and custom base/recruitment keys.
-pub(crate) fn sync_maa_native_config(maa_root: &Path, s: &MaaSettings) -> Result<PathBuf, String> {
+fn upsert_maa_v6_task(
+    queue: &mut Vec<Value>,
+    dollar_type: &str,
+    task_type: &str,
+    update: impl FnOnce(&mut serde_json::Map<String, Value>),
+) {
+    if let Some(existing) = queue.iter_mut().find(|item| {
+        item.get("$type").and_then(Value::as_str) == Some(dollar_type)
+            || item.get("TaskType").and_then(Value::as_str) == Some(task_type)
+    }) {
+        if let Some(obj) = existing.as_object_mut() {
+            obj.entry("$type".to_string())
+                .or_insert_with(|| json!(dollar_type));
+            obj.entry("TaskType".to_string())
+                .or_insert_with(|| json!(task_type));
+            obj.entry("Name".to_string()).or_insert_with(|| json!(""));
+            update(obj);
+            return;
+        }
+    }
+    let mut obj = serde_json::Map::new();
+    obj.insert("$type".to_string(), json!(dollar_type));
+    obj.insert("Name".to_string(), json!(""));
+    obj.insert("TaskType".to_string(), json!(task_type));
+    update(&mut obj);
+    queue.push(Value::Object(obj));
+}
+
+fn sync_maa_v6_native_config(maa_root: &Path, s: &MaaSettings) -> Result<PathBuf, String> {
+    let gui_new_path = maa_root.join("config").join("gui.new.json");
+    if let Some(parent) = gui_new_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create MAA config folder: {e}"))?;
+    }
+
+    let mut root = read_bot_json_object(&gui_new_path)?.unwrap_or_else(|| {
+        json!({
+            "ConfigVersion": 1,
+            "Current": "Default",
+            "Configurations": { "Default": {} }
+        })
+    });
+
+    if root.get("ConfigVersion").is_none() {
+        j_set(&mut root, &["ConfigVersion"], json!(1));
+    }
+
+    let current_profile = root
+        .get("Current")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Default")
+        .to_string();
+    j_set(&mut root, &["Current"], json!(current_profile));
+
+    // Suppress announcements while preserving the user's startup window preference.
+    j_set(&mut root, &["AnnouncementInfo", "DoNotShow"], json!(true));
+    j_set(
+        &mut root,
+        &["AnnouncementInfo", "DoNotShowAgain"],
+        json!(true),
+    );
+
+    let client_type = map_maa_v6_client_type(&s.server);
+    let pc_mode = is_maa_pc_client_exe(&s.game_path);
+    let post_actions = maa_v6_post_actions(&s.after_finish, pc_mode);
+
+    j_set(
+        &mut root,
+        &["Configurations", &current_profile, "Gui", "RuntimeSettings", "ClientType"],
+        json!(client_type),
+    );
+    j_set(
+        &mut root,
+        &["Configurations", &current_profile, "Gui", "RuntimeSettings", "StartGame"],
+        json!(true),
+    );
+    j_set(
+        &mut root,
+        &["Configurations", &current_profile, "Gui", "StartUpSettings", "RunDirectly"],
+        json!(true),
+    );
+    j_set(
+        &mut root,
+        &[
+            "Configurations",
+            &current_profile,
+            "Gui",
+            "StartUpSettings",
+            "SkipStartupAutoRunAfterUpdate",
+        ],
+        json!(false),
+    );
+
+    if pc_mode {
+        j_set(
+            &mut root,
+            &["Configurations", &current_profile, "Gui", "ConnectSettings", "Config"],
+            json!("PC"),
+        );
+        j_set(
+            &mut root,
+            &["Configurations", &current_profile, "Gui", "StartUpSettings", "StartPcClient"],
+            json!(true),
+        );
+        j_set(
+            &mut root,
+            &[
+                "Configurations",
+                &current_profile,
+                "Gui",
+                "StartUpSettings",
+                "RestartPcClientWhenConnectFailed",
+            ],
+            json!(true),
+        );
+        j_set(
+            &mut root,
+            &["Configurations", &current_profile, "Gui", "StartUpSettings", "PcClientPath"],
+            json!(s.game_path.trim()),
+        );
+        let wait_secs = j_i64(
+            &root,
+            &[
+                "Configurations",
+                &current_profile,
+                "Gui",
+                "StartUpSettings",
+                "PcClientWaitSeconds",
+            ],
+            0,
+        );
+        if wait_secs <= 0 {
+            j_set(
+                &mut root,
+                &[
+                    "Configurations",
+                    &current_profile,
+                    "Gui",
+                    "StartUpSettings",
+                    "PcClientWaitSeconds",
+                ],
+                json!(60),
+            );
+        }
+    } else {
+        let cur_connect = j_str(
+            &root,
+            &["Configurations", &current_profile, "Gui", "ConnectSettings", "Config"],
+            "",
+        );
+        if cur_connect.trim().is_empty() || cur_connect.trim().eq_ignore_ascii_case("PC") {
+            j_set(
+                &mut root,
+                &["Configurations", &current_profile, "Gui", "ConnectSettings", "Config"],
+                json!("General"),
+            );
+        }
+        j_set(
+            &mut root,
+            &["Configurations", &current_profile, "Gui", "StartUpSettings", "StartPcClient"],
+            json!(false),
+        );
+    }
+
+    j_set(
+        &mut root,
+        &["Configurations", &current_profile, "Gui", "PostActions"],
+        json!(post_actions),
+    );
+
+    let med_qty = s.use_medicine.max(0);
+    let stone_qty = s.use_stone.max(0);
+    let stage = s.stage.trim();
+    let stage_plan = if stage.is_empty() {
+        json!([""])
+    } else {
+        json!([stage])
+    };
+    let rogue_theme = if s.roguelike_theme.trim().is_empty() {
+        "Sarkaz"
+    } else {
+        s.roguelike_theme.trim()
+    };
+
+    if j_opt(&root, &["Configurations", &current_profile, "TaskQueue"])
+        .and_then(Value::as_array)
+        .is_none()
+    {
+        j_set(
+            &mut root,
+            &["Configurations", &current_profile, "TaskQueue"],
+            json!([]),
+        );
+    }
+
+    if let Some(queue) = root
+        .get_mut("Configurations")
+        .and_then(Value::as_object_mut)
+        .and_then(|c| c.get_mut(&current_profile))
+        .and_then(Value::as_object_mut)
+        .and_then(|p| p.get_mut("TaskQueue"))
+        .and_then(Value::as_array_mut)
+    {
+        upsert_maa_v6_task(queue, "StartUpTask", "StartUp", |obj| {
+            obj.entry("AccountName".to_string())
+                .or_insert_with(|| json!(""));
+            obj.insert("IsEnable".to_string(), json!(true));
+        });
+        upsert_maa_v6_task(queue, "FightTask", "Fight", |obj| {
+            obj.insert("IsEnable".to_string(), json!(s.startup_auto_fight));
+            obj.insert("StagePlan".to_string(), stage_plan);
+            obj.insert("UseMedicine".to_string(), json!(med_qty > 0));
+            obj.insert("MedicineCount".to_string(), json!(med_qty));
+            obj.insert("UseStone".to_string(), json!(stone_qty > 0));
+            obj.insert("StoneCount".to_string(), json!(stone_qty));
+        });
+        upsert_maa_v6_task(queue, "InfrastTask", "Infrast", |obj| {
+            obj.insert("IsEnable".to_string(), json!(s.infra_auto_shift));
+        });
+        upsert_maa_v6_task(queue, "RecruitTask", "Recruit", |obj| {
+            // v6.23.4 marks UseExpedited with JsonIgnore. ForceRefresh controls tag refresh.
+            obj.insert("IsEnable".to_string(), json!(s.auto_recruit));
+        });
+        upsert_maa_v6_task(queue, "MallTask", "Mall", |obj| {
+            obj.entry("Shopping".to_string())
+                .or_insert_with(|| json!(true));
+            obj.insert("IsEnable".to_string(), json!(s.mall_credit_fight));
+            obj.insert("CreditFight".to_string(), json!(s.mall_credit_fight));
+        });
+        upsert_maa_v6_task(queue, "AwardTask", "Award", |obj| {
+            obj.entry("Award".to_string())
+                .or_insert_with(|| json!(true));
+            obj.insert("IsEnable".to_string(), json!(s.award_daily));
+        });
+        upsert_maa_v6_task(queue, "RoguelikeTask", "Roguelike", |obj| {
+            obj.insert("IsEnable".to_string(), json!(s.roguelike_enable));
+            obj.insert("Theme".to_string(), json!(rogue_theme));
+        });
+    }
+
+    let out = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("Failed to serialize MAA gui.new.json: {e}"))?;
+    crate::http_client::atomic_write(&gui_new_path, out.as_bytes())
+        .map_err(|e| format!("Failed to write MAA gui.new.json: {e}"))?;
+    Ok(gui_new_path)
+}
+
+fn sync_maa_legacy_native_config(maa_root: &Path, s: &MaaSettings) -> Result<PathBuf, String> {
     let gui_path = maa_root.join("config").join("gui.json");
     if let Some(parent) = gui_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create MAA config folder: {e}"))?;
     }
 
-    let mut root: Value = if gui_path.is_file() {
-        fs::read_to_string(&gui_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({ "Current": "Default", "Configurations": { "Default": {} } }))
-    } else {
-        json!({ "Current": "Default", "Configurations": { "Default": {} } })
-    };
+    let mut root = read_bot_json_object(&gui_path)?
+        .unwrap_or_else(|| json!({ "Current": "Default", "Configurations": { "Default": {} } }));
 
     let current_profile = root
         .get("Current")
@@ -4524,7 +5058,6 @@ pub(crate) fn sync_maa_native_config(maa_root: &Path, s: &MaaSettings) -> Result
         ("TaskQueue.WakeUp.IsChecked", "True".to_string()),
         ("TaskQueue.Combat.IsChecked", b(s.startup_auto_fight).to_string()),
         ("TaskQueue.Recruiting.IsChecked", b(s.auto_recruit).to_string()),
-        ("Recruit.ForceRefresh", b(s.recruit_expedite).to_string()),
         ("TaskQueue.Base.IsChecked", b(s.infra_auto_shift).to_string()),
         ("TaskQueue.Mall.IsChecked", b(s.mall_credit_fight).to_string()),
         ("Mall.CreditShopping", b(s.mall_credit_fight).to_string()),
@@ -4543,6 +5076,17 @@ pub(crate) fn sync_maa_native_config(maa_root: &Path, s: &MaaSettings) -> Result
     Ok(gui_path)
 }
 
+/// Sync Halcyon's `MaaSettings` into MAA's native config (`config/gui.new.json` for MAA v6+,
+/// or legacy `config/gui.json` for MAA v4/v5) under the active configuration profile (`Current`,
+/// defaulting to `"Default"`), preserving all unrelated keys.
+pub(crate) fn sync_maa_native_config(maa_root: &Path, s: &MaaSettings) -> Result<PathBuf, String> {
+    if is_maa_v6_root(maa_root)? {
+        sync_maa_v6_native_config(maa_root, s)
+    } else {
+        sync_maa_legacy_native_config(maa_root, s)
+    }
+}
+
 fn save_maa_to(path: &Path, maa_root: Option<&Path>, settings_val: Value) -> Result<(), String> {
     let s: MaaSettings = serde_json::from_value(settings_val)
         .map_err(|e| format!("Invalid MAA settings payload: {e}"))?;
@@ -4557,7 +5101,7 @@ fn save_maa_to(path: &Path, maa_root: Option<&Path>, settings_val: Value) -> Res
 
     if let Some(root) = maa_root.filter(|r| r.exists()) {
         sync_maa_native_config(root, &s).map_err(|e| {
-            format!("Saved Halcyon MAA config, but failed to sync MAA gui.json: {e}")
+            format!("Saved Halcyon MAA config, but failed to sync MAA native config: {e}")
         })?;
     }
     Ok(())
@@ -4704,9 +5248,7 @@ fn read_nkas_from(
             "settings": null
         }));
     }
-    if !config_path.is_file() && nkas_root.is_some() {
-        let _ = ensure_nkas_runtime_config_at(config_path, nkas_root, detected_game_exe);
-    }
+    ensure_nkas_runtime_config_at(config_path, nkas_root, detected_game_exe)?;
     let settings = if config_path.is_file() {
         fs::read_to_string(config_path)
             .ok()
@@ -4733,9 +5275,92 @@ fn read_nkas_sync() -> Result<Value, String> {
     read_nkas_from(&path, root.as_deref(), detected.as_deref())
 }
 
-/// Sync Halcyon's `NkasSettings` toggles, Interception Boss, and Simulation Room difficulty
-/// into NKAS's native `config/nkas.json`, seeding from `config/template.json` when available
-/// and preserving all unrelated keys.
+fn resolve_nkas_launcher_from_game_path(game_path: &str) -> Option<PathBuf> {
+    let trimmed = game_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(fname) = trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if fname.to_ascii_lowercase().starts_with("nikke_launcher") {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    let mut cur = Path::new(trimmed).parent();
+    for _ in 0..4 {
+        let Some(dir) = cur else { break };
+        for rel in [
+            r"Launcher\nikke_launcher.exe",
+            r"Launcher\nikke_launcher_hmt.exe",
+            "nikke_launcher.exe",
+            "nikke_launcher_hmt.exe",
+        ] {
+            let cand = dir.join(rel);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+fn map_nkas_pc_client(server: &str) -> &'static str {
+    match server.trim().to_ascii_lowercase().as_str() {
+        "tw" | "hmt" | "hk" | "mo" => "hmt",
+        _ => "intl",
+    }
+}
+
+fn nkas_when_queue_empty(after_finish: &str) -> &'static str {
+    if after_finish.trim().eq_ignore_ascii_case("CloseGame") {
+        "close_game"
+    } else {
+        "goto_main"
+    }
+}
+
+fn nkas_json_needs_heal(root: &Value, s: &NkasSettings) -> bool {
+    if j_str(root, &["NKAS", "Client", "Platform"], "") != "win" {
+        return true;
+    }
+    if j_str(root, &["NKAS", "Optimization", "WhenTaskQueueEmpty"], "")
+        .trim()
+        .is_empty()
+    {
+        return true;
+    }
+    let client = j_str(root, &["PCClient", "PCClientInfo", "Client"], "");
+    if client != "intl" && client != "hmt" {
+        return true;
+    }
+    if !j_bool(root, &["PCClient", "PCClientInfo", "AutoFillName"], false) {
+        return true;
+    }
+    if let Some(launcher) = resolve_nkas_launcher_from_game_path(&s.game_path) {
+        let cur_launcher = j_str(root, &["PCClient", "PCClientInfo", "LauncherPath"], "");
+        if cur_launcher.trim().is_empty()
+            || (launcher.is_file() && is_missing_or_stale_file(&cur_launcher))
+        {
+            return true;
+        }
+    }
+    if !s.game_path.trim().is_empty() && Path::new(s.game_path.trim()).is_file() {
+        let cur_game = j_str(root, &["PCClient", "PCClientInfo", "GamePath"], "");
+        if cur_game.trim().is_empty() || is_missing_or_stale_file(&cur_game) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Sync Halcyon's `NkasSettings` toggles, Interception Boss, Simulation Room difficulty,
+/// and PC client launch/exit fields into NKAS's native `config/nkas.json`, seeding from
+/// `config/template.json` when available and preserving all unrelated keys.
 pub(crate) fn sync_nkas_native_config(
     nkas_root: &Path,
     s: &NkasSettings,
@@ -4746,21 +5371,17 @@ pub(crate) fn sync_nkas_native_config(
     let nkas_path = cfg_dir.join("nkas.json");
     let template_path = cfg_dir.join("template.json");
 
-    let mut root: Value = if nkas_path.is_file() {
-        fs::read_to_string(&nkas_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}))
-    } else if template_path.is_file() {
-        fs::read_to_string(&template_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}))
-    } else {
-        json!({})
+    let mut root = match read_bot_json_object(&nkas_path)? {
+        Some(doc) => doc,
+        None => read_bot_json_object(&template_path)?.unwrap_or_else(|| json!({})),
     };
+
+    j_set(&mut root, &["NKAS", "Client", "Platform"], json!("win"));
+    j_set(
+        &mut root,
+        &["NKAS", "Optimization", "WhenTaskQueueEmpty"],
+        json!(nkas_when_queue_empty(&s.after_finish)),
+    );
 
     j_set(&mut root, &["Reward", "Scheduler", "Enable"], json!(s.outpost_reward));
     j_set(&mut root, &["Commission", "Scheduler", "Enable"], json!(s.outpost_dispatch));
@@ -4794,6 +5415,26 @@ pub(crate) fn sync_nkas_native_config(
     j_set(&mut root, &["Interception", "Interception", "Boss"], json!(boss));
     j_set(&mut root, &["Daily", "Scheduler", "Enable"], json!(s.daily_missions));
 
+    j_set(
+        &mut root,
+        &["PCClient", "PCClientInfo", "Client"],
+        json!(map_nkas_pc_client(&s.server)),
+    );
+    j_set(
+        &mut root,
+        &["PCClient", "PCClientInfo", "AutoFillName"],
+        json!(true),
+    );
+    if let Some(launcher) = resolve_nkas_launcher_from_game_path(&s.game_path) {
+        let launcher_s = launcher.to_string_lossy().to_string();
+        if !launcher_s.trim().is_empty() {
+            j_set(
+                &mut root,
+                &["PCClient", "PCClientInfo", "LauncherPath"],
+                json!(launcher_s),
+            );
+        }
+    }
     if !s.game_path.trim().is_empty() {
         j_set(
             &mut root,
@@ -4801,12 +5442,6 @@ pub(crate) fn sync_nkas_native_config(
             json!(s.game_path.trim()),
         );
     }
-    let client = match s.server.trim().to_ascii_lowercase().as_str() {
-        "tw" | "hmt" | "hk" | "mo" => "hmt",
-        "cn" => "cn",
-        _ => "intl",
-    };
-    j_set(&mut root, &["PCClient", "PCClientInfo", "Client"], json!(client));
 
     let out = serde_json::to_string_pretty(&root)
         .map_err(|e| format!("Failed to serialize NKAS nkas.json: {e}"))?;
@@ -8255,7 +8890,7 @@ mod yaml_tests {
         fs::create_dir_all(maa_root.join("config")).unwrap();
         fs::write(
             maa_root.join("config").join("gui.json"),
-            r#"{ "Current": "MyProf", "Configurations": { "MyProf": { "Connect.Address": "127.0.0.1:16384" } } }"#,
+            r#"{ "Current": "MyProf", "Configurations": { "MyProf": { "Connect.Address": "127.0.0.1:16384", "Recruit.ForceRefresh": "True" } } }"#,
         )
         .unwrap();
         let mut maa_s = MaaSettings::default();
@@ -8268,6 +8903,7 @@ mod yaml_tests {
         )
         .unwrap();
         assert_eq!(gui["Configurations"]["MyProf"]["Connect.Address"], "127.0.0.1:16384");
+        assert_eq!(gui["Configurations"]["MyProf"]["Recruit.ForceRefresh"], "True");
         assert_eq!(gui["Configurations"]["MyProf"]["MainFunction.UseMedicine"], "True");
         assert_eq!(gui["Configurations"]["MyProf"]["MainFunction.UseMedicine.Quantity"], "3");
         assert_eq!(gui["Configurations"]["MyProf"]["TaskQueue.AutoRoguelike.IsChecked"], "True");
@@ -8813,6 +9449,456 @@ mod yaml_tests {
             auto_sell["optionValues"]["AutoSellIgnoreTicketCap"],
             json!({ "type": "switch", "value": true })
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_config_heal_and_sync_reject_unreadable_or_invalid_documents() {
+        let dir = std::env::temp_dir().join(format!("halcyon_bad_configs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for filename in ["gui.new.json", "mxu-MaaEnd.json", "nkas.json"] {
+            let root = dir.join(filename);
+            let cfg = root.join("config");
+            fs::create_dir_all(&cfg).unwrap();
+            let path = cfg.join(filename);
+            let settings = root.join("halcyon.json");
+            fs::write(cfg.join("template.json"), r#"{"keep":true}"#).unwrap();
+            let heal = || match filename {
+                "gui.new.json" => ensure_maa_runtime_config_at(&settings, Some(&root), None),
+                "mxu-MaaEnd.json" => ensure_maaend_runtime_config_at(&settings, Some(&root), None),
+                _ => ensure_nkas_runtime_config_at(&settings, Some(&root), None),
+            };
+            let sync = || match filename {
+                "gui.new.json" => sync_maa_native_config(&root, &MaaSettings::default()),
+                "mxu-MaaEnd.json" => sync_maaend_native_config(&root, &MaaEndSettings::default()),
+                _ => sync_nkas_native_config(&root, &NkasSettings::default()),
+            };
+            for bytes in [b"{\"keep\":".as_slice(), b"[]", b"null", b"", b"\xff\xfe"] {
+                fs::write(&path, bytes).unwrap();
+                let error = heal().unwrap_err();
+                assert!(error.contains(filename), "{error}");
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+                let error = sync().unwrap_err();
+                assert!(error.contains(filename), "{error}");
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+            }
+            // A sharing violation must not cause replacement, even if the file is valid.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                let bytes = b"{\"keep\":true}";
+                fs::write(&path, bytes).unwrap();
+                let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+                assert!(heal().unwrap_err().contains(filename));
+                assert!(sync().unwrap_err().contains(filename));
+                drop(lock);
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+            }
+            fs::write(&path, "\u{feff}{\"keep\":true}").unwrap();
+            assert!(heal().unwrap());
+            assert_eq!(read_bot_json_object(&path).unwrap().unwrap()["keep"], true);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maa_v6_sync_maps_enums_pc_mode_emulator_mode_and_preserves_unrelated_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maa_v6_sync_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let maa_root = dir.join("MAA");
+        let cfg_dir = maa_root.join("config");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(maa_root.join("MAA.runtimeconfig.json"), b"{}").unwrap();
+        fs::write(cfg_dir.join("gui.json"), r#"{"legacy":"untouched"}"#).unwrap();
+
+        let existing_v6 = json!({
+            "ConfigVersion": 1,
+            "Current": "Default",
+            "AnnouncementInfo": { "DoNotShow": false, "DoNotShowAgain": false },
+            "Timers": { "CustomKeep": true },
+            "Update": { "VersionType": "Stable" },
+            "Gui": { "DarkMode": "SyncWithOs", "MinimizeOnStartup": true },
+            "Configurations": {
+                "Default": {
+                    "Toolbox": { "Peep": { "PeepTargetFps": 30 } },
+                    "Copilot": { "LoopTimes": 2 },
+                    "TaskQueue": [
+                        { "$type": "StartUpTask", "AccountName": "doc", "Name": "", "IsEnable": false, "TaskType": "StartUp" },
+                        { "$type": "FightTask", "StagePlan": [""], "UseMedicine": false, "MedicineCount": 0, "UseStone": false, "StoneCount": 0, "Series": 6, "Name": "", "IsEnable": false, "TaskType": "Fight" },
+                        { "$type": "InfrastTask", "DormThreshold": 40, "Name": "", "IsEnable": false, "TaskType": "Infrast" },
+                        { "$type": "RecruitTask", "MaxTimes": 4, "ForceRefresh": false, "Name": "", "IsEnable": false, "TaskType": "Recruit" },
+                        { "$type": "MallTask", "Shopping": true, "CreditFight": false, "FirstList": "Recruitment Permit", "Name": "", "IsEnable": true, "TaskType": "Mall" },
+                        { "$type": "AwardTask", "Award": true, "Mail": true, "Name": "", "IsEnable": false, "TaskType": "Award" },
+                        { "$type": "RoguelikeTask", "Theme": "Phantom", "Squad": "KeepSquad", "Name": "", "IsEnable": false, "TaskType": "Roguelike" },
+                        { "$type": "UserDataUpdateTask", "UpdateOperBox": true, "Name": "", "IsEnable": true, "TaskType": "UserDataUpdate" }
+                    ],
+                    "Gui": {
+                        "ConnectSettings": { "Config": "General", "Address": "127.0.0.1:5555" },
+                        "RuntimeSettings": { "ClientType": "Official", "StartGame": false },
+                        "StartUpSettings": { "RunDirectly": false, "SkipStartupAutoRunAfterUpdate": true, "StartPcClient": false, "PcClientPath": "", "PcClientWaitSeconds": 0 },
+                        "PostActions": "None"
+                    }
+                }
+            }
+        });
+        let gui_new_path = cfg_dir.join("gui.new.json");
+        fs::write(&gui_new_path, serde_json::to_string_pretty(&existing_v6).unwrap()).unwrap();
+
+        let game_exe = dir.join("Arknights_EN").join("Arknights.exe");
+        fs::create_dir_all(game_exe.parent().unwrap()).unwrap();
+        fs::write(&game_exe, b"stub").unwrap();
+        let game_exe_s = game_exe.to_string_lossy().to_string();
+
+        let mut s = MaaSettings::default();
+        s.server = "YoStarEN".to_string();
+        s.stage = "CE-6".to_string();
+        s.use_medicine = 2;
+        s.use_stone = 1;
+        s.startup_auto_fight = true;
+        s.auto_recruit = true;
+        s.recruit_expedite = true;
+        s.infra_auto_shift = true;
+        s.mall_credit_fight = true;
+        s.award_daily = true;
+        s.roguelike_enable = true;
+        s.roguelike_theme = "Sarkaz".to_string();
+        s.after_finish = "CloseGame".to_string();
+        s.game_path = game_exe_s.clone();
+
+        let written = sync_maa_native_config(&maa_root, &s).unwrap();
+        assert_eq!(written, gui_new_path);
+        // Legacy gui.json is never clobbered on v6
+        assert_eq!(
+            fs::read_to_string(cfg_dir.join("gui.json")).unwrap(),
+            r#"{"legacy":"untouched"}"#
+        );
+
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&gui_new_path).unwrap()).unwrap();
+        assert_eq!(doc["AnnouncementInfo"]["DoNotShow"], true);
+        assert_eq!(doc["AnnouncementInfo"]["DoNotShowAgain"], true);
+        assert_eq!(doc["Gui"]["MinimizeOnStartup"], true);
+        assert_eq!(doc["Gui"]["DarkMode"], "SyncWithOs");
+        assert_eq!(doc["Timers"]["CustomKeep"], true);
+        assert_eq!(doc["Update"]["VersionType"], "Stable");
+
+        let prof = &doc["Configurations"]["Default"];
+        assert_eq!(prof["Toolbox"]["Peep"]["PeepTargetFps"], 30);
+        assert_eq!(prof["Copilot"]["LoopTimes"], 2);
+        assert_eq!(prof["Gui"]["RuntimeSettings"]["ClientType"], "EN");
+        assert_eq!(prof["Gui"]["RuntimeSettings"]["StartGame"], true);
+        assert_eq!(prof["Gui"]["ConnectSettings"]["Config"], "PC");
+        assert_eq!(prof["Gui"]["ConnectSettings"]["Address"], "127.0.0.1:5555");
+        assert_eq!(prof["Gui"]["StartUpSettings"]["RunDirectly"], true);
+        assert_eq!(prof["Gui"]["StartUpSettings"]["SkipStartupAutoRunAfterUpdate"], false);
+        assert_eq!(prof["Gui"]["StartUpSettings"]["StartPcClient"], true);
+        assert_eq!(prof["Gui"]["StartUpSettings"]["RestartPcClientWhenConnectFailed"], true);
+        assert_eq!(prof["Gui"]["StartUpSettings"]["PcClientPath"], game_exe_s);
+        assert_eq!(prof["Gui"]["StartUpSettings"]["PcClientWaitSeconds"], 60);
+        assert_eq!(prof["Gui"]["PostActions"], "ExitPCClient, ExitSelf");
+
+        let queue = prof["TaskQueue"].as_array().unwrap();
+        let find_task = |tt: &str| queue.iter().find(|t| t["TaskType"] == tt).unwrap();
+        assert_eq!(find_task("StartUp")["IsEnable"], true);
+        assert_eq!(find_task("StartUp")["AccountName"], "doc");
+        assert_eq!(find_task("Fight")["IsEnable"], true);
+        assert_eq!(find_task("Fight")["StagePlan"], json!(["CE-6"]));
+        assert_eq!(find_task("Fight")["UseMedicine"], true);
+        assert_eq!(find_task("Fight")["MedicineCount"], 2);
+        assert_eq!(find_task("Fight")["UseStone"], true);
+        assert_eq!(find_task("Fight")["StoneCount"], 1);
+        assert_eq!(find_task("Fight")["Series"], 6);
+        assert_eq!(find_task("Recruit")["IsEnable"], true);
+        assert_eq!(find_task("Recruit")["ForceRefresh"], false);
+        assert!(find_task("Recruit").get("UseExpedited").is_none());
+        assert_eq!(find_task("Recruit")["MaxTimes"], 4);
+        assert_eq!(find_task("Infrast")["IsEnable"], true);
+        assert_eq!(find_task("Infrast")["DormThreshold"], 40);
+        assert_eq!(find_task("Mall")["IsEnable"], true);
+        assert_eq!(find_task("Mall")["CreditFight"], true);
+        assert_eq!(find_task("Mall")["FirstList"], "Recruitment Permit");
+        assert_eq!(find_task("Award")["IsEnable"], true);
+        assert_eq!(find_task("Award")["Mail"], true);
+        assert_eq!(find_task("Roguelike")["IsEnable"], true);
+        assert_eq!(find_task("Roguelike")["Theme"], "Sarkaz");
+        assert_eq!(find_task("Roguelike")["Squad"], "KeepSquad");
+        assert_eq!(find_task("UserDataUpdate")["UpdateOperBox"], true);
+
+        // Verify all server enum mappings
+        for (raw, expected) in [
+            ("Official", "Official"),
+            ("Bilibili", "Bilibili"),
+            ("YoStarEN", "EN"),
+            ("EN", "EN"),
+            ("YoStarJP", "JP"),
+            ("JP", "JP"),
+            ("YoStarKR", "KR"),
+            ("KR", "KR"),
+            ("txwy", "Txwy"),
+            ("Txwy", "Txwy"),
+        ] {
+            assert_eq!(map_maa_v6_client_type(raw), expected, "server={raw}");
+        }
+
+        // Emulator mode fallback + DoNothing PostActions
+        s.game_path = r"C:\Program Files\BlueStacks_nxt\HD-Player.exe".to_string();
+        s.after_finish = "CloseGame".to_string();
+        sync_maa_native_config(&maa_root, &s).unwrap();
+        let emu_doc: Value = serde_json::from_str(&fs::read_to_string(&gui_new_path).unwrap()).unwrap();
+        assert_eq!(emu_doc["Configurations"]["Default"]["Gui"]["ConnectSettings"]["Config"], "General");
+        assert_eq!(emu_doc["Configurations"]["Default"]["Gui"]["StartUpSettings"]["StartPcClient"], false);
+        assert_eq!(emu_doc["Configurations"]["Default"]["Gui"]["PostActions"], "ExitArknights, ExitSelf");
+
+        s.after_finish = "DoNothing".to_string();
+        s.mall_credit_fight = false;
+        sync_maa_native_config(&maa_root, &s).unwrap();
+        let idle_doc: Value = serde_json::from_str(&fs::read_to_string(&gui_new_path).unwrap()).unwrap();
+        assert_eq!(idle_doc["Configurations"]["Default"]["Gui"]["PostActions"], "ExitSelf");
+        let mall = idle_doc["Configurations"]["Default"]["TaskQueue"]
+            .as_array().unwrap().iter().find(|task| task["TaskType"] == "Mall").unwrap();
+        assert_eq!(mall["IsEnable"], false);
+        assert_eq!(mall["CreditFight"], false);
+        assert_eq!(mall["Shopping"], true);
+        assert_eq!(mall["FirstList"], "Recruitment Permit");
+        assert!(!maa_v6_config_needs_heal(&idle_doc, &s));
+        let mut old_profile = idle_doc;
+        let old_mall = old_profile["Configurations"]["Default"]["TaskQueue"]
+            .as_array_mut().unwrap().iter_mut().find(|task| task["TaskType"] == "Mall").unwrap();
+        old_mall["IsEnable"] = json!(true);
+        assert!(maa_v6_config_needs_heal(&old_profile, &s));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_maa_runtime_config_heals_v6_even_when_legacy_gui_json_exists() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maa_v6_heal_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let maa_root = dir.join("MAA");
+        let cfg_dir = maa_root.join("config");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(maa_root.join("MaaWin32ControlUnit.dll"), b"dll").unwrap();
+        // Legacy gui.json exists, AND gui.new.json is stock/blank (RunDirectly=false, PcClientPath="")
+        fs::write(cfg_dir.join("gui.json"), r#"{"Current":"Default","Configurations":{"Default":{}}}"#).unwrap();
+        fs::write(
+            cfg_dir.join("gui.new.json"),
+            serde_json::to_string_pretty(&json!({
+                "ConfigVersion": 1,
+                "Current": "Default",
+                "AnnouncementInfo": { "DoNotShow": false, "DoNotShowAgain": false },
+                "Configurations": {
+                    "Default": {
+                        "TaskQueue": [],
+                        "Gui": {
+                            "ConnectSettings": { "Config": "General" },
+                            "RuntimeSettings": { "ClientType": "Official", "StartGame": false },
+                            "StartUpSettings": { "RunDirectly": false, "SkipStartupAutoRunAfterUpdate": true, "StartPcClient": false, "PcClientPath": "" },
+                            "PostActions": "None"
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let ak_exe = dir.join("Arknights.exe");
+        fs::write(&ak_exe, b"stub").unwrap();
+        let ak_s = ak_exe.to_string_lossy().to_string();
+        let maa_cfg = dir.join("maa_config.json");
+
+        // First call heals maa_config.json and gui.new.json
+        assert!(ensure_maa_runtime_config_at(&maa_cfg, Some(&maa_root), Some(&ak_s)).unwrap());
+        let healed: Value =
+            serde_json::from_str(&fs::read_to_string(cfg_dir.join("gui.new.json")).unwrap()).unwrap();
+        assert_eq!(healed["Configurations"]["Default"]["Gui"]["ConnectSettings"]["Config"], "PC");
+        assert_eq!(healed["Configurations"]["Default"]["Gui"]["StartUpSettings"]["RunDirectly"], true);
+        assert_eq!(healed["Configurations"]["Default"]["Gui"]["StartUpSettings"]["StartPcClient"], true);
+        assert_eq!(healed["Configurations"]["Default"]["Gui"]["StartUpSettings"]["PcClientPath"], ak_s);
+        assert_eq!(healed["Configurations"]["Default"]["Gui"]["RuntimeSettings"]["ClientType"], "EN");
+        assert_eq!(healed["Configurations"]["Default"]["Gui"]["PostActions"], "ExitPCClient, ExitSelf");
+        assert!(healed["Gui"].get("MinimizeOnStartup").is_none());
+
+        // Repair old profiles where an error would prevent ExitSelf.
+        let mut stale = healed.clone();
+        stale["Configurations"]["Default"]["Gui"]["PostActions"] =
+            json!("ExitPCClient, ExitSelf, SkipOnError");
+        fs::write(cfg_dir.join("gui.new.json"), serde_json::to_vec(&stale).unwrap()).unwrap();
+        assert!(ensure_maa_runtime_config_at(&maa_cfg, Some(&maa_root), Some(&ak_s)).unwrap());
+        assert_eq!(read_bot_json_object(&cfg_dir.join("gui.new.json")).unwrap().unwrap(), healed);
+
+        // Second call is an idempotent no-op
+        assert!(!ensure_maa_runtime_config_at(&maa_cfg, Some(&maa_root), Some(&ak_s)).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maaend_sync_inserts_launch_pretask_manual_and_auto_and_heals_existing() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maaend_launch_pretask_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let maaend_root = dir.join("MaaEnd");
+        let gryph_root = dir.join("GRYPHLINK");
+        let ef_dir = gryph_root.join("games").join("EndField Game");
+        fs::create_dir_all(&maaend_root).unwrap();
+        fs::create_dir_all(&ef_dir).unwrap();
+        let ef_exe = ef_dir.join("Endfield.exe");
+        let launcher_exe = gryph_root.join("Launcher.exe");
+        fs::write(&ef_exe, b"game").unwrap();
+        fs::write(&launcher_exe, b"launcher").unwrap();
+
+        // 1. With Launcher.exe present -> Manual mode with derived Launcher.exe + CloseGamePCCloseLauncher
+        let mut s = MaaEndSettings::default();
+        s.game_path = ef_exe.to_string_lossy().to_string();
+        s.after_finish = "CloseGame".to_string();
+        sync_maaend_native_config(&maaend_root, &s).unwrap();
+        let mxu_path = maaend_root.join("config").join("mxu-MaaEnd.json");
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&mxu_path).unwrap()).unwrap();
+        let tasks = doc["instances"][0]["tasks"].as_array().unwrap();
+        assert_eq!(tasks[0]["taskName"], "__MXU_PRETASK__LaunchGamePC");
+        assert_eq!(tasks[0]["enabled"], true);
+        assert_eq!(tasks[0]["optionValues"]["LaunchGamePCRegion"], json!({ "type": "select", "caseName": "Global" }));
+        assert_eq!(tasks[0]["optionValues"]["LaunchGamePCLauncherPath"], json!({ "type": "select", "caseName": "Manual" }));
+        assert_eq!(
+            tasks[0]["optionValues"]["LaunchGamePCLauncherExe"],
+            json!({ "type": "input", "values": { "LauncherExe": launcher_exe.to_string_lossy() } })
+        );
+        let last = tasks.last().unwrap();
+        assert_eq!(last["taskName"], "CloseGamePC");
+        assert_eq!(last["enabled"], true);
+        assert_eq!(
+            last["optionValues"]["CloseGamePCCloseLauncher"],
+            json!({ "type": "switch", "value": true })
+        );
+
+        // 2. Without Launcher.exe on disk -> Auto fallback (never passes Endfield.exe to LauncherExe regex)
+        fs::remove_file(&launcher_exe).unwrap();
+        sync_maaend_native_config(&maaend_root, &s).unwrap();
+        let auto_doc: Value = serde_json::from_str(&fs::read_to_string(&mxu_path).unwrap()).unwrap();
+        let auto_launch = &auto_doc["instances"][0]["tasks"][0];
+        assert_eq!(auto_launch["taskName"], "__MXU_PRETASK__LaunchGamePC");
+        assert_eq!(auto_launch["optionValues"]["LaunchGamePCLauncherPath"], json!({ "type": "select", "caseName": "Auto" }));
+        assert!(auto_launch["optionValues"].get("LaunchGamePCLauncherExe").is_none());
+
+        // 3. ensure_maaend_runtime_config_at heals an existing mxu-MaaEnd.json missing __MXU_PRETASK__LaunchGamePC
+        fs::write(&launcher_exe, b"launcher").unwrap();
+        fs::write(
+            &mxu_path,
+            serde_json::to_string_pretty(&json!({
+                "version": "1.0",
+                "instances": [{
+                    "id": "halcyon-default",
+                    "name": "Halcyon",
+                    "controllerName": "Win32-Front",
+                    "game_path": ef_exe.to_string_lossy(),
+                    "tasks": [
+                        { "id": "halcyon-daily-rewards", "taskName": "DailyRewards", "enabled": true, "optionValues": {} }
+                    ]
+                }],
+                "settings": { "language": "en-US", "theme": "dark" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let maaend_cfg = dir.join("maaend_config.json");
+        let ef_s = ef_exe.to_string_lossy().to_string();
+        assert!(ensure_maaend_runtime_config_at(&maaend_cfg, Some(&maaend_root), Some(&ef_s)).unwrap());
+        let healed: Value = serde_json::from_str(&fs::read_to_string(&mxu_path).unwrap()).unwrap();
+        assert_eq!(healed["instances"][0]["tasks"][0]["taskName"], "__MXU_PRETASK__LaunchGamePC");
+        assert_eq!(
+            healed["instances"][0]["tasks"][0]["optionValues"]["LaunchGamePCLauncherExe"]["values"]["LauncherExe"],
+            launcher_exe.to_string_lossy().as_ref()
+        );
+        // Idempotent on second call
+        assert!(!ensure_maaend_runtime_config_at(&maaend_cfg, Some(&maaend_root), Some(&ef_s)).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nkas_sync_writes_launcher_path_safe_client_enum_queue_empty_and_heals() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_nkas_sync_heal_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let nkas_root = dir.join("NKAS");
+        let cfg_dir = nkas_root.join("config");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(
+            cfg_dir.join("template.json"),
+            serde_json::to_string_pretty(&json!({
+                "NKAS": { "Client": { "Platform": "adb" }, "Optimization": { "WhenTaskQueueEmpty": "goto_main" } },
+                "PCClient": { "PCClientInfo": { "Client": "intl", "AutoFillName": false, "LauncherPath": null, "GamePath": null } },
+                "CustomTemplateKey": "keep"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let nikke_root = dir.join("NIKKE");
+        let game_dir = nikke_root.join("NIKKE").join("game");
+        let launcher_dir = nikke_root.join("Launcher");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::create_dir_all(&launcher_dir).unwrap();
+        let game_exe = game_dir.join("nikke.exe");
+        let launcher_exe = launcher_dir.join("nikke_launcher.exe");
+        fs::write(&game_exe, b"game").unwrap();
+        fs::write(&launcher_exe, b"launcher").unwrap();
+
+        // 1. Seed from template.json, derive LauncherPath, never emit "cn"
+        let mut s = NkasSettings::default();
+        s.server = "cn".to_string(); // must safely map to "intl", never "cn"
+        s.after_finish = "CloseGame".to_string();
+        s.game_path = game_exe.to_string_lossy().to_string();
+        sync_nkas_native_config(&nkas_root, &s).unwrap();
+
+        let nkas_json = cfg_dir.join("nkas.json");
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&nkas_json).unwrap()).unwrap();
+        assert_eq!(doc["CustomTemplateKey"], "keep");
+        assert_eq!(doc["NKAS"]["Client"]["Platform"], "win");
+        assert_eq!(doc["NKAS"]["Optimization"]["WhenTaskQueueEmpty"], "close_game");
+        assert_eq!(doc["PCClient"]["PCClientInfo"]["Client"], "intl");
+        assert_eq!(doc["PCClient"]["PCClientInfo"]["AutoFillName"], true);
+        assert_eq!(doc["PCClient"]["PCClientInfo"]["LauncherPath"], launcher_exe.to_string_lossy().as_ref());
+        assert_eq!(doc["PCClient"]["PCClientInfo"]["GamePath"], game_exe.to_string_lossy().as_ref());
+
+        // TW -> "hmt", DoNothing -> "goto_main"
+        s.server = "tw".to_string();
+        s.after_finish = "DoNothing".to_string();
+        sync_nkas_native_config(&nkas_root, &s).unwrap();
+        let tw_doc: Value = serde_json::from_str(&fs::read_to_string(&nkas_json).unwrap()).unwrap();
+        assert_eq!(tw_doc["PCClient"]["PCClientInfo"]["Client"], "hmt");
+        assert_eq!(tw_doc["NKAS"]["Optimization"]["WhenTaskQueueEmpty"], "goto_main");
+
+        // 2. ensure_nkas_runtime_config_at heals broken nkas.json (missing LauncherPath + bad "cn" client)
+        fs::write(
+            &nkas_json,
+            serde_json::to_string_pretty(&json!({
+                "NKAS": { "Client": { "Platform": "win" }, "Optimization": {} },
+                "PCClient": { "PCClientInfo": { "Client": "cn", "LauncherPath": null, "GamePath": game_exe.to_string_lossy() } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let nkas_cfg = dir.join("nkas_config.json");
+        let game_s = game_exe.to_string_lossy().to_string();
+        assert!(ensure_nkas_runtime_config_at(&nkas_cfg, Some(&nkas_root), Some(&game_s)).unwrap());
+        let healed: Value = serde_json::from_str(&fs::read_to_string(&nkas_json).unwrap()).unwrap();
+        assert_eq!(healed["PCClient"]["PCClientInfo"]["Client"], "intl");
+        assert_eq!(healed["PCClient"]["PCClientInfo"]["LauncherPath"], launcher_exe.to_string_lossy().as_ref());
+        assert_eq!(healed["NKAS"]["Optimization"]["WhenTaskQueueEmpty"], "close_game");
+        // Idempotent on second call
+        assert!(!ensure_nkas_runtime_config_at(&nkas_cfg, Some(&nkas_root), Some(&game_s)).unwrap());
 
         let _ = fs::remove_dir_all(&dir);
     }

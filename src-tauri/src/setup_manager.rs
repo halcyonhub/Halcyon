@@ -473,7 +473,7 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 14;
+pub const STARTER_RUNNER_VERSION: u32 = 15;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
@@ -482,7 +482,7 @@ pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 14
+# HALCYON-RUNNER-VERSION: 15
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -790,7 +790,7 @@ $Games = [ordered]@{
         Enabled        = $true
         DisplayName    = "Arknights: Endfield"
         BotExe         = Get-BotPath "Endfield" "MaaEnd\MaaEnd.exe"
-        BotArgs        = @()
+        BotArgs        = @("--autostart", "--instance", "Halcyon", "--quit-after-run")
         TimeoutMinutes = 35
         PostWaitSec    = 5
         CleanupProcs   = @("Endfield", "MaaEnd")
@@ -1107,6 +1107,7 @@ function New-BotLogTracker([string]$GameKey, [string]$BotExePath, [datetime]$Sta
         RunText        = ""
         AbortSignal    = $null
         DoneSeen       = $false
+        NkasOneShot    = $false
         DeferredErrors = [ordered]@{}
     }
 }
@@ -1245,6 +1246,15 @@ function Inspect-BotLogChunk($Tracker, [string]$Text) {
                     $Tracker.AbortSignal = @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
                 }
             }
+            # MAA continues the queue after a failed chain. Keep the failure through
+            # AllTasksCompleted without starting the shutdown timer mid-queue.
+            if ($Text -match '\bTaskChainError\b') {
+                $Tracker.DeferredErrors["task_chain"] = "MAA reported TaskChainError"
+            }
+            if ($Text -match '\bfatal task (?:error|failure|failed)\b|\btask (?:chain )?failed fatally\b|\[(?:FTL|FATAL)\][^\r\n]*\btask\b[^\r\n]*\bfail(?:ed|ure)\b' -or
+                $Text.Contains("StartUpTask failed, start_game is not enabled, don't restart game and just fail")) {
+                $Tracker.DeferredErrors["fatal_task"] = "MAA reported a fatal task failure"
+            }
             if ($Text.Contains("Assistant::append_callback | AllTasksCompleted") -or $Text.Contains("Post actions: ")) {
                 $Tracker.DoneSeen = $true
             }
@@ -1273,6 +1283,7 @@ function Inspect-BotLogChunk($Tracker, [string]$Text) {
             if ($null -eq $Tracker.AbortSignal) {
                 $abortHit = Find-LastLogMarker $Text @(
                     @{ Marker = "Request human takeover"; Reason = "NKAS stopped and requested human takeover." },
+                    @{ Marker = "RequestHumanTakeover"; Reason = "NKAS stopped and requested human takeover." },
                     @{ Marker = "Captcha required, please handle manually"; Reason = "NKAS stopped because a CAPTCHA requires manual intervention." },
                     @{ Marker = "Game offline, please relogin or input account"; Reason = "NKAS stopped because the NIKKE account is offline or needs login." },
                     @{ Marker = "Game page unknown"; Reason = "NKAS stopped on an unrecognized game page." },
@@ -1282,7 +1293,9 @@ function Inspect-BotLogChunk($Tracker, [string]$Text) {
                     $Tracker.AbortSignal = @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
                 }
             }
-            if ($Text -match 'Wait until .+ for task ') {
+            # main.py logs this BEFORE idle_cleanup(). The one-shot wrapper exits
+            # from wait_until only after the game and launcher have been handled.
+            if (-not $Tracker.NkasOneShot -and $Text -match 'Wait until .+ for task ') {
                 $Tracker.DoneSeen = $true
             }
         }
@@ -1368,21 +1381,23 @@ function Find-LastLogMarker([string]$Text, [object[]]$Entries) {
     return @{ Index = $bestIdx; Reason = $bestReason }
 }
 
-function Test-BotLogSignal($Tracker) {
+function Test-BotLogSignal($Tracker, [bool]$ProcessExited = $false) {
     if ($null -eq $Tracker) { return $null }
     if ($null -ne $Tracker.AbortSignal) {
         return $Tracker.AbortSignal
     }
-    if ($Tracker.DoneSeen) {
-        if ($Tracker.DeferredErrors.Count -gt 0) {
-            $summary = (@($Tracker.DeferredErrors.Values) -join "; ")
-            return @{
-                Kind     = "error"
-                Status   = "error"
-                ExitCode = 7
-                Reason   = "BetterGI One-Dragon finished with errors: $summary."
-            }
+    $maaExited = $ProcessExited -and $Tracker.GameKey -eq "Arknights"
+    if (($Tracker.DoneSeen -or $maaExited) -and $Tracker.DeferredErrors.Count -gt 0) {
+        $botLabel = if ($Tracker.GameKey -eq "Arknights") { "MAA" } else { "BetterGI One-Dragon" }
+        $summary = (@($Tracker.DeferredErrors.Values) -join "; ")
+        return @{
+            Kind     = "error"
+            Status   = "error"
+            ExitCode = 7
+            Reason   = "$botLabel finished with errors: $summary."
         }
+    }
+    if ($Tracker.DoneSeen) {
         return @{ Kind = "success"; Status = "success"; ExitCode = 0; Reason = $null }
     }
     return $null
@@ -2406,6 +2421,10 @@ foreach ($key in $targets) {
         $status = "config_incomplete"; $exitCode = 5; $errorMsg = $preflightErr; $overallExit = 1
     } else {
         $prevM7aNonInteractive = $env:MARCH7TH_NON_INTERACTIVE
+        $prevPythonUtf8 = $env:PYTHONUTF8
+        $prevPythonIoEnc = $env:PYTHONIOENCODING
+        $prevPythonUnbuf = $env:PYTHONUNBUFFERED
+        $nkasOneShot = $false
         try {
             # Clear stale bot instances before launching so single-instance bots (e.g. BetterGI, MAA)
             # cannot hand off via IPC to an already-open window and exit 0 immediately.
@@ -2425,7 +2444,10 @@ foreach ($key in $targets) {
                 $env:MARCH7TH_NON_INTERACTIVE = "1"
             }
 
+            $launchExe = $exeToRun
+            $launchWorkDir = Split-Path -Parent $exeToRun
             $effectiveArgs = @($cfg.BotArgs)
+            $useHiddenWindowStyle = $ShouldHideBotWindows
             $exeLeaf = (Split-Path -Leaf $exeToRun).ToLowerInvariant()
             if ($key -eq "ZenlessZoneZero" -and $effectiveArgs.Count -eq 0) {
                 if ($exeLeaf -eq "onedragon-runtimelauncher.exe" -or $exeLeaf -eq "onedragon-launcher.exe") {
@@ -2442,11 +2464,31 @@ foreach ($key in $targets) {
                 if ($exeLeaf -eq "m7a.exe") {
                     $effectiveArgs = @("daily", "--after-finish", "None")
                 }
+            } elseif ($key -eq "Arknights") {
+                # WPF MAA.exe can skip ContentRendered / RunDirectly when launched with SW_HIDE.
+                # Leave startup to MAA and let HalcyonBotWindowHider hide it after init.
+                $useHiddenWindowStyle = $false
+            } elseif ($key -eq "Nikke") {
+                # nkas.exe only boots the idle WebUI; run headless one-shot Python directly when present.
+                $nkasDir = Split-Path -Parent $exeToRun
+                $nkasPy = Join-Path $nkasDir "toolkit\python.exe"
+                $nkasMain = Join-Path $nkasDir "main.py"
+                if ((Test-Path -LiteralPath $nkasPy -PathType Leaf) -and (Test-Path -LiteralPath $nkasMain -PathType Leaf)) {
+                    $launchExe = $nkasPy
+                    $launchWorkDir = $nkasDir
+                    $env:PYTHONUTF8 = "1"
+                    $env:PYTHONIOENCODING = "utf-8:replace"
+                    $env:PYTHONUNBUFFERED = "1"
+                    $nkasOneShot = $true
+                    $logTracker.NkasOneShot = $true
+                    $nkasOneShotCode = '"import sys; from main import NikkeAutoScript; n = NikkeAutoScript(''nkas''); n.wait_until = lambda future: sys.exit(0); n.loop()"'
+                    $effectiveArgs = @("-c", $nkasOneShotCode)
+                }
             }
 
-            $startParams = @{ FilePath = $exeToRun; WorkingDirectory = (Split-Path -Parent $exeToRun); PassThru = $true }
+            $startParams = @{ FilePath = $launchExe; WorkingDirectory = $launchWorkDir; PassThru = $true }
             if ($effectiveArgs.Count -gt 0) { $startParams.ArgumentList = $effectiveArgs }
-            if ($ShouldHideBotWindows) { $startParams.WindowStyle = 'Hidden' }
+            if ($useHiddenWindowStyle) { $startParams.WindowStyle = 'Hidden' }
             $proc = Start-Process @startParams
             $timeoutMs = [int]($cfg.TimeoutMinutes * 60 * 1000)
             $extraBotExes = if ($BotExeNamesByGame.ContainsKey($key)) { [string[]]$BotExeNamesByGame[$key] } else { [string[]]@() }
@@ -2461,7 +2503,9 @@ foreach ($key in $targets) {
 
             while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
                 if ($canHide) {
-                    try { [HalcyonBotWindowHider]::HideBotWindows($proc.Id, $extraBotExes, $NeverHideProcs, $gameExes) } catch {}
+                    if ($key -ne "Arknights" -or $sw.ElapsedMilliseconds -ge 6000) {
+                        try { [HalcyonBotWindowHider]::HideBotWindows($proc.Id, $extraBotExes, $NeverHideProcs, $gameExes) } catch {}
+                    }
                     $sliceMs = if ($sw.ElapsedMilliseconds -lt 12000) { 60 } else { 220 }
                 } else {
                     $sliceMs = 250
@@ -2477,7 +2521,7 @@ foreach ($key in $targets) {
 
             # If the initial PID exited quickly with code 0 (e.g. UAC relaunch or launcher stub handoff),
             # follow any live child/handoff bot processes matching this game until they finish or signal via log.
-            if ($null -eq $logSignal -and $exited -and $proc.ExitCode -eq 0 -and $sw.ElapsedMilliseconds -lt 10000 -and $botProcNames.Count -gt 0) {
+            if (-not $nkasOneShot -and $null -eq $logSignal -and $exited -and $proc.ExitCode -eq 0 -and $sw.ElapsedMilliseconds -lt 10000 -and $botProcNames.Count -gt 0) {
                 Start-Sleep -Milliseconds 1500
                 $handoffProcs = @(Get-Process -Name $botProcNames -ErrorAction SilentlyContinue)
                 if ($handoffProcs.Count -gt 0) {
@@ -2514,7 +2558,7 @@ foreach ($key in $targets) {
                 }
             } elseif ($null -ne $logTracker) {
                 Update-BotLogTracker $logTracker
-                if ($null -eq $logSignal) { $logSignal = Test-BotLogSignal $logTracker }
+                if ($null -eq $logSignal) { $logSignal = Test-BotLogSignal $logTracker -ProcessExited $exited }
             }
 
             if ($null -ne $logSignal) {
@@ -2571,6 +2615,11 @@ foreach ($key in $targets) {
                 } else {
                     $env:MARCH7TH_NON_INTERACTIVE = $prevM7aNonInteractive
                 }
+            }
+            if ($nkasOneShot) {
+                if ($null -eq $prevPythonUtf8) { Remove-Item Env:PYTHONUTF8 -ErrorAction SilentlyContinue } else { $env:PYTHONUTF8 = $prevPythonUtf8 }
+                if ($null -eq $prevPythonIoEnc) { Remove-Item Env:PYTHONIOENCODING -ErrorAction SilentlyContinue } else { $env:PYTHONIOENCODING = $prevPythonIoEnc }
+                if ($null -eq $prevPythonUnbuf) { Remove-Item Env:PYTHONUNBUFFERED -ErrorAction SilentlyContinue } else { $env:PYTHONUNBUFFERED = $prevPythonUnbuf }
             }
             if (-not $SkipCleanup -and $cfg.CleanupProcs) {
                 $stoppedProcs = @(Stop-TargetProcesses $cfg.CleanupProcs)
@@ -4146,21 +4195,33 @@ pub fn install_dependency_sync(id: String, events: Option<EventSink>) -> Result<
                 ev_ref,
             );
             if res.is_ok() {
-                let _ = crate::bot_config::ensure_bot_runtime_config_ready("Endfield");
+                crate::bot_config::ensure_bot_runtime_config_ready("Endfield")?;
             }
             res
         }
         "bot_maa" => {
             let _ = fs::create_dir_all(bots_dir().join("MAA"));
-            crate::runner::update_bot_silent_pub("Arknights".to_string(), None, Some("bot_maa"), ev_ref)
+            let res = crate::runner::update_bot_silent_pub("Arknights".to_string(), None, Some("bot_maa"), ev_ref);
+            if res.is_ok() {
+                crate::bot_config::ensure_bot_runtime_config_ready("Arknights")?;
+            }
+            res
         }
         "bot_nkas" => {
             let _ = fs::create_dir_all(bots_dir().join("NKAS"));
-            crate::runner::update_bot_silent_pub("Nikke".to_string(), None, Some("bot_nkas"), ev_ref)
+            let res = crate::runner::update_bot_silent_pub("Nikke".to_string(), None, Some("bot_nkas"), ev_ref);
+            if res.is_ok() {
+                crate::bot_config::ensure_bot_runtime_config_ready("Nikke")?;
+            }
+            res
         }
         "bot_maafgo" => {
             let _ = fs::create_dir_all(bots_dir().join("MaaFgo"));
-            crate::runner::update_bot_silent_pub("FateGrandOrder".to_string(), None, Some("bot_maafgo"), ev_ref)
+            let res = crate::runner::update_bot_silent_pub("FateGrandOrder".to_string(), None, Some("bot_maafgo"), ev_ref);
+            if res.is_ok() {
+                let _ = crate::bot_config::ensure_bot_runtime_config_ready("FateGrandOrder");
+            }
+            res
         }
         "bot_onedragon" => {
             let _ = fs::create_dir_all(bots_dir().join("OneDragon-Env"));
@@ -5052,14 +5113,14 @@ mod tests {
 
     #[test]
     fn runner_script_upgrade_respects_version_and_custom_opt_out() {
-        assert_eq!(STARTER_RUNNER_VERSION, 14);
+        assert_eq!(STARTER_RUNNER_VERSION, 15);
         let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
         assert!(should_upgrade_runner_script(legacy_starter));
         let legacy_hermes = "<#\n.SYNOPSIS\n    Modular headless gacha daily automation runner for Hermes Agent.\n#>\nWrite-Host 'old-hermes'";
         assert!(should_upgrade_runner_script(legacy_hermes));
         let custom_hermes = format!("# HALCYON-CUSTOM\n{legacy_hermes}");
         assert!(!should_upgrade_runner_script(&custom_hermes));
-        for v in 3..=13 {
+        for v in 3..=14 {
             let old_starter = format!(
                 "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: {v}\nWrite-Host 'v{v}'"
             );
@@ -5086,6 +5147,20 @@ mod tests {
         assert!(STARTER_RUNNER_SCRIPT.contains(
             r#"@("GenshinImpact", "StarRail", "ZenlessZoneZero", "Endfield")"#
         ));
+
+        // Verify v15 unattended launch fixes for Endfield (MaaEnd), Arknights (MAA v6), and Nikke (NKAS)
+        assert!(
+            STARTER_RUNNER_SCRIPT.contains(
+                "BotExe         = Get-BotPath \"Endfield\" \"MaaEnd\\MaaEnd.exe\"\n        BotArgs        = @(\"--autostart\", \"--instance\", \"Halcyon\", \"--quit-after-run\")"
+            ),
+            "Endfield must launch MaaEnd with --autostart --instance Halcyon --quit-after-run"
+        );
+        assert!(!STARTER_RUNNER_SCRIPT.contains("-minimized"));
+        assert!(
+            STARTER_RUNNER_SCRIPT.contains("toolkit\\python.exe")
+                && STARTER_RUNNER_SCRIPT.contains("NikkeAutoScript(''nkas'')"),
+            "Nikke must invoke headless one-shot Python when toolkit\\python.exe and main.py exist"
+        );
     }
 
     #[test]
@@ -5296,6 +5371,10 @@ mod tests {
             .find("# Mandatory, crash-safe pre-run display")
             .expect("env backup marker");
         let helpers = &STARTER_RUNNER_SCRIPT[start..end];
+        // Exercise the actual launch selection with temp files, stopping before Start-Process.
+        let launch_start = STARTER_RUNNER_SCRIPT.find("$launchExe = $exeToRun").unwrap();
+        let launch_end = STARTER_RUNNER_SCRIPT.find("$proc = Start-Process @startParams").unwrap();
+        let launch = &STARTER_RUNNER_SCRIPT[launch_start..launch_end];
 
         let root = std::env::temp_dir().join(format!(
             "halcyon_ps51_logmon_{}",
@@ -5309,6 +5388,12 @@ mod tests {
             "$BotsRoot = '{root_ps}'\n\
             $ProtectedProcs = @('Halcyon', 'pwsh', 'powershell')\n\
             {helpers}\n\
+            function Get-TestLaunch($key, $exeToRun, $logTracker) {{\n\
+                $cfg = @{{ BotArgs = @() }}\n\
+                $ShouldHideBotWindows = $true\n\
+                {launch}\n\
+                return $startParams\n\
+            }}\n\
             $utf8 = [System.Text.UTF8Encoding]::new($false)\n\
             $out = [ordered]@{{}}\n\
             \n\
@@ -5402,6 +5487,22 @@ mod tests {
             Update-BotLogTracker $tMaa\n\
             $sigMaaErr = Test-BotLogSignal $tMaa\n\
             $out.maaSkipOnErrStatus = if ($sigMaaErr) {{ $sigMaaErr.Status }} else {{ $null }}\n\
+            $tChain = New-BotLogTracker 'Arknights' $maaExe (Get-Date)\n\
+            $maaLaunch = Get-TestLaunch 'Arknights' $maaExe $tChain\n\
+            $out.maaLaunchOk = ($maaLaunch.FilePath -eq $maaExe -and !$maaLaunch.WindowStyle -and !$maaLaunch.ArgumentList)\n\
+            [System.IO.File]::AppendAllText($maaAsst, \"Assistant::append_callback | TaskChainError | Fight`r`n\", $utf8)\n\
+            Update-BotLogTracker $tChain\n\
+            $out.maaStillRunning = ($null -eq (Test-BotLogSignal $tChain))\n\
+            $out.maaFailedOnExit = (Test-BotLogSignal $tChain -ProcessExited $true).Status\n\
+            [System.IO.File]::AppendAllText($maaAsst, \"Assistant::append_callback | AllTasksCompleted`r`n\", $utf8)\n\
+            Update-BotLogTracker $tChain\n\
+            $out.maaChain = Test-BotLogSignal $tChain\n\
+            $tFatal = New-BotLogTracker 'Arknights' $maaExe (Get-Date)\n\
+            Inspect-BotLogChunk $tFatal \"Fatal task failure: Fight`r`nPost actions: ExitSelf\"\n\
+            $out.maaFatalStatus = (Test-BotLogSignal $tFatal).Status\n\
+            $tRetry = New-BotLogTracker 'Arknights' $maaExe (Get-Date)\n\
+            Inspect-BotLogChunk $tRetry \"Assistant::append_callback | SubTaskError`r`nAssistant::append_callback | AllTasksCompleted\"\n\
+            $out.maaRetryStatus = (Test-BotLogSignal $tRetry).Status\n\
             \n\
             # 5. MXU (MaaEnd / MaaFgo): newly created daily log file after launch\n\
             $mxuDir = Join-Path $BotsRoot 'MaaEnd'\n\
@@ -5428,6 +5529,7 @@ mod tests {
             New-Item -ItemType Directory -Path $nkasLogDir -Force | Out-Null\n\
             $nkasExe = Join-Path $nkasDir 'nkas.exe'\n\
             $tNkas = New-BotLogTracker -GameKey 'Nikke' -BotExePath $nkasExe -StartedAt (Get-Date)\n\
+            $out.nkasFallback = (Get-TestLaunch 'Nikke' $nkasExe $tNkas).FilePath -eq $nkasExe\n\
             [System.IO.File]::WriteAllText((Join-Path $nkasLogDir '2026-12-09_installer.txt'), \"Request human takeover`r`n\", $utf8)\n\
             Update-BotLogTracker $tNkas\n\
             $out.nkasInstallerIgnored = ($null -eq (Test-BotLogSignal $tNkas))\n\
@@ -5441,6 +5543,19 @@ mod tests {
             Update-BotLogTracker $tNkasErr\n\
             $sigNkasErr = Test-BotLogSignal $tNkasErr\n\
             $out.nkasTakeoverStatus = if ($sigNkasErr) {{ $sigNkasErr.Status }} else {{ $null }}\n\
+            New-Item -ItemType Directory -Path (Join-Path $nkasDir 'toolkit') | Out-Null\n\
+            $python = Join-Path $nkasDir 'toolkit\\python.exe'\n\
+            [IO.File]::WriteAllText($python, '')\n\
+            [IO.File]::WriteAllText((Join-Path $nkasDir 'main.py'), '')\n\
+            $tOnce = New-BotLogTracker 'Nikke' $nkasExe (Get-Date)\n\
+            $once = Get-TestLaunch 'Nikke' $nkasExe $tOnce\n\
+            $out.nkasPython = ($once.FilePath -eq $python -and $once.ArgumentList[0] -eq '-c')\n\
+            [IO.File]::AppendAllText($nkasLog, \"Wait until 2026-12-10 04:00:00 for task Daily`r`n\", $utf8)\n\
+            Update-BotLogTracker $tOnce\n\
+            $out.nkasCleanupPending = ($null -eq (Test-BotLogSignal $tOnce) -and !$tOnce.DoneSeen)\n\
+            [IO.File]::AppendAllText($nkasLog, \"RequestHumanTakeover`r`n\", $utf8)\n\
+            Update-BotLogTracker $tOnce\n\
+            $out.nkasOneShotAbort = (Test-BotLogSignal $tOnce).Status\n\
             \n\
             # 7. StarRail returns null tracker (CLI self-exits with MARCH7TH_NON_INTERACTIVE=1)\n\
             $out.hsrNullTracker = ($null -eq (New-BotLogTracker -GameKey 'StarRail' -BotExePath (Join-Path $BotsRoot 'run_hsr_dailies.cmd') -StartedAt (Get-Date)))\n\
@@ -5525,11 +5640,23 @@ mod tests {
         assert_eq!(res["maaStaleIgnored"], true);
         assert_eq!(res["maaRotatedOk"], true);
         assert_eq!(res["maaSkipOnErrStatus"], "bot_aborted");
+        assert_eq!(res["maaLaunchOk"], true);
+        assert_eq!(res["maaStillRunning"], true);
+        assert_eq!(res["maaFailedOnExit"], "error");
+        assert_eq!(res["maaChain"]["Status"], "error");
+        assert_eq!(res["maaChain"]["ExitCode"], 7);
+        assert!(res["maaChain"]["Reason"].as_str().unwrap().contains("TaskChainError"));
+        assert_eq!(res["maaFatalStatus"], "error");
+        assert_eq!(res["maaRetryStatus"], "success");
         assert_eq!(res["mxuNewFileOk"], true);
         assert_eq!(res["mxuStopStatus"], "bot_aborted");
         assert_eq!(res["nkasInstallerIgnored"], true);
+        assert_eq!(res["nkasFallback"], true);
         assert_eq!(res["nkasWaitOk"], true);
         assert_eq!(res["nkasTakeoverStatus"], "bot_aborted");
+        assert_eq!(res["nkasPython"], true);
+        assert_eq!(res["nkasCleanupPending"], true);
+        assert_eq!(res["nkasOneShotAbort"], "bot_aborted");
         assert_eq!(res["hsrNullTracker"], true);
         assert_eq!(res["bgiAbortOverDoneStatus"], "bot_aborted");
         assert_eq!(res["zzzAbortOverDoneStatus"], "bot_aborted");
