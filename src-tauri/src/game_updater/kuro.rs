@@ -772,17 +772,36 @@ fn sync_chunked_files(
     res
 }
 
-/// Byte length of an inclusive chunk range, rejecting inverted, overflowing or out-of-file ranges.
-pub fn chunk_len(c: &KuroChunk, file_size: u64) -> Result<u64, String> {
-    if c.start > c.end {
-        return Err(format!("invalid chunk range {}-{} (start after end)", c.start, c.end));
+/// Pure error kind for inclusive chunk range validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkRangeError {
+    StartAfterEnd,
+    ExceedsFileSize,
+}
+
+/// Allocation-free byte length check for an inclusive chunk range, rejecting inverted,
+/// overflowing or out-of-file ranges.
+pub fn chunk_len_checked(start: u64, end: u64, file_size: u64) -> Result<u64, ChunkRangeError> {
+    if start > end {
+        return Err(ChunkRangeError::StartAfterEnd);
     }
-    let end_excl = c
-        .end
+    let end_excl = end
         .checked_add(1)
         .filter(|&e| e <= file_size)
-        .ok_or_else(|| format!("chunk range {}-{} exceeds the {file_size}-byte file", c.start, c.end))?;
-    Ok(end_excl - c.start)
+        .ok_or(ChunkRangeError::ExceedsFileSize)?;
+    Ok(end_excl - start)
+}
+
+/// Byte length of an inclusive chunk range, rejecting inverted, overflowing or out-of-file ranges.
+pub fn chunk_len(c: &KuroChunk, file_size: u64) -> Result<u64, String> {
+    chunk_len_checked(c.start, c.end, file_size).map_err(|err| match err {
+        ChunkRangeError::StartAfterEnd => {
+            format!("invalid chunk range {}-{} (start after end)", c.start, c.end)
+        }
+        ChunkRangeError::ExceedsFileSize => {
+            format!("chunk range {}-{} exceeds the {file_size}-byte file", c.start, c.end)
+        }
+    })
 }
 
 fn sync_files(
