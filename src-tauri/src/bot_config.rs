@@ -2277,6 +2277,16 @@ pub(crate) fn yaml_set_nested_map_val(content: &str, parent: &str, child_key: &s
     out
 }
 
+/// March7thAssistant v2026.12.12 renamed Echo of War `蛀星的旧靥` -> `蛀星的旧魇`.
+/// Normalize the legacy spelling on read/write so existing user configs stay valid.
+fn normalize_march7th_instance_name(name: &str) -> String {
+    if name.trim() == "蛀星的旧靥" {
+        "蛀星的旧魇".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
 fn read_march7th_from(
     custom_bot_exe: Option<&str>,
     bots_dir: &Path,
@@ -2304,10 +2314,12 @@ fn read_march7th_from(
 
     let yaml_map = parse_yaml_top_level(&raw);
     let instance_type = yaml_map_str(&yaml_map, "instance_type", "拟造花萼（赤）");
-    let instance_name =
-        yaml_get_nested_map_val(&raw, "instance_names", &instance_type).unwrap_or_default();
-    let echo_of_war_name =
-        yaml_get_nested_map_val(&raw, "instance_names", "历战余响").unwrap_or_default();
+    let instance_name = normalize_march7th_instance_name(
+        &yaml_get_nested_map_val(&raw, "instance_names", &instance_type).unwrap_or_default(),
+    );
+    let echo_of_war_name = normalize_march7th_instance_name(
+        &yaml_get_nested_map_val(&raw, "instance_names", "历战余响").unwrap_or_default(),
+    );
 
     let s = March7thSettings {
         power_enable: yaml_map_bool(&yaml_map, "power_enable", true),
@@ -2434,20 +2446,22 @@ fn save_march7th_to(
     ];
 
     let mut updated = yaml_set_keys(&raw, &updates);
-    if !s.instance_name.trim().is_empty() {
+    let norm_instance_name = normalize_march7th_instance_name(&s.instance_name);
+    if !norm_instance_name.trim().is_empty() {
         updated = yaml_set_nested_map_val(
             &updated,
             "instance_names",
             &s.instance_type,
-            &format_yaml_scalar(&s.instance_name, false),
+            &format_yaml_scalar(&norm_instance_name, false),
         );
     }
-    if !s.echo_of_war_name.trim().is_empty() && s.instance_type != "历战余响" {
+    let norm_echo_name = normalize_march7th_instance_name(&s.echo_of_war_name);
+    if !norm_echo_name.trim().is_empty() && s.instance_type != "历战余响" {
         updated = yaml_set_nested_map_val(
             &updated,
             "instance_names",
             "历战余响",
-            &format_yaml_scalar(&s.echo_of_war_name, false),
+            &format_yaml_scalar(&norm_echo_name, false),
         );
     }
     crate::http_client::atomic_write(path, updated.as_bytes())
@@ -3226,6 +3240,8 @@ pub struct MaaEndSettings {
     pub credit_shopping: bool,
     pub delivery_jobs: bool,
     pub sell_product: bool,
+    #[serde(default)]
+    pub sell_ignore_ticket_cap: bool,
     pub daily_rewards: bool,
     pub protocol_space: bool,
     pub protocol_space_runs: String,
@@ -3245,6 +3261,7 @@ impl Default for MaaEndSettings {
             credit_shopping: true,
             delivery_jobs: true,
             sell_product: true,
+            sell_ignore_ticket_cap: false,
             daily_rewards: true,
             protocol_space: true,
             protocol_space_runs: "Unlimited".to_string(),
@@ -4215,7 +4232,9 @@ pub(crate) fn sync_maaend_native_config(
             "id": "halcyon-auto-sell",
             "taskName": "AutoSell",
             "enabled": s.sell_product,
-            "optionValues": {},
+            "optionValues": {
+                "AutoSellIgnoreTicketCap": mxu_switch(s.sell_ignore_ticket_cap)
+            },
             "expanded": false
         }),
         json!({
@@ -4836,8 +4855,11 @@ fn save_nkas_sync(settings_val: Value) -> Result<(), String> {
 pub struct MaaFgoSettings {
     pub preset: String,
     pub resource_pack: String,
+    pub cn_channel: String,
     pub battle_mode: String,
     pub chaldea_gate_type: String,
+    pub chaldea_gate_ember_subtype: String,
+    pub chaldea_gate_ember_level: String,
     pub event_entry_index: String,
     pub run_count: String,
     pub apple_refill: String,
@@ -4866,8 +4888,11 @@ impl Default for MaaFgoSettings {
         Self {
             preset: "DailyFull".to_string(),
             resource_pack: "JP".to_string(),
+            cn_channel: "B服".to_string(),
             battle_mode: "Native".to_string(),
             chaldea_gate_type: "Ember".to_string(),
+            chaldea_gate_ember_subtype: "剑骑60".to_string(),
+            chaldea_gate_ember_level: "60".to_string(),
             event_entry_index: "1".to_string(),
             run_count: "3".to_string(),
             apple_refill: "None".to_string(),
@@ -5005,7 +5030,15 @@ pub(crate) fn sync_mxu_maafgo_config_at(
     } else {
         "日服"
     };
-    let pkg_case = if is_cn { "B服" } else { "日服" };
+    let pkg_case = if is_cn {
+        match s.cn_channel.as_str() {
+            "B服" | "应用宝服" | "小米服" | "华为服" | "vivo服" | "OPPO服" | "360服"
+            | "9游服" | "4399服" | "迁移服" => s.cn_channel.as_str(),
+            _ => "B服",
+        }
+    } else {
+        "日服"
+    };
 
     let apple_case = match s.apple_refill.as_str() {
         "Bronze" => "copper",
@@ -5125,6 +5158,26 @@ pub(crate) fn sync_mxu_maafgo_config_at(
             _ => "种火",
         };
         battle_opts.insert("chaldea_gate_quest_type".to_string(), mxu_select(gate_cn));
+        if gate_cn == "种火" {
+            let ember_subtype = match s.chaldea_gate_ember_subtype.as_str() {
+                "剑骑60" | "弓术60" | "骑剑60" | "枪杀60" | "杀枪60" | "术弓60" | "问号60" => {
+                    s.chaldea_gate_ember_subtype.as_str()
+                }
+                _ => "剑骑60",
+            };
+            let ember_level = match s.chaldea_gate_ember_level.as_str() {
+                "5" | "10" | "25" | "40" | "60" => s.chaldea_gate_ember_level.as_str(),
+                _ => "60",
+            };
+            battle_opts.insert(
+                "chaldea_gate_quest_subtype_ember".to_string(),
+                mxu_select(ember_subtype),
+            );
+            battle_opts.insert(
+                "chaldea_gate_quest_ember_level".to_string(),
+                mxu_select(ember_level),
+            );
+        }
         ("迦勒底之门", true)
     };
 
@@ -5281,6 +5334,16 @@ pub struct FgoPlanSlot {
     pub face_url: Option<String>,
     #[serde(default)]
     pub support: bool,
+    /// Friend Support class tab filter (`"def"` = class tab / default, `"all"` = ALL tab).
+    /// MaaFgo v2.0.51+. Only applies to Friend Support slots with a specific Servant ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub support_class_filter: Option<String>,
+    /// Preserved raw Chaldea/MaaFgo servant-slot JSON fields not directly modeled by Halcyon
+    /// (e.g. Olga Marie `limitCount`/`skillIds`, `skillLvs`, `appendLvs`, CE/grand/star-map fields).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable, type = "Record<string, unknown> | null"))]
+    pub extra_fields: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -5328,6 +5391,10 @@ pub struct FgoPlanTurn {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub enemy_target: Option<u8>,
+    /// Preserved raw `maaExtraTurns` (MaaFgo v2.0.50+) attached to this turn's attack action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable, type = "unknown[] | null"))]
+    pub extra_turns: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -5343,6 +5410,11 @@ pub struct FgoBattlePlan {
     pub preferred_dps_slot: String,      // auto | 1 | 2 | 3
     pub auto_servant_skills: bool,
     pub max_turns: u32,
+    /// Preserved raw top-level Chaldea/MaaFgo JSON fields not directly modeled by Halcyon
+    /// (e.g. root-level `maaExtraTurns` or future upstream plan metadata).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional = nullable, type = "Record<string, unknown> | null"))]
+    pub extra_fields: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -5457,6 +5529,23 @@ fn parse_chaldea_plan_json(file_name: &str, raw: &Value) -> FgoBattlePlan {
                 m.get("supportType").and_then(|v| v.as_str()),
                 Some("friend" | "npc" | "fixed")
             );
+            let support_class_filter = m
+                .get("supportClassFilter")
+                .and_then(|v| v.as_str())
+                .filter(|&s| s == "def" || s == "all")
+                .map(|s| s.to_string());
+            let extra_map: serde_json::Map<String, Value> = m
+                .iter()
+                .filter(|(k, _)| {
+                    !matches!(k.as_str(), "svtId" | "supportType" | "supportClassFilter")
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let extra_fields = if extra_map.is_empty() {
+                None
+            } else {
+                Some(extra_map)
+            };
             let label = meta_slot
                 .and_then(|ms| ms.get("name"))
                 .and_then(|v| v.as_str())
@@ -5470,12 +5559,14 @@ fn parse_chaldea_plan_json(file_name: &str, raw: &Value) -> FgoBattlePlan {
                 .and_then(|ms| ms.get("face_url"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
-            if svt_id.is_some() || support || meta_slot.is_some() {
+            if svt_id.is_some() || support || meta_slot.is_some() || extra_fields.is_some() {
                 slots[idx] = Some(FgoPlanSlot {
                     svt_id,
                     name: label,
                     face_url,
                     support,
+                    support_class_filter,
+                    extra_fields,
                 });
             }
         } else if let Some(ms) = meta_slot {
@@ -5490,6 +5581,12 @@ fn parse_chaldea_plan_json(file_name: &str, raw: &Value) -> FgoBattlePlan {
                     name: label,
                     face_url: ms.get("face_url").and_then(|v| v.as_str()).map(|s| s.to_string()),
                     support: ms.get("support").and_then(|v| v.as_bool()).unwrap_or(false),
+                    support_class_filter: ms
+                        .get("support_class_filter")
+                        .and_then(|v| v.as_str())
+                        .filter(|&s| s == "def" || s == "all")
+                        .map(|s| s.to_string()),
+                    extra_fields: None,
                 });
             }
         }
@@ -5600,10 +5697,16 @@ fn parse_chaldea_plan_json(file_name: &str, raw: &Value) -> FgoBattlePlan {
                         }
                     }
                 }
+                let extra_turns = obj
+                    .get("maaExtraTurns")
+                    .and_then(|v| v.as_array())
+                    .filter(|arr| !arr.is_empty())
+                    .cloned();
                 turns.push(FgoPlanTurn {
                     steps: std::mem::take(&mut cur_steps),
                     np_slots,
                     enemy_target: turn_enemy_target,
+                    extra_turns,
                 });
             }
         }
@@ -5613,13 +5716,14 @@ fn parse_chaldea_plan_json(file_name: &str, raw: &Value) -> FgoBattlePlan {
             steps: cur_steps,
             np_slots: Vec::new(),
             enemy_target: None,
+            extra_turns: None,
         });
     }
     if turns.is_empty() {
         turns = vec![
-            FgoPlanTurn { steps: Vec::new(), np_slots: Vec::new(), enemy_target: None },
-            FgoPlanTurn { steps: Vec::new(), np_slots: Vec::new(), enemy_target: None },
-            FgoPlanTurn { steps: Vec::new(), np_slots: Vec::new(), enemy_target: None },
+            FgoPlanTurn { steps: Vec::new(), np_slots: Vec::new(), enemy_target: None, extra_turns: None },
+            FgoPlanTurn { steps: Vec::new(), np_slots: Vec::new(), enemy_target: None, extra_turns: None },
+            FgoPlanTurn { steps: Vec::new(), np_slots: Vec::new(), enemy_target: None, extra_turns: None },
         ];
     }
 
@@ -5653,6 +5757,31 @@ fn parse_chaldea_plan_json(file_name: &str, raw: &Value) -> FgoBattlePlan {
         .map(|n| n as u32)
         .unwrap_or(40);
 
+    let root_extra_map: serde_json::Map<String, Value> = raw
+        .as_object()
+        .map(|obj| {
+            obj.iter()
+                .filter(|(k, _)| {
+                    !matches!(
+                        k.as_str(),
+                        "team"
+                            | "actions"
+                            | "maaAdvancedStrategy"
+                            | "delegate"
+                            | "_halcyonSlots"
+                            | "_halcyonStepChoices"
+                    )
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let extra_fields = if root_extra_map.is_empty() {
+        None
+    } else {
+        Some(root_extra_map)
+    };
+
     FgoBattlePlan {
         file_name: file_name.to_string(),
         name,
@@ -5664,6 +5793,7 @@ fn parse_chaldea_plan_json(file_name: &str, raw: &Value) -> FgoBattlePlan {
         preferred_dps_slot,
         auto_servant_skills,
         max_turns,
+        extra_fields,
     }
 }
 
@@ -5724,17 +5854,38 @@ fn serialize_chaldea_plan_json(plan: &FgoBattlePlan) -> (Value, usize, usize) {
     for idx in 0..6 {
         let slot_opt = plan.slots.get(idx).and_then(|o| o.as_ref());
         let member_val = if let Some(sl) = slot_opt {
-            if sl.svt_id.is_some() || sl.support {
-                let mut m = serde_json::Map::new();
+            let has_extra = sl
+                .extra_fields
+                .as_ref()
+                .is_some_and(|extra| !extra.is_empty());
+            if sl.svt_id.is_some() || sl.support || has_extra {
+                let mut m = sl.extra_fields.clone().unwrap_or_default();
                 if let Some(id) = sl.svt_id {
                     m.insert("svtId".to_string(), json!(id));
+                } else {
+                    m.remove("svtId");
                 }
                 m.insert(
                     "supportType".to_string(),
                     json!(if sl.support { "friend" } else { "none" }),
                 );
-                m.insert("skillLvs".to_string(), json!([10, 10, 10]));
-                m.insert("appendLvs".to_string(), json!([0, 0, 0, 0, 0]));
+                if sl.support && sl.svt_id.is_some() {
+                    if let Some(filter) = sl
+                        .support_class_filter
+                        .as_deref()
+                        .filter(|&f| f == "def" || f == "all")
+                    {
+                        m.insert("supportClassFilter".to_string(), json!(filter));
+                    } else {
+                        m.remove("supportClassFilter");
+                    }
+                } else {
+                    m.remove("supportClassFilter");
+                }
+                m.entry("skillLvs".to_string())
+                    .or_insert_with(|| json!([10, 10, 10]));
+                m.entry("appendLvs".to_string())
+                    .or_insert_with(|| json!([0, 0, 0, 0, 0]));
                 Value::Object(m)
             } else {
                 Value::Null
@@ -5750,12 +5901,22 @@ fn serialize_chaldea_plan_json(plan: &FgoBattlePlan) -> (Value, usize, usize) {
         }
 
         halcyon_slots.push(match slot_opt {
-            Some(sl) => json!({
-                "svt_id": sl.svt_id,
-                "name": sl.name,
-                "face_url": sl.face_url,
-                "support": sl.support,
-            }),
+            Some(sl) => {
+                let mut meta = json!({
+                    "svt_id": sl.svt_id,
+                    "name": sl.name,
+                    "face_url": sl.face_url,
+                    "support": sl.support,
+                });
+                if let Some(filter) = sl
+                    .support_class_filter
+                    .as_deref()
+                    .filter(|&f| f == "def" || f == "all")
+                {
+                    meta["support_class_filter"] = json!(filter);
+                }
+                meta
+            }
             None => Value::Null,
         });
     }
@@ -5873,6 +6034,9 @@ fn serialize_chaldea_plan_json(plan: &FgoBattlePlan) -> (Value, usize, usize) {
         if let Some(raw) = turn.enemy_target.and_then(slot_to_chaldea_enemy_target) {
             atk_act["options"] = json!({ "enemyTarget": raw });
         }
+        if let Some(extra_turns) = turn.extra_turns.as_ref().filter(|arr| !arr.is_empty()) {
+            atk_act["maaExtraTurns"] = Value::Array(extra_turns.clone());
+        }
         actions.push(atk_act);
     }
 
@@ -5883,8 +6047,10 @@ fn serialize_chaldea_plan_json(plan: &FgoBattlePlan) -> (Value, usize, usize) {
         }
     }
 
-    let mut doc = json!({
-        "team": {
+    let mut doc_map = plan.extra_fields.clone().unwrap_or_default();
+    doc_map.insert(
+        "team".to_string(),
+        json!({
             "name": plan.name.trim(),
             "onFieldSvts": on_field,
             "backupSvts": backup,
@@ -5892,9 +6058,12 @@ fn serialize_chaldea_plan_json(plan: &FgoBattlePlan) -> (Value, usize, usize) {
                 "mysticCodeId": plan.mystic_code_id,
                 "level": 10
             }
-        },
-        "actions": actions,
-        "maaAdvancedStrategy": {
+        }),
+    );
+    doc_map.insert("actions".to_string(), Value::Array(actions));
+    doc_map.insert(
+        "maaAdvancedStrategy".to_string(),
+        json!({
             "preset": plan.card_strategy,
             "fillPriority": plan.fill_priority,
             "preferredAttacker": "",
@@ -5908,12 +6077,17 @@ fn serialize_chaldea_plan_json(plan: &FgoBattlePlan) -> (Value, usize, usize) {
             "nativeStrategyOverrides": Value::Object(native_overrides),
             "autoServantSkills": plan.auto_servant_skills,
             "maxTurns": plan.max_turns.clamp(1, 100)
-        },
-        "_halcyonSlots": halcyon_slots
-    });
+        }),
+    );
+    doc_map.insert("_halcyonSlots".to_string(), Value::Array(halcyon_slots));
 
     if !halcyon_step_choices.is_empty() {
-        doc["_halcyonStepChoices"] = Value::Object(halcyon_step_choices);
+        doc_map.insert(
+            "_halcyonStepChoices".to_string(),
+            Value::Object(halcyon_step_choices),
+        );
+    } else {
+        doc_map.remove("_halcyonStepChoices");
     }
 
     let mut delegate_obj = serde_json::Map::new();
@@ -5930,8 +6104,12 @@ fn serialize_chaldea_plan_json(plan: &FgoBattlePlan) -> (Value, usize, usize) {
         );
     }
     if !delegate_obj.is_empty() {
-        doc["delegate"] = Value::Object(delegate_obj);
+        doc_map.insert("delegate".to_string(), Value::Object(delegate_obj));
+    } else {
+        doc_map.remove("delegate");
     }
+
+    let doc = Value::Object(doc_map);
 
     (doc, total_skills, total_nps)
 }
@@ -8270,6 +8448,7 @@ mod yaml_tests {
                 ],
                 np_slots: vec![1],
                 enemy_target: Some(slot),
+                extra_turns: None,
             })
             .collect();
 
@@ -8284,6 +8463,7 @@ mod yaml_tests {
             preferred_dps_slot: "auto".to_string(),
             auto_servant_skills: true,
             max_turns: 40,
+            extra_fields: None,
         };
 
         let (doc, total_skills, total_nps) = serialize_chaldea_plan_json(&plan);
@@ -8368,17 +8548,272 @@ mod yaml_tests {
                 ],
                 np_slots: vec![],
                 enemy_target: Some(7),
+                extra_turns: None,
             }],
             card_strategy: "balanced".to_string(),
             fill_priority: "chain".to_string(),
             preferred_dps_slot: "auto".to_string(),
             auto_servant_skills: true,
             max_turns: 40,
+            extra_fields: None,
         };
         let (doc, _, _) = serialize_chaldea_plan_json(&bad_plan);
         let actions = doc["actions"].as_array().unwrap();
         assert!(actions[0].get("options").is_none());
         assert!(actions[1].get("options").is_none());
         assert!(actions[2].get("options").is_none());
+    }
+
+    #[test]
+    fn maafgo_v2050_v2051_battle_plan_roundtrip_preserves_extra_fields() {
+        let raw_doc = json!({
+            "team": {
+                "name": "Olga + Extra Turns",
+                "onFieldSvts": [
+                    {
+                        "svtId": 4000100,
+                        "supportType": "friend",
+                        "supportClassFilter": "all",
+                        "limitCount": 3,
+                        "skillIds": [9001, 9002, 9003],
+                        "skillLvs": [10, 9, 10],
+                        "appendLvs": [0, 10, 0, 0, 0],
+                        "ceId": 9400001,
+                        "grandSvt": true
+                    },
+                    {
+                        "svtId": 504500,
+                        "supportType": "none",
+                        "skillLvs": [10, 10, 10],
+                        "appendLvs": [0, 0, 0, 0, 0]
+                    },
+                    null
+                ],
+                "backupSvts": [
+                    {
+                        "svtId": 500800,
+                        "supportType": "friend",
+                        "supportClassFilter": "def",
+                        "customBackSlotTag": "keep-me"
+                    },
+                    null,
+                    null
+                ],
+                "mysticCode": { "mysticCodeId": 210, "level": 10 }
+            },
+            "actions": [
+                {
+                    "type": "skill",
+                    "svt": 0,
+                    "skill": 0
+                },
+                {
+                    "type": "attack",
+                    "attacks": [
+                        { "svt": 0, "card": -1, "isTD": true },
+                        { "isAuto": true },
+                        { "isAuto": true }
+                    ],
+                    "maaExtraTurns": [
+                        {
+                            "actions": [
+                                { "type": "attack", "attacks": [{ "isAuto": true }, { "isAuto": true }, { "isAuto": true }] }
+                            ]
+                        }
+                    ]
+                }
+            ],
+            "maaExtraTurns": [{ "wave": 2, "note": "root-level extra turn" }],
+            "customUpstreamMeta": { "schemaVersion": 2051 }
+        });
+
+        let parsed = parse_chaldea_plan_json("olga-plan.json", &raw_doc);
+        let slot0 = parsed.slots[0].as_ref().expect("slot 0 present");
+        assert_eq!(slot0.svt_id, Some(4000100));
+        assert!(slot0.support);
+        assert_eq!(slot0.support_class_filter.as_deref(), Some("all"));
+        let slot0_extra = slot0.extra_fields.as_ref().expect("slot 0 extra_fields");
+        assert_eq!(slot0_extra.get("limitCount"), Some(&json!(3)));
+        assert_eq!(slot0_extra.get("skillIds"), Some(&json!([9001, 9002, 9003])));
+        assert_eq!(slot0_extra.get("grandSvt"), Some(&json!(true)));
+
+        let slot3 = parsed.slots[3].as_ref().expect("backup slot 0 present");
+        assert_eq!(slot3.support_class_filter.as_deref(), Some("def"));
+        assert_eq!(
+            slot3.extra_fields.as_ref().and_then(|m| m.get("customBackSlotTag")),
+            Some(&json!("keep-me"))
+        );
+
+        assert!(parsed.turns[0].extra_turns.as_ref().is_some_and(|v| v.len() == 1));
+        assert_eq!(
+            parsed.extra_fields.as_ref().and_then(|m| m.get("maaExtraTurns")),
+            Some(&json!([{ "wave": 2, "note": "root-level extra turn" }]))
+        );
+        assert_eq!(
+            parsed.extra_fields.as_ref().and_then(|m| m.get("customUpstreamMeta")),
+            Some(&json!({ "schemaVersion": 2051 }))
+        );
+
+        let (reserialized, _, _) = serialize_chaldea_plan_json(&parsed);
+        let out_slot0 = &reserialized["team"]["onFieldSvts"][0];
+        assert_eq!(out_slot0["svtId"], json!(4000100));
+        assert_eq!(out_slot0["supportType"], json!("friend"));
+        assert_eq!(out_slot0["supportClassFilter"], json!("all"));
+        assert_eq!(out_slot0["limitCount"], json!(3));
+        assert_eq!(out_slot0["skillIds"], json!([9001, 9002, 9003]));
+        assert_eq!(out_slot0["skillLvs"], json!([10, 9, 10]));
+        assert_eq!(out_slot0["appendLvs"], json!([0, 10, 0, 0, 0]));
+        assert_eq!(out_slot0["ceId"], json!(9400001));
+        assert_eq!(out_slot0["grandSvt"], json!(true));
+
+        let out_slot3 = &reserialized["team"]["backupSvts"][0];
+        assert_eq!(out_slot3["supportClassFilter"], json!("def"));
+        assert_eq!(out_slot3["customBackSlotTag"], json!("keep-me"));
+
+        assert_eq!(
+            reserialized["actions"][1]["maaExtraTurns"],
+            raw_doc["actions"][1]["maaExtraTurns"]
+        );
+        assert_eq!(reserialized["maaExtraTurns"], raw_doc["maaExtraTurns"]);
+        assert_eq!(reserialized["customUpstreamMeta"], raw_doc["customUpstreamMeta"]);
+    }
+
+    #[test]
+    fn maafgo_v2051_mxu_sync_cn_channels_and_ember_level() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maafgo_v2051_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut s = MaaFgoSettings::default();
+        s.resource_pack = "CN".to_string();
+        s.cn_channel = "OPPO服".to_string();
+        s.chaldea_gate_type = "Ember".to_string();
+        s.chaldea_gate_ember_subtype = "问号60".to_string();
+        s.chaldea_gate_ember_level = "40".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+
+        let doc: Value = serde_json::from_str(
+            &fs::read_to_string(dir.join("config").join("mxu-MaaFgo.json")).unwrap(),
+        )
+        .unwrap();
+        let inst = &doc["instances"][0];
+        assert_eq!(inst["resourceName"], "B服(小米/应用宝服)");
+        let tasks = inst["tasks"].as_array().unwrap();
+        let login = tasks.iter().find(|t| t["id"] == "halcyon-login").unwrap();
+        let close = tasks.iter().find(|t| t["id"] == "halcyon-close").unwrap();
+        let battle = tasks.iter().find(|t| t["id"] == "halcyon-battle").unwrap();
+        assert_eq!(login["optionValues"]["包名"], json!({ "type": "select", "caseName": "OPPO服" }));
+        assert_eq!(close["optionValues"]["包名"], json!({ "type": "select", "caseName": "OPPO服" }));
+        assert_eq!(
+            battle["optionValues"]["chaldea_gate_quest_subtype_ember"],
+            json!({ "type": "select", "caseName": "问号60" })
+        );
+        assert_eq!(
+            battle["optionValues"]["chaldea_gate_quest_ember_level"],
+            json!({ "type": "select", "caseName": "40" })
+        );
+
+        s.cn_channel = "360服".to_string();
+        s.chaldea_gate_ember_level = "5".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let doc2: Value = serde_json::from_str(
+            &fs::read_to_string(dir.join("config").join("mxu-MaaFgo.json")).unwrap(),
+        )
+        .unwrap();
+        let tasks2 = doc2["instances"][0]["tasks"].as_array().unwrap();
+        let login2 = tasks2.iter().find(|t| t["id"] == "halcyon-login").unwrap();
+        let battle2 = tasks2.iter().find(|t| t["id"] == "halcyon-battle").unwrap();
+        assert_eq!(login2["optionValues"]["包名"], json!({ "type": "select", "caseName": "360服" }));
+        assert_eq!(
+            battle2["optionValues"]["chaldea_gate_quest_ember_level"],
+            json!({ "type": "select", "caseName": "5" })
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn march7th_v20261212_normalizes_renamed_echo_of_war_stage() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_m7a_echo_rename_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let bot_root = dir.join("March7thAssistant").join("March7thAssistant_full");
+        fs::create_dir_all(&bot_root).unwrap();
+        let cfg_path = bot_root.join("config.yaml");
+        fs::write(
+            &cfg_path,
+            "power_enable: true\ninstance_type: 历战余响\ninstance_names:\n  历战余响: 蛀星的旧靥\n  凝滞虚影: 吞噬之形\necho_of_war_enable: true\n",
+        )
+        .unwrap();
+
+        let read_val = read_march7th_from(None, &dir, None).unwrap();
+        assert_eq!(read_val["settings"]["instance_name"], "蛀星的旧魇");
+        assert_eq!(read_val["settings"]["echo_of_war_name"], "蛀星的旧魇");
+
+        // Saving with legacy spelling also writes the canonical new spelling
+        let mut payload = read_val["settings"].clone();
+        payload["instance_type"] = json!("凝滞虚影");
+        payload["instance_name"] = json!("吞噬之形");
+        payload["echo_of_war_name"] = json!("蛀星的旧靥");
+        save_march7th_to(None, &dir, payload).unwrap();
+
+        let saved_raw = fs::read_to_string(&cfg_path).unwrap();
+        assert!(saved_raw.contains("历战余响: 蛀星的旧魇"));
+        assert!(!saved_raw.contains("蛀星的旧靥"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maaend_v350_auto_sell_ignore_ticket_cap_syncs_and_defaults() {
+        let legacy: MaaEndSettings = serde_json::from_value(json!({
+            "preset": "DailyFull",
+            "game_path": "C:\\Endfield.exe",
+            "visit_friends": true,
+            "dijiang_rewards": true,
+            "credit_shopping": true,
+            "delivery_jobs": true,
+            "sell_product": true,
+            "daily_rewards": true,
+            "protocol_space": true,
+            "protocol_space_runs": "Unlimited",
+            "auto_essence": false,
+            "auto_check_in": true,
+            "after_finish": "CloseGame"
+        }))
+        .unwrap();
+        assert!(!legacy.sell_ignore_ticket_cap);
+
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maaend_v350_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut s = MaaEndSettings::default();
+        s.sell_ignore_ticket_cap = true;
+        sync_maaend_native_config(&dir, &s).unwrap();
+        let doc: Value = serde_json::from_str(
+            &fs::read_to_string(dir.join("config").join("mxu-MaaEnd.json")).unwrap(),
+        )
+        .unwrap();
+        let auto_sell = doc["instances"][0]["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["taskName"] == "AutoSell")
+            .unwrap();
+        assert_eq!(
+            auto_sell["optionValues"]["AutoSellIgnoreTicketCap"],
+            json!({ "type": "switch", "value": true })
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

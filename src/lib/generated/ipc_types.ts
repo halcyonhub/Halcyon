@@ -74,11 +74,26 @@ export type DryRunNodeResult = { nodeId: string, status: string, detail: string,
 
 export type EnvironmentScan = { automation_root: string, runner_script_found: boolean, games: Array<GameProbe>, };
 
-export type FgoBattlePlan = { file_name: string, name: string, mystic_code_id: number, slots: Array<FgoPlanSlot | null>, turns: Array<FgoPlanTurn>, card_strategy: string, fill_priority: string, preferred_dps_slot: string, auto_servant_skills: boolean, max_turns: number, };
+export type FgoBattlePlan = { file_name: string, name: string, mystic_code_id: number, slots: Array<FgoPlanSlot | null>, turns: Array<FgoPlanTurn>, card_strategy: string, fill_priority: string, preferred_dps_slot: string, auto_servant_skills: boolean, max_turns: number,
+/**
+ * Preserved raw top-level Chaldea/MaaFgo JSON fields not directly modeled by Halcyon
+ * (e.g. root-level `maaExtraTurns` or future upstream plan metadata).
+ */
+extra_fields?: Record<string, unknown> | null, };
 
 export type FgoBattlePlanSummary = { file_name: string, name: string, turns: number, skills: number, noble_phantasms: number, card_strategy: string, mystic_code_id: number, };
 
-export type FgoPlanSlot = { svt_id: number | null, name: string, face_url: string | null, support: boolean, };
+export type FgoPlanSlot = { svt_id: number | null, name: string, face_url: string | null, support: boolean,
+/**
+ * Friend Support class tab filter (`"def"` = class tab / default, `"all"` = ALL tab).
+ * MaaFgo v2.0.51+. Only applies to Friend Support slots with a specific Servant ID.
+ */
+support_class_filter?: string | null,
+/**
+ * Preserved raw Chaldea/MaaFgo servant-slot JSON fields not directly modeled by Halcyon
+ * (e.g. Olga Marie `limitCount`/`skillIds`, `skillLvs`, `appendLvs`, CE/grand/star-map fields).
+ */
+extra_fields?: Record<string, unknown> | null, };
 
 export type FgoPlanStep = { "kind": "servant_skill", slot: number, skill: number, target: number | null,
 /**
@@ -106,7 +121,11 @@ np_slots: Array<number>,
 /**
  * On-screen enemy target (1..=6: 1..=3 single/back row left-to-right, 4..=6 front row left-to-right) for this turn's attack phase
  */
-enemy_target?: number | null, };
+enemy_target?: number | null,
+/**
+ * Preserved raw `maaExtraTurns` (MaaFgo v2.0.50+) attached to this turn's attack action.
+ */
+extra_turns?: unknown[] | null, };
 
 export type FiveStarEntry = { name: string, pity: number, time: string, is_standard: boolean, };
 
@@ -128,9 +147,9 @@ export type LogFileContent = { path: string, content: string, };
 
 export type LogSession = { id: string, game: string, source_path: string, run_record: RunRecord | null, started_at: string, ended_at: string | null, duration_sec: number | null, status: string, exit_code: number | null, error_summary: string | null, error_count: number, warning_count: number, line_count: number, content: string, stale_bot_log_notice: string | null, };
 
-export type MaaEndSettings = { preset: string, controller_mode: string, game_path: string, visit_friends: boolean, dijiang_rewards: boolean, credit_shopping: boolean, delivery_jobs: boolean, sell_product: boolean, daily_rewards: boolean, protocol_space: boolean, protocol_space_runs: string, auto_essence: boolean, auto_check_in: boolean, after_finish: string, };
+export type MaaEndSettings = { preset: string, controller_mode: string, game_path: string, visit_friends: boolean, dijiang_rewards: boolean, credit_shopping: boolean, delivery_jobs: boolean, sell_product: boolean, sell_ignore_ticket_cap: boolean, daily_rewards: boolean, protocol_space: boolean, protocol_space_runs: string, auto_essence: boolean, auto_check_in: boolean, after_finish: string, };
 
-export type MaaFgoSettings = { preset: string, resource_pack: string, battle_mode: string, chaldea_gate_type: string, event_entry_index: string, run_count: string, apple_refill: string, apple_refill_fallback: boolean, battle_plan: string, card_strategy: string, fill_priority: string, preferred_dps_slot: string, support_mode: string, auto_cast_extra_skills: boolean, auto_login: boolean, free_fp_summon: boolean, craft_blue_apples: boolean, daily_battle: boolean, claim_present_box: boolean, stop_at_max_bond: boolean, skip_story: boolean, connect_method: string, adb_address: string, emulator_path: string, after_finish: string, };
+export type MaaFgoSettings = { preset: string, resource_pack: string, cn_channel: string, battle_mode: string, chaldea_gate_type: string, chaldea_gate_ember_subtype: string, chaldea_gate_ember_level: string, event_entry_index: string, run_count: string, apple_refill: string, apple_refill_fallback: boolean, battle_plan: string, card_strategy: string, fill_priority: string, preferred_dps_slot: string, support_mode: string, auto_cast_extra_skills: boolean, auto_login: boolean, free_fp_summon: boolean, craft_blue_apples: boolean, daily_battle: boolean, claim_present_box: boolean, stop_at_max_bond: boolean, skip_story: boolean, connect_method: string, adb_address: string, emulator_path: string, after_finish: string, };
 
 export type MaaSettings = { server: string, stage: string, use_medicine: number, use_stone: number, startup_auto_fight: boolean, auto_recruit: boolean, recruit_expedite: boolean, infra_auto_shift: boolean, mall_credit_fight: boolean, award_daily: boolean, roguelike_enable: boolean, roguelike_theme: string, after_finish: string, game_path: string, };
 
