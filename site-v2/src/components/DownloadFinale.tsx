@@ -20,9 +20,7 @@ import { useTheme } from "@site/lib/theme";
 
 interface DownloadFinaleProps {
   downloadUrl: string;
-  exeSize: string;
   msiUrl: string;
-  msiSize: string;
   releaseNotesUrl: string;
   onNavigate?: (id: string) => void;
   onBackToTop: () => void;
@@ -41,9 +39,7 @@ const EXPLORE_LINKS = [
  */
 export function DownloadFinale({
   downloadUrl,
-  exeSize,
   msiUrl,
-  msiSize,
   releaseNotesUrl,
   onNavigate,
   onBackToTop,
@@ -123,12 +119,10 @@ export function DownloadFinale({
               <TactileDownloadButton
                 href={downloadUrl}
                 label="EXE Installer"
-                version={exeSize}
               />
               <TactileDownloadButton
                 href={msiUrl}
                 label="MSI Installer"
-                version={msiSize}
                 variant="secondary"
               />
             </div>

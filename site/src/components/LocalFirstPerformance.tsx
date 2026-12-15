@@ -205,11 +205,7 @@ export function LocalFirstPerformance() {
                       <span aria-hidden="true" className="opacity-40">
                         /
                       </span>{" "}
-                      {prof.scheduler}{" "}
-                      <span aria-hidden="true" className="opacity-40">
-                        /
-                      </span>{" "}
-                      16.2 MB installer
+                      {prof.scheduler}
                     </p>
                   ))}
                   <div className="col-start-1 row-start-1">
@@ -226,11 +222,7 @@ export function LocalFirstPerformance() {
                         <span aria-hidden="true" className="opacity-40">
                           /
                         </span>{" "}
-                        {activeProfile.scheduler}{" "}
-                        <span aria-hidden="true" className="opacity-40">
-                          /
-                        </span>{" "}
-                        16.2 MB installer
+                        {activeProfile.scheduler}
                       </motion.p>
                     </AnimatePresence>
                   </div>

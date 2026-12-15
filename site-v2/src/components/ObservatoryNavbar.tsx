@@ -23,9 +23,7 @@ export type ObservatoryChapterId =
 
 interface ObservatoryNavbarProps {
   downloadUrl: string;
-  exeSize: string;
   msiUrl: string;
-  msiSize: string;
   releaseNotesUrl: string;
   activeChapter: ObservatoryChapterId;
   onJumpTo: (id: string) => void;
@@ -145,18 +143,14 @@ function ThemeToggleButton({ reducedMotion }: { reducedMotion: boolean }) {
 
 function DownloadDropdown({
   downloadUrl,
-  exeSize,
   msiUrl,
-  msiSize,
   releaseNotesUrl,
   reducedMotion,
   compact = false,
   onSelect,
 }: {
   downloadUrl: string;
-  exeSize: string;
   msiUrl: string;
-  msiSize: string;
   releaseNotesUrl: string;
   reducedMotion: boolean;
   compact?: boolean;
@@ -231,8 +225,8 @@ function DownloadDropdown({
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)]">Recommended setup</div>
               </div>
-              <span className="font-mono-tech shrink-0 text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
-                {exeSize}
+              <span className="font-mono-tech shrink-0 text-[11px] font-medium text-[var(--text-secondary)]">
+                .exe
               </span>
             </a>
 
@@ -248,8 +242,8 @@ function DownloadDropdown({
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)]">Windows package</div>
               </div>
-              <span className="font-mono-tech shrink-0 text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
-                {msiSize}
+              <span className="font-mono-tech shrink-0 text-[11px] font-medium text-[var(--text-secondary)]">
+                .msi
               </span>
             </a>
 
@@ -278,9 +272,7 @@ function DownloadDropdown({
  */
 export function ObservatoryNavbar({
   downloadUrl,
-  exeSize,
   msiUrl,
-  msiSize,
   releaseNotesUrl,
   activeChapter,
   onJumpTo,
@@ -378,9 +370,7 @@ export function ObservatoryNavbar({
           <ThemeToggleButton reducedMotion={reducedMotion} />
           <DownloadDropdown
             downloadUrl={downloadUrl}
-            exeSize={exeSize}
             msiUrl={msiUrl}
-            msiSize={msiSize}
             releaseNotesUrl={releaseNotesUrl}
             reducedMotion={reducedMotion}
           />
@@ -403,9 +393,7 @@ export function ObservatoryNavbar({
 
           <DownloadDropdown
             downloadUrl={downloadUrl}
-            exeSize={exeSize}
             msiUrl={msiUrl}
-            msiSize={msiSize}
             releaseNotesUrl={releaseNotesUrl}
             reducedMotion={reducedMotion}
             compact
@@ -484,14 +472,14 @@ export function ObservatoryNavbar({
                 onClick={() => setMobileOpen(false)}
                 className="font-semibold text-[var(--text-primary)] underline decoration-[var(--accent-planet)] underline-offset-4"
               >
-                EXE Installer ({exeSize})
+                EXE Installer
               </a>
               <a
                 href={msiUrl}
                 onClick={() => setMobileOpen(false)}
                 className="font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
-                MSI Installer ({msiSize})
+                MSI Installer
               </a>
               <a
                 href={REPO_URL}

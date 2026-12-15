@@ -1,0 +1,210 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to build or re-publish (e.g. v0.7.3).'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows-release:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+    steps:
+      - name: Validate release tag before checkout
+        id: release
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
+          if ([string]::IsNullOrEmpty($tag) -or $tag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') {
+            throw 'Expected a release tag in the format vX.Y.Z.'
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Verify release tag and version parity
+        id: version
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node -e '
+            const fs = require("node:fs");
+
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const tauri = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+            const cargoRaw = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+            const cargoPkg = cargoRaw.match(/\[package\][\s\S]*?(?=\r?\n\[|$)/);
+            const cargoVerMatch = cargoPkg && cargoPkg[0].match(/^version\s*=\s*"([^"]+)"/m);
+            const cargoVersion = cargoVerMatch ? cargoVerMatch[1] : null;
+
+            const pkgVersion = pkg.version;
+            const tauriVersion = tauri.version;
+            if (!pkgVersion || !tauriVersion || !cargoVersion) {
+              console.error("Failed to read version from package.json, src-tauri/tauri.conf.json, or src-tauri/Cargo.toml");
+              process.exit(1);
+            }
+
+            const tag = process.env.RELEASE_TAG;
+            const expected = tag.slice(1);
+            const mismatches = [];
+            if (pkgVersion !== expected) mismatches.push(`package.json=${pkgVersion}`);
+            if (cargoVersion !== expected) mismatches.push(`src-tauri/Cargo.toml=${cargoVersion}`);
+            if (tauriVersion !== expected) mismatches.push(`src-tauri/tauri.conf.json=${tauriVersion}`);
+
+            if (mismatches.length > 0) {
+              console.error(`Tag ${tag} does not match repository versions (expected ${expected}): ${mismatches.join(", ")}`);
+              process.exit(1);
+            }
+
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `version=${expected}\n`);
+            console.log(`Verified release parity: ${tag} (package.json, Cargo.toml, tauri.conf.json = ${expected})`);
+          '
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "halcyon-release-windows"
+          workspaces: src-tauri -> target
+
+      - name: Build Windows installers
+        run: npm run build:setup
+
+      - name: Verify installer artifacts
+        id: artifacts
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:RELEASE_VERSION
+          $exe = "src-tauri/target/release/bundle/setup/Halcyon_${ver}_x64-setup.exe"
+          $msi = "src-tauri/target/release/bundle/msi/Halcyon_${ver}_x64_en-US.msi"
+
+          foreach ($path in @($exe, $msi)) {
+            if (-not (Test-Path -LiteralPath $path)) {
+              Write-Error "Expected installer artifact not found: $path"
+              exit 1
+            }
+            $item = Get-Item -LiteralPath $path
+            Write-Host ("Built {0} ({1:N2} MiB)" -f $item.Name, ($item.Length / 1MB))
+          }
+
+          "exe=$exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "msi=$msi" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Extract release notes
+        id: notes
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $notesFile = Join-Path $env:RUNNER_TEMP "halcyon-release-notes.md"
+          $env:NOTES_FILE = $notesFile
+          node -e '
+            const fs = require("node:fs");
+            const ver = process.env.RELEASE_VERSION;
+            const outPath = process.env.NOTES_FILE;
+            const ghOut = process.env.GITHUB_OUTPUT;
+
+            let extracted = "";
+            try {
+              const runner = fs.readFileSync("src-tauri/src/runner.rs", "utf8");
+              const match = runner.match(/const\s+HALCYON_BUNDLED_NOTES\s*:\s*&str\s*=\s*r(#*)"([\s\S]*?)"\1\s*;/);
+              if (match && match[2]) {
+                extracted = match[2].replace(/\r\n/g, "\n").trim();
+              }
+            } catch (err) {
+              console.warn("Could not read HALCYON_BUNDLED_NOTES:", err.message);
+            }
+
+            if (extracted) {
+              const installers = [
+                "### Installers (Windows x64)",
+                `- \`Halcyon_${ver}_x64-setup.exe\` — Self-contained Cozy Dark installer *(recommended)*`,
+                `- \`Halcyon_${ver}_x64_en-US.msi\` — Standard Windows Installer package`,
+              ].join("\n");
+              fs.writeFileSync(outPath, `${extracted}\n\n${installers}\n`, "utf8");
+              fs.appendFileSync(ghOut, `has_notes=true\nnotes_file=${outPath}\n`);
+              console.log(`Extracted HALCYON_BUNDLED_NOTES into ${outPath}`);
+            } else {
+              fs.appendFileSync(ghOut, "has_notes=false\nnotes_file=\n");
+              console.warn("HALCYON_BUNDLED_NOTES extraction returned empty; falling back to --generate-notes.");
+            }
+          '
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          EXE_PATH: ${{ steps.artifacts.outputs.exe }}
+          MSI_PATH: ${{ steps.artifacts.outputs.msi }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
+          NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          $exe = $env:EXE_PATH
+          $msi = $env:MSI_PATH
+
+          gh release view $tag *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+
+          if ($releaseExists) {
+            Write-Host "Release $tag already exists; uploading assets with --clobber..."
+            gh release upload $tag $exe $msi --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $editArgs = @('release', 'edit', $tag, '--title', "Halcyon $tag", '--draft=false', '--latest')
+            if ($env:HAS_NOTES -eq 'true') {
+              $editArgs += @('--notes-file', $env:NOTES_FILE)
+            }
+            & gh @editArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "Creating GitHub Release $tag..."
+            $ghArgs = @('release', 'create', $tag, $exe, $msi, '--title', "Halcyon $tag", '--latest')
+            if ($env:HAS_NOTES -eq 'true') {
+              $ghArgs += @('--notes-file', $env:NOTES_FILE)
+            } else {
+              $ghArgs += '--generate-notes'
+            }
+            & gh @ghArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

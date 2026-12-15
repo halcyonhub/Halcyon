@@ -8,7 +8,7 @@ edition = "2024"
 
 [lib]
 name = "halcyon_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -34,9 +34,14 @@ proptest = "1"
 stateright = "0.31"
 ts-rs = { version = "10", features = ["serde-json-impl"] }
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+
 [profile.release]
-codegen-units = 1
-lto = true
+lto = "thin"
 opt-level = 3
 panic = "abort"
 strip = true

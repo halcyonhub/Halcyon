@@ -8,8 +8,6 @@ export const FALLBACK_SETUP_URL =
   "https://github.com/halcyonhub/halcyon/releases/latest/download/Halcyon_0.7.2_x64-setup.exe";
 export const FALLBACK_MSI_URL =
   "https://github.com/halcyonhub/halcyon/releases/latest/download/Halcyon_0.7.2_x64_en-US.msi";
-export const FALLBACK_SETUP_SIZE = "17.3 MB";
-export const FALLBACK_MSI_SIZE = "8.7 MB";
 
 export interface GameInfo {
   id: string;

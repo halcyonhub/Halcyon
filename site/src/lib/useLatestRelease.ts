@@ -1,8 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  FALLBACK_MSI_SIZE,
   FALLBACK_MSI_URL,
-  FALLBACK_SETUP_SIZE,
   FALLBACK_SETUP_URL,
   FALLBACK_VERSION,
   RELEASE_MODE,
@@ -11,7 +9,6 @@ import {
 
 interface GitHubAsset {
   name?: string;
-  size?: number;
   browser_download_url?: string;
 }
 
@@ -24,15 +21,8 @@ interface GitHubRelease {
 export interface LatestReleaseInfo {
   version: string;
   downloadUrl: string;
-  exeSize: string;
   msiUrl: string;
-  msiSize: string;
   releaseNotesUrl: string;
-}
-
-function formatAssetMb(bytes: number | undefined, fallback: string): string {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return fallback;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function useLatestRelease(): LatestReleaseInfo {
@@ -40,9 +30,7 @@ export function useLatestRelease(): LatestReleaseInfo {
   const [info, setInfo] = useState<LatestReleaseInfo>({
     version: FALLBACK_VERSION,
     downloadUrl: released ? FALLBACK_SETUP_URL : RELEASES_URL,
-    exeSize: FALLBACK_SETUP_SIZE,
     msiUrl: released ? FALLBACK_MSI_URL : RELEASES_URL,
-    msiSize: FALLBACK_MSI_SIZE,
     releaseNotesUrl: RELEASES_URL,
   });
 
@@ -77,9 +65,7 @@ export function useLatestRelease(): LatestReleaseInfo {
               ? data.tag_name.trim()
               : prev.version,
           downloadUrl: setupAsset?.browser_download_url ?? prev.downloadUrl,
-          exeSize: formatAssetMb(setupAsset?.size, prev.exeSize),
           msiUrl: msiAsset?.browser_download_url ?? prev.msiUrl,
-          msiSize: formatAssetMb(msiAsset?.size, prev.msiSize),
           releaseNotesUrl:
             typeof data.html_url === "string" && data.html_url.trim()
               ? data.html_url.trim()
@@ -87,7 +73,7 @@ export function useLatestRelease(): LatestReleaseInfo {
         }));
       })
       .catch(() => {
-        // Silently keep fallback release URLs & sizes
+        // Silently keep fallback release URLs
       })
       .finally(() => {
         window.clearTimeout(timeoutId);

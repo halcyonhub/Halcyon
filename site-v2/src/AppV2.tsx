@@ -39,7 +39,7 @@ const CHAPTER_ORDER: ReadonlyArray<{ id: ObservatoryChapterId; elementId: string
 ];
 
 export function AppV2() {
-  const { downloadUrl, exeSize, msiUrl, msiSize, releaseNotesUrl } = useLatestRelease();
+  const { downloadUrl, msiUrl, releaseNotesUrl } = useLatestRelease();
   const [pityGame, setPityGame] = useState<PityGameId>("genshin");
   const [graphicsGame, setGraphicsGame] = useState<GraphicsGameId>("genshin");
   const [activeChapter, setActiveChapter] = useState<ObservatoryChapterId>("hero");
@@ -201,9 +201,7 @@ export function AppV2() {
           {/* Flush Top Hairline Navigation */}
           <ObservatoryNavbar
             downloadUrl={downloadUrl}
-            exeSize={exeSize}
             msiUrl={msiUrl}
-            msiSize={msiSize}
             releaseNotesUrl={releaseNotesUrl}
             activeChapter={activeChapter}
             onJumpTo={scrollToSection}
@@ -220,7 +218,6 @@ export function AppV2() {
             <SectionBoundary label="Hero showcase">
               <MemoObservatoryHero
                 downloadUrl={downloadUrl}
-                exeSize={exeSize}
                 msiUrl={msiUrl}
                 releaseNotesUrl={releaseNotesUrl}
               />
@@ -250,9 +247,7 @@ export function AppV2() {
             <SectionBoundary label="Download & footer">
               <MemoDownloadFinale
                 downloadUrl={downloadUrl}
-                exeSize={exeSize}
                 msiUrl={msiUrl}
-                msiSize={msiSize}
                 releaseNotesUrl={releaseNotesUrl}
                 onNavigate={scrollToSection}
                 onBackToTop={handleBackToTop}

@@ -32,12 +32,10 @@ This document explains the architectural measurements, optimization progression,
 
 ---
 
-## Binary, Installer & Live Runtime Footprint (`v0.6.4`)
+## Live Runtime Footprint (`v0.6.4`)
 
 | Metric | Measured (`v0.6.4`) | Exact Bytes / Notes |
 | :--- | :---: | :--- |
-| **Standalone binary & self-installer (`halcyon.exe` / `Halcyon_0.6.4_x64-setup.exe`)** | **`15.8 MB`** (`15.76 MiB`) | `16,524,288 B` · Single compiled Rust binary doubles as the Cozy Dark self-installer (no separate NSIS wrapper) |
-| **Windows MSI installer (`Halcyon_0.6.4_x64_en-US.msi`)** | **`7.9 MB`** (`7.93 MiB`) | `8,314,880 B` · Matches GitHub Release `v0.6.4` artifact byte-for-byte |
 | **Headless bridge idle (`halcyon.exe --headless-bridge`, pre-request)** | **`10.68 MiB` WS / `1.94 MiB` private** | `11,198,464 B` WS · `2,035,712 B` private · `0.0156s` CPU over `5.02s` (`0.019%` system across 16 logical cores) |
 | **Headless bridge settled (after HTTP `200 OK` on `127.0.0.1:1422`)** | **`10.71 MiB` WS / `2.01 MiB` private** | `11,235,328 B` WS · `2,105,344 B` private · `7` threads · `147` handles · `0.0469s` CPU over `5.02s` (`0.058%` system) |
 | **Desktop host process (dashboard window active)** | **`77.50 MiB` WS / `35.67 MiB` private** | `81,264,640 B` WS · `37,404,672 B` private (plus OS-shared WebView2 pages while window is open) |
@@ -128,7 +126,6 @@ Test coverage expanded **4.8×** from `80` Rust tests in `v0.6.0` to **`382` aut
 
 | Metric | Halcyon `v0.6.4` *(Tauri v2 + Rust)* | Electron Desktop Hubs *(Bundled Chromium)* | HoYoPlay *(Official HoYoverse Launcher)* |
 | :--- | :--- | :--- | :--- |
-| **Standalone App / Installer Size** | **`15.8 MB`** (`15.76 MiB`) standalone `.exe` / self-installer · **`7.9 MB`** (`7.93 MiB`) MSI | **~180 to 350 MB** typical installed footprint (bundled Chromium + Node) | **~250 to 450+ MB** typical installed footprint (QtWebEngine / CEF runtime) |
 | **Cold Startup Speed** | **Sub-second (`< 1s`)** native Rust shell + `91.17 kB` gzip eager UI entry (no Chromium/V8 cold boot) | **~2 to 4s** typical Chromium + V8 + Node cold boot | **~3 to 6s** typical QtWebEngine/CEF cold boot + banner/news feed load |
 | **Background & Idle Memory (RAM)** | **`10.7 MiB`** WS (**`2.0 MiB`** private) in headless Rust mode; **`~78 MiB`** active desktop host (+ shared WebView2 while open); **`0 MB`** when closed (Task Scheduler wakes runs) | **~150 to 350+ MB** typical idle in tray (bundled Chromium process stays resident) | Multi-process `HYP.exe` + `QtWebEngineProcess` (**~60 to 200+ MB** typical idle in tray) |
 | **Idle Background CPU & Services** | **`< 0.1%`** (`~0.02%–0.06%`) system idle CPU · **`0`** Windows services · **`0`** cloud telemetry · **`0`** open local ports when bridge is off · launches **1 bot at a time** | Persistent Chromium/Node tray process required for background features | Minimizes to system tray by default (`HYP.exe` persists); animated `.webm` banners can add GPU/CPU load |
@@ -156,7 +153,7 @@ Halcyon is an orchestrator and **does not replace** your game launchers or which
 
 ## Methodology & Transparency
 
-- **Scope of measurements:** All installer, binary, memory, CPU, and bundle numbers measure **Halcyon's own desktop hub footprint** (excluding games, game launchers, and optional community bots you choose to install). Total workspace disk usage varies strictly by which optional bots, OCR models, and game files you keep on disk.
-- **Live RAM & CPU measurement (`v0.6.4`):** Measured directly via PowerShell `Get-Process` (`WorkingSet64`, `PrivateMemorySize64`, `TotalProcessorTime`) against the compiled release binary `src-tauri/target/release/halcyon.exe` (`16,524,288` bytes, matching GitHub Release `v0.6.4`) running `halcyon.exe --headless-bridge` on `127.0.0.1:1422` after 5s settle and 5s idle sampling windows (both pre-request and post-HTTP `200 OK` warmup), alongside a live running desktop `C:\Halcyon\Halcyon.exe` process.
+- **Scope of measurements:** All memory, CPU, and bundle numbers measure **Halcyon's own desktop hub footprint** (excluding games, game launchers, and optional community bots you choose to install). Total workspace disk usage varies strictly by which optional bots, OCR models, and game files you keep on disk.
+- **Live RAM & CPU measurement (`v0.6.4`):** Measured directly via PowerShell `Get-Process` (`WorkingSet64`, `PrivateMemorySize64`, `TotalProcessorTime`) against the compiled release binary `src-tauri/target/release/halcyon.exe` (matching GitHub Release `v0.6.4`) running `halcyon.exe --headless-bridge` on `127.0.0.1:1422` after 5s settle and 5s idle sampling windows (both pre-request and post-HTTP `200 OK` warmup), alongside a live running desktop `C:\Halcyon\Halcyon.exe` process.
 - **Frontend bundle measurements:** Reported JavaScript and CSS bundle sizes (`index.js`, `index.css`, `6` vendor groups, `41` lazy chunks, and all `9` game profile chunks) and Vite build duration (`1.98s`, `6,932` modules) are measured directly from `npm run build` (`tsc && vite build`, Vite 8.3.8 / Rolldown).
 - **System variance:** Active-window RAM (including shared OS WebView2 processes) and cold-start times vary across Windows 10/11 machines depending on WebView2 runtime version, GPU drivers, display scaling, and SSD speed.

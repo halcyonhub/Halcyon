@@ -116,7 +116,7 @@ export function DownloadHorizonFooter({
             </div>
 
             <div className="font-mono-tech mt-4 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[12px] text-[var(--text-muted)] tabular-nums">
-              <span>16.2 MB setup installer</span>
+              <span>Windows 10/11 installer</span>
               <span aria-hidden="true" className="opacity-40">
                 /
               </span>

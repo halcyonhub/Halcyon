@@ -7,7 +7,6 @@ import { ReadingVeil } from "./ReadingVeil";
 
 interface ObservatoryHeroProps {
   downloadUrl: string;
-  exeSize: string;
   msiUrl: string;
   releaseNotesUrl: string;
 }
@@ -116,7 +115,6 @@ const TAB_SPRING = { type: "spring", stiffness: 420, damping: 34, mass: 0.7 } as
  */
 export function ObservatoryHero({
   downloadUrl,
-  exeSize,
   msiUrl,
   releaseNotesUrl,
 }: ObservatoryHeroProps) {
@@ -252,8 +250,8 @@ export function ObservatoryHero({
                 </a>
               </div>
 
-              <p className="mt-1.5 text-[12px] text-[var(--text-subtle)] tabular-nums">
-                Windows 10/11 &middot; {exeSize} installer &middot;{" "}
+              <p className="mt-1.5 text-[12px] text-[var(--text-subtle)]">
+                Windows 10/11 &middot;{" "}
                 <a
                   href={msiUrl}
                   className="underline decoration-[var(--border-strong)] underline-offset-2 transition-colors duration-150 hover:text-[var(--text-secondary)] hover:decoration-[var(--text-secondary)]"
