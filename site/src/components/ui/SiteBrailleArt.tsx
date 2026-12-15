@@ -40,6 +40,15 @@ const MAX_CACHE = 32;
 const decodedImageCache = new Map<string, HTMLImageElement>();
 const sampledCellCache = new Map<string, SampledCell[]>();
 
+const IS_LITTLE_ENDIAN =
+  new Uint8Array(new Uint32Array([0x0a0b0c0d]).buffer)[0] === 0x0d;
+
+function packRgba(r: number, g: number, b: number, a: number): number {
+  return IS_LITTLE_ENDIAN
+    ? (((a & 255) << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>> 0
+    : (((r & 255) << 24) | ((g & 255) << 16) | ((b & 255) << 8) | (a & 255)) >>> 0;
+}
+
 function getCachedImage(src: string): HTMLImageElement | undefined {
   const hit = decodedImageCache.get(src);
   if (!hit) return undefined;
@@ -107,6 +116,9 @@ export const SiteBrailleArt = memo(function SiteBrailleArt({
     let height = 0;
     let dpr = 1;
     let hasPainted = false;
+    let imgData: ImageData | null = null;
+    let buf32: Uint32Array | null = null;
+    let lastPaintKey = "";
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (!reducedMotion && !getCachedImage(src)) {
@@ -154,6 +166,10 @@ export const SiteBrailleArt = memo(function SiteBrailleArt({
       const sampleH = rows * 4;
 
       const isLightSurface = document.documentElement.dataset.theme === "light";
+      const paintKey = `${devW}x${devH}|${isLightSurface ? 1 : 0}`;
+      if (hasPainted && paintKey === lastPaintKey) return;
+      lastPaintKey = paintKey;
+
       // Dark-background emblem artwork (inteyvat, astral-express, bangboo): sample subject
       // luminance identically across Dark and Light modes so the black backdrop stays pure
       // transparent paper in Light mode and never turns into an inverted gray box.
@@ -279,8 +295,25 @@ export const SiteBrailleArt = memo(function SiteBrailleArt({
         setCachedCells(cacheKey, cells);
       }
 
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, devW, devH);
+      if (!imgData || !buf32 || imgData.width !== devW || imgData.height !== devH) {
+        imgData = ctx.createImageData(devW, devH);
+        buf32 = new Uint32Array(imgData.data.buffer);
+      } else {
+        buf32.fill(0);
+      }
+
+      const plotDot = (x0: number, y0: number, packed: number) => {
+        const xEnd = x0 + deviceDot <= devW ? x0 + deviceDot : devW;
+        const yEnd = y0 + deviceDot <= devH ? y0 + deviceDot : devH;
+        const sx = x0 < 0 ? 0 : x0;
+        const sy = y0 < 0 ? 0 : y0;
+        for (let yy = sy; yy < yEnd; yy++) {
+          const rowOff = yy * devW;
+          for (let xx = sx; xx < xEnd; xx++) {
+            buf32![rowOff + xx] = packed;
+          }
+        }
+      };
 
       for (let i = 0; i < cells.length; i++) {
         const cell = cells[i];
@@ -303,7 +336,7 @@ export const SiteBrailleArt = memo(function SiteBrailleArt({
           alpha = Math.max(0.22, Math.min(0.92, 0.44 + Math.pow(cell.lum, 1.1) * 0.48));
         }
 
-        ctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+        const packed = packRgba(r, g, b, Math.round(alpha * 255));
         const baseX = Math.round(cell.cellX * dpr) + deviceInset;
         const baseY = Math.round(cell.cellY * dpr) + deviceInset;
 
@@ -311,13 +344,15 @@ export const SiteBrailleArt = memo(function SiteBrailleArt({
           const py = baseY + dy * devicePitch;
           const rowBits = DOT_BITS[dy];
           if (cell.mask & rowBits[0]) {
-            ctx.fillRect(baseX, py, deviceDot, deviceDot);
+            plotDot(baseX, py, packed);
           }
           if (cell.mask & rowBits[1]) {
-            ctx.fillRect(baseX + devicePitch, py, deviceDot, deviceDot);
+            plotDot(baseX + devicePitch, py, packed);
           }
         }
       }
+
+      ctx.putImageData(imgData, 0, 0);
 
       if (!hasPainted) {
         hasPainted = true;

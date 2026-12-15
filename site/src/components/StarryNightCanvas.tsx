@@ -55,8 +55,10 @@ export function StarryNightCanvas() {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     let reduced = mq.matches;
 
-    let stars: Star[] = [];
+    let staticStars: Star[] = [];
+    let twinkleStars: Star[] = [];
     let constellations: ConstellationCluster[] = [];
+    let staticLayerCanvas: HTMLCanvasElement | null = null;
     let width = 0;
     let height = 0;
     let dlTop = 4000;
@@ -64,7 +66,10 @@ export function StarryNightCanvas() {
     let rafId = 0;
     let scrollRafId = 0;
     let lastDraw = 0;
+    let lastScrollTs = -1e9;
     const pointer = { tx: 0, ty: 0, sx: 0, sy: 0 };
+
+    const isPausedByScroll = (sy: number) => sy >= footerTop || sy >= dlTop - height * 0.1;
 
     function mulberry32(seed: number) {
       let a = seed >>> 0;
@@ -263,9 +268,23 @@ export function StarryNightCanvas() {
 
       for (let i = 0; i < baseCount; i++) pushStar(false);
       for (let i = 0; i < dawnCount; i++) pushStar(true);
-      // Sort once by color bucket so draw() sets fillStyle at most 4 times per frame
-      list.sort((a, b) => a.colorIdx - b.colorIdx);
-      stars = list;
+
+      // Partition into cached static backdrop stars (Plane 0 + most Plane 1) vs active twinkling/dawn stars
+      const nextStatic: Star[] = [];
+      const nextTwinkle: Star[] = [];
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (!s.isDawn && (s.colorIdx <= 1 || (s.colorIdx === 2 && i % 3 !== 0))) {
+          nextStatic.push(s);
+        } else {
+          nextTwinkle.push(s);
+        }
+      }
+      // Sort once by color bucket so rendering sets fillStyle at most 4 times per pass
+      nextStatic.sort((a, b) => a.colorIdx - b.colorIdx);
+      nextTwinkle.sort((a, b) => a.colorIdx - b.colorIdx);
+      staticStars = nextStatic;
+      twinkleStars = nextTwinkle;
       constellations = buildConstellations(rand);
     }
 
@@ -273,6 +292,34 @@ export function StarryNightCanvas() {
     const DARK_COLOR_HEX = ["#6076a6", "#8ca8d8", "#bdd4f4", "#eaf3ff"];
     const LIGHT_COLOR_HEX = ["#94a3b8", "#64748b", "#3b5998", "#1e3a8a"];
     let isLight = document.documentElement.dataset.theme === "light";
+
+    function rebuildStaticLayer() {
+      if (width <= 0 || height <= 0) return;
+      if (!staticLayerCanvas) {
+        staticLayerCanvas = document.createElement("canvas");
+      }
+      if (staticLayerCanvas.width !== width || staticLayerCanvas.height !== height) {
+        staticLayerCanvas.width = width;
+        staticLayerCanvas.height = height;
+      }
+      const sctx = staticLayerCanvas.getContext("2d", { alpha: true });
+      if (!sctx) return;
+      sctx.clearRect(0, 0, width, height);
+      const colorHex = isLight ? LIGHT_COLOR_HEX : DARK_COLOR_HEX;
+      let lastColorIdx = -1;
+      for (let i = 0; i < staticStars.length; i++) {
+        const s = staticStars[i];
+        const rawAlpha = s.minAlpha + (s.maxAlpha - s.minAlpha) * 0.62;
+        const alpha = isLight ? Math.min(0.46, Math.max(0.16, rawAlpha * 0.52)) : rawAlpha;
+        if (s.colorIdx !== lastColorIdx) {
+          sctx.fillStyle = colorHex[s.colorIdx];
+          lastColorIdx = s.colorIdx;
+        }
+        sctx.globalAlpha = alpha;
+        sctx.fillRect((s.x + 0.5) | 0, (s.y + 0.5) | 0, s.size, s.size);
+      }
+      sctx.globalAlpha = 1;
+    }
 
     function drawCrossGlint(rx: number, ry: number, size: number, alpha: number, tw: number) {
       ctx!.globalAlpha = alpha * (isLight ? 0.24 + 0.16 * tw : 0.32 + 0.22 * tw);
@@ -283,6 +330,10 @@ export function StarryNightCanvas() {
       ctx!.fillRect(rx + mid, ry + size + 0.5, 1, 2.5);
     }
 
+    function tick(ts: number) {
+      draw(ts, false);
+    }
+
     function draw(now: number, force = false) {
       if (!force && (document.hidden || reduced)) {
         rafId = 0;
@@ -290,15 +341,16 @@ export function StarryNightCanvas() {
       }
 
       const scrollY = window.scrollY;
-      if (!force && scrollY >= footerTop) {
+      if (!force && isPausedByScroll(scrollY)) {
         rafId = 0;
         return;
       }
 
       if (!force) {
-        const minInterval = 42;
+        // Gentle ~18 FPS twinkle cadence; throttle to ~15 FPS during active scroll so parallax stays smooth
+        const minInterval = now - lastScrollTs < 140 ? 66 : 55;
         if (now - lastDraw < minInterval) {
-          rafId = requestAnimationFrame((ts) => draw(ts, false));
+          rafId = requestAnimationFrame(tick);
           return;
         }
       }
@@ -311,6 +363,20 @@ export function StarryNightCanvas() {
       pointer.sy += (pointer.ty - pointer.sy) * 0.05;
 
       ctx!.clearRect(0, 0, width, height);
+
+      // 0. Blit pre-rendered static starfield in 1-2 GPU drawImage calls (subtle vertical parallax wrap)
+      if (staticLayerCanvas && height > 0) {
+        let bgY = (scrollOffset * 0.36) % height;
+        if (bgY < 0) bgY += height;
+        const yOff = Math.round(bgY);
+        ctx!.globalAlpha = 1;
+        if (yOff === 0) {
+          ctx!.drawImage(staticLayerCanvas, 0, 0);
+        } else {
+          ctx!.drawImage(staticLayerCanvas, 0, -yOff);
+          ctx!.drawImage(staticLayerCanvas, 0, height - yOff);
+        }
+      }
 
       const rampStart = dlTop - 1.15 * height;
       const rampEnd = dlTop + 0.25 * height;
@@ -351,11 +417,11 @@ export function StarryNightCanvas() {
       }
       ctx!.stroke();
 
-      // 2. Main pre-sorted starfield across 3 parallax depth planes
+      // 2. Active twinkling hero stars + dawn stars (small subset over cached static field)
       let lastColorIdx = -1;
 
-      for (let i = 0; i < stars.length; i++) {
-        const s = stars[i];
+      for (let i = 0; i < twinkleStars.length; i++) {
+        const s = twinkleStars[i];
         if (s.isDawn && !dawnPossible) continue;
 
         const px = s.x + pointer.sx * 10 * s.depth;
@@ -419,7 +485,7 @@ export function StarryNightCanvas() {
       ctx!.globalAlpha = 1;
 
       if (!reduced && !force) {
-        rafId = requestAnimationFrame((ts) => draw(ts, false));
+        rafId = requestAnimationFrame(tick);
       }
     }
 
@@ -434,6 +500,7 @@ export function StarryNightCanvas() {
       ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
       measureDownloadTop();
       buildStars();
+      rebuildStaticLayer();
       draw(performance.now(), true);
     }
 
@@ -443,23 +510,45 @@ export function StarryNightCanvas() {
       pointer.ty = (e.clientY / Math.max(1, height) - 0.5) * -1;
     };
 
+    const scheduleSingleScrollFrame = () => {
+      if (scrollRafId) return;
+      scrollRafId = requestAnimationFrame(() => {
+        scrollRafId = 0;
+        draw(performance.now(), true);
+      });
+    };
+
     const onScroll = () => {
+      lastScrollTs = performance.now();
+      const sy = window.scrollY;
       if (reduced) {
-        if (scrollRafId) return;
-        scrollRafId = requestAnimationFrame(() => {
-          scrollRafId = 0;
-          draw(performance.now(), true);
-        });
+        scheduleSingleScrollFrame();
         return;
       }
-      if (!rafId && !document.hidden && window.scrollY < footerTop) {
-        rafId = requestAnimationFrame((ts) => draw(ts, false));
+      if (isPausedByScroll(sy)) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        // Keep dawn stars rendered behind #download while pausing the continuous twinkle loop
+        if (sy < footerTop) {
+          scheduleSingleScrollFrame();
+        }
+        return;
+      }
+      if (!rafId && !document.hidden) {
+        rafId = requestAnimationFrame(tick);
       }
     };
 
     const onVis = () => {
-      if (!document.hidden && !reduced && !rafId && window.scrollY < footerTop) {
-        rafId = requestAnimationFrame((ts) => draw(ts, false));
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!reduced && !rafId && !isPausedByScroll(window.scrollY)) {
+        rafId = requestAnimationFrame(tick);
       }
     };
 
@@ -469,8 +558,8 @@ export function StarryNightCanvas() {
         cancelAnimationFrame(rafId);
         rafId = 0;
         draw(performance.now(), true);
-      } else if (!rafId && !document.hidden && window.scrollY < footerTop) {
-        rafId = requestAnimationFrame((ts) => draw(ts, false));
+      } else if (!rafId && !document.hidden && !isPausedByScroll(window.scrollY)) {
+        rafId = requestAnimationFrame(tick);
       }
     };
 
@@ -485,8 +574,8 @@ export function StarryNightCanvas() {
       measureDownloadTop();
       if (reduced) {
         draw(performance.now(), true);
-      } else if (!rafId && !document.hidden && window.scrollY < footerTop) {
-        rafId = requestAnimationFrame((ts) => draw(ts, false));
+      } else if (!rafId && !document.hidden && !isPausedByScroll(window.scrollY)) {
+        rafId = requestAnimationFrame(tick);
       }
     }, 600);
 
@@ -499,8 +588,8 @@ export function StarryNightCanvas() {
               measureDownloadTop();
               if (reduced) {
                 draw(performance.now(), true);
-              } else if (!rafId && !document.hidden && window.scrollY < footerTop) {
-                rafId = requestAnimationFrame((ts) => draw(ts, false));
+              } else if (!rafId && !document.hidden && !isPausedByScroll(window.scrollY)) {
+                rafId = requestAnimationFrame(tick);
               }
             }, 150);
           })
@@ -509,6 +598,7 @@ export function StarryNightCanvas() {
 
     const themeObserver = new MutationObserver(() => {
       isLight = document.documentElement.dataset.theme === "light";
+      rebuildStaticLayer();
       draw(performance.now(), true);
     });
     themeObserver.observe(document.documentElement, {
@@ -523,8 +613,8 @@ export function StarryNightCanvas() {
     mq.addEventListener?.("change", onMq);
 
     resize();
-    if (!reduced && window.scrollY < footerTop) {
-      rafId = requestAnimationFrame((ts) => draw(ts, false));
+    if (!reduced && !isPausedByScroll(window.scrollY)) {
+      rafId = requestAnimationFrame(tick);
     }
 
     return () => {

@@ -103,13 +103,7 @@ export function DownloadFinale({
             data-planet-style="bayer-hd"
             aria-hidden="true"
             className="h-full w-full"
-            style={{
-              imageRendering: "pixelated",
-              maskImage:
-                "linear-gradient(to bottom, transparent 0%, rgba(15, 23, 42, 1) 24%, rgba(15, 23, 42, 1) 100%)",
-              WebkitMaskImage:
-                "linear-gradient(to bottom, transparent 0%, rgba(15, 23, 42, 1) 24%, rgba(15, 23, 42, 1) 100%)",
-            }}
+            style={{ imageRendering: "pixelated" }}
           />
         </div>
 

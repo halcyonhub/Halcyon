@@ -1756,25 +1756,57 @@ export function useIdleImagePreload(urls: readonly string[], timeout = 1500) {
   useEffect(() => {
     const pending = urls.filter((u) => !preloadedImages.has(u));
     if (pending.length === 0) return;
-    const warm = () => {
-      for (const url of pending) {
+
+    let cancelled = false;
+    let cursor = 0;
+    let idleId = 0;
+    let timerId = 0;
+
+    const w = window as Window & {
+      requestIdleCallback?: (
+        cb: (deadline?: { timeRemaining?: () => number }) => void,
+        opts?: { timeout: number }
+      ) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled || cursor >= pending.length) return;
+      if (w.requestIdleCallback) {
+        idleId = w.requestIdleCallback(warmSlice, { timeout });
+      } else {
+        timerId = window.setTimeout(() => warmSlice(), delayMs);
+      }
+    };
+
+    const warmSlice = (deadline?: { timeRemaining?: () => number }) => {
+      idleId = 0;
+      timerId = 0;
+      if (cancelled) return;
+      // Stagger 2-3 images per idle slice so main thread & decoder never spike on load
+      let decodedInSlice = 0;
+      const maxPerSlice = deadline?.timeRemaining && deadline.timeRemaining() > 10 ? 3 : 2;
+      while (cursor < pending.length && decodedInSlice < maxPerSlice) {
+        const url = pending[cursor++];
         if (preloadedImages.has(url)) continue;
         preloadedImages.add(url);
+        decodedInSlice++;
         const img = new Image();
         img.decoding = "async";
         img.src = url;
         img.decode?.().catch(() => {});
       }
+      if (cursor < pending.length) {
+        timerId = window.setTimeout(() => scheduleNext(140), 90);
+      }
     };
-    const w = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
+
+    scheduleNext(450);
+
+    return () => {
+      cancelled = true;
+      if (idleId) w.cancelIdleCallback?.(idleId);
+      if (timerId) window.clearTimeout(timerId);
     };
-    if (w.requestIdleCallback) {
-      const id = w.requestIdleCallback(warm, { timeout });
-      return () => w.cancelIdleCallback?.(id);
-    }
-    const t = window.setTimeout(warm, 500);
-    return () => window.clearTimeout(t);
   }, [urls, timeout]);
 }

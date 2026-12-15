@@ -196,14 +196,24 @@ export function mountBayerPlanetCanvas(
       let bottomFade = 1;
       if (isHd) {
         const ny = gy / gh;
+        // Bake top 24% fade directly into Bayer dither luminance (eliminates CSS mask-image compositor pass)
+        if (ny < 0.24) {
+          const u = ny / 0.24;
+          bottomFade *= u * u * (3 - 2 * u);
+        }
         if (ny > 0.84) {
           const u = (ny - 0.84) / 0.16;
-          bottomFade = Math.max(0, 1 - u * u * (3 - 2 * u));
+          bottomFade *= Math.max(0, 1 - u * u * (3 - 2 * u));
         }
         if (bottomFade <= 0.008) continue;
       } else {
-        const u = Math.max(0, Math.min(1, (gh - 1 - gy) / fadeRows));
-        bottomFade = u * u * (3 - 2 * u);
+        const ny = gy / gh;
+        const uBot = Math.max(0, Math.min(1, (gh - 1 - gy) / fadeRows));
+        bottomFade = uBot * uBot * (3 - 2 * uBot);
+        if (ny < 0.26) {
+          const uTop = ny / 0.26;
+          bottomFade *= uTop * uTop * (3 - 2 * uTop);
+        }
         if (bottomFade <= 0.005) continue;
       }
 
@@ -369,6 +379,10 @@ export function mountBayerPlanetCanvas(
     cellBayer = Float32Array.from(bayL);
   }
 
+  const tickHorizon = (ts: number) => {
+    drawHorizon(ts, false);
+  };
+
   function drawHorizon(now: number, forceOnce = false) {
     if (!imgData || !data32 || !ctx || disposed) return;
     if (!forceOnce && (!inView || document.hidden || prefersReducedMotion)) {
@@ -377,7 +391,7 @@ export function mountBayerPlanetCanvas(
     }
     const minInterval = isHd ? 50 : 33;
     if (!forceOnce && now - lastDraw < minInterval) {
-      rafId = requestAnimationFrame((ts) => drawHorizon(ts, false));
+      rafId = requestAnimationFrame(tickHorizon);
       return;
     }
     lastDraw = now;
@@ -510,7 +524,7 @@ export function mountBayerPlanetCanvas(
     ctx.putImageData(imgData, 0, 0);
 
     if (!forceOnce && inView && !document.hidden && !prefersReducedMotion) {
-      rafId = requestAnimationFrame((ts) => drawHorizon(ts, false));
+      rafId = requestAnimationFrame(tickHorizon);
     } else {
       rafId = 0;
     }
@@ -535,7 +549,7 @@ export function mountBayerPlanetCanvas(
 
   function maybeStart() {
     if (gw > 0 && inView && !document.hidden && !prefersReducedMotion && !disposed) {
-      if (!rafId) rafId = requestAnimationFrame((ts) => drawHorizon(ts, false));
+      if (!rafId) rafId = requestAnimationFrame(tickHorizon);
     } else if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = 0;
@@ -569,7 +583,7 @@ export function mountBayerPlanetCanvas(
               rafId = 0;
             }
           },
-          { rootMargin: "600px 0px" }
+          { rootMargin: "120px 0px" }
         )
       : null;
 

@@ -72,6 +72,10 @@
   animation: heroOrbitFloat var(--orbit-dur, 8s) ease-in-out var(--orbit-delay, 0s) infinite;
 }
 
+[data-hero-offscreen="true"] .hero-orbit-float {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hero-orbit-float {
     animation: none !important;

@@ -19,6 +19,7 @@ import { DownloadFinale } from "./components/DownloadFinale";
 
 const MemoStarryNightCanvas = memo(StarryNightCanvas);
 const MemoGlobalAsciiAurora = memo(GlobalAsciiAurora);
+const MemoObservatoryHero = memo(ObservatoryHero);
 const MemoGamesShowcase = memo(GamesShowcase);
 const MemoOvernightChapters = memo(OvernightChapters);
 const MemoHubAndLedgerChapter = memo(HubAndLedgerChapter);
@@ -48,7 +49,9 @@ export function AppV2() {
 
   useEffect(() => {
     let scrollTick = 0;
+    let settleTimer = 0;
     let maxScrollCache = 1;
+    let lastWrittenProgress = -1;
     let chapterTops: Array<{ id: ObservatoryChapterId; top: number }> = [];
 
     // Cache chapter offsetTops on mount + ResizeObserver so scroll never triggers layout reads
@@ -65,8 +68,7 @@ export function AppV2() {
       chapterTops = nextTops;
     };
 
-    const syncScrollState = () => {
-      scrollTick = 0;
+    const syncScrollState = (forceProgress = false) => {
       const y = window.scrollY;
       const progress = Math.max(0, Math.min(1, y / maxScrollCache));
 
@@ -81,27 +83,48 @@ export function AppV2() {
         nextChapter = "finale";
       }
 
+      const chapterChanged = nextChapter !== chapterRef.current;
       const mainEl = mainRef.current;
       if (mainEl) {
-        const pStr = progress.toFixed(3);
-        if (mainEl.dataset.sceneProgress !== pStr) {
-          mainEl.dataset.sceneProgress = pStr;
+        const shouldWriteProgress =
+          forceProgress ||
+          lastWrittenProgress < 0 ||
+          chapterChanged ||
+          Math.abs(progress - lastWrittenProgress) >= 0.02 ||
+          (progress <= 0.001 && lastWrittenProgress > 0) ||
+          (progress >= 0.999 && lastWrittenProgress < 1);
+        if (shouldWriteProgress) {
+          lastWrittenProgress = progress;
+          const pStr = progress.toFixed(3);
+          if (mainEl.dataset.sceneProgress !== pStr) {
+            mainEl.dataset.sceneProgress = pStr;
+          }
         }
         if (mainEl.dataset.sceneChapter !== nextChapter) {
           mainEl.dataset.sceneChapter = nextChapter;
         }
       }
 
-      if (nextChapter !== chapterRef.current) {
+      if (chapterChanged) {
         chapterRef.current = nextChapter;
         setActiveChapter(nextChapter);
       }
     };
 
+    const runRafSync = () => {
+      scrollTick = 0;
+      syncScrollState(false);
+    };
+
     const scheduleSync = () => {
       if (!scrollTick) {
-        scrollTick = requestAnimationFrame(syncScrollState);
+        scrollTick = requestAnimationFrame(runRafSync);
       }
+      window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = 0;
+        syncScrollState(true);
+      }, 120);
     };
 
     const onResizeMeasure = () => {
@@ -114,7 +137,7 @@ export function AppV2() {
     if (mainRef.current) ro?.observe(mainRef.current);
 
     measureLayout();
-    syncScrollState();
+    syncScrollState(true);
     window.addEventListener("scroll", scheduleSync, { passive: true });
     window.addEventListener("resize", onResizeMeasure, { passive: true });
 
@@ -123,6 +146,7 @@ export function AppV2() {
       window.removeEventListener("scroll", scheduleSync);
       window.removeEventListener("resize", onResizeMeasure);
       if (scrollTick) cancelAnimationFrame(scrollTick);
+      window.clearTimeout(settleTimer);
     };
   }, []);
 
@@ -194,7 +218,7 @@ export function AppV2() {
           >
             {/* Chapter 0: Open-Sky Aurora Hero + Live Halcyon Desktop Showcase */}
             <SectionBoundary label="Hero showcase">
-              <ObservatoryHero
+              <MemoObservatoryHero
                 downloadUrl={downloadUrl}
                 exeSize={exeSize}
                 msiUrl={msiUrl}

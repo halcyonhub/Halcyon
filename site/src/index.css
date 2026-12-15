@@ -757,7 +757,6 @@ h2,
   border-radius: 9999px;
   background-color: var(--switch-thumb-off);
   transform: translate3d(0, 0, 0);
-  will-change: transform;
   transition:
     transform 300ms cubic-bezier(0.32, 1.42, 0.62, 1),
     width 170ms var(--ease-out),
@@ -824,7 +823,6 @@ h2,
   width: 100%;
   transform-origin: left center;
   transform: scaleX(0);
-  will-change: transform;
   pointer-events: none;
 }
 
@@ -847,7 +845,6 @@ h2,
   left: 28px;
   border-radius: 9999px;
   background: var(--goo-knob-bg);
-  will-change: transform;
 }
 
 .halcyon-goo-knob {
@@ -880,7 +877,6 @@ h2,
   font-variant-numeric: tabular-nums;
   pointer-events: none;
   opacity: 0;
-  will-change: transform, opacity;
 }
 
 .halcyon-goo-handle {
@@ -892,7 +888,6 @@ h2,
   margin: -14px 0 0 -14px;
   border-radius: 9999px;
   outline: none;
-  will-change: transform;
 }
 
 .halcyon-goo-handle::before {

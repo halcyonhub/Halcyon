@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { HeroAppShowcase, type HeroAppViewId } from "@site/components/HeroAppShowcase";
 import { TactileDownloadButton } from "@site/components/ui/Primitives";
@@ -122,9 +122,30 @@ export function ObservatoryHero({
 }: ObservatoryHeroProps) {
   const [activeView, setActiveView] = useState<HeroAppViewId>("overview");
   const reducedMotion = Boolean(useReducedMotion());
+  const sectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        const visible = Boolean(entry?.isIntersecting);
+        if (visible) {
+          delete el.dataset.heroOffscreen;
+        } else {
+          el.dataset.heroOffscreen = "true";
+        }
+      },
+      { threshold: 0 }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
 
   return (
     <section
+      ref={sectionRef}
       id="top"
       aria-labelledby="obs-hero-heading"
       className="relative z-10 overflow-hidden"
@@ -138,7 +159,7 @@ export function ObservatoryHero({
           {ORBIT_MEDALLIONS.map((item) => (
             <div
               key={item.id}
-              className={`hero-orbit-float absolute rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/55 p-1.5 backdrop-blur-sm shadow-[var(--hero-medallion-shadow)] ${item.posClass}`}
+              className={`hero-orbit-float absolute rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]/92 p-1.5 shadow-[var(--hero-medallion-shadow)] ${item.posClass}`}
               style={
                 {
                   width: item.size,

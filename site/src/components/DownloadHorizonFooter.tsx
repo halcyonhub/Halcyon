@@ -95,12 +95,7 @@ export function DownloadHorizonFooter({
             id="horizon-canvas"
             aria-hidden="true"
             className="h-full w-full"
-            style={{
-              imageRendering: "pixelated",
-              maskImage: "linear-gradient(to bottom, transparent 0%, #090b10 26%, #090b10 100%)",
-              WebkitMaskImage:
-                "linear-gradient(to bottom, transparent 0%, #090b10 26%, #090b10 100%)",
-            }}
+            style={{ imageRendering: "pixelated" }}
           />
         </motion.div>
 

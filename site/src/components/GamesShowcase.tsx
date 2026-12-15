@@ -329,9 +329,17 @@ export function GamesShowcase({
       delete viewport.dataset.cardHover;
     };
 
+    const setTrackPromoted = (active: boolean) => {
+      const next = active ? "transform" : "";
+      if (track.style.willChange !== next) {
+        track.style.willChange = next;
+      }
+    };
+
     const tick = (now: number) => {
       if (!inView || document.hidden || reduced || dragging) {
         rafId = 0;
+        if (!dragging) setTrackPromoted(false);
         return;
       }
       const dt = Math.min(0.033, Math.max(0.001, (now - lastTs) / 1000));
@@ -357,13 +365,14 @@ export function GamesShowcase({
       if ((hovered || pointerDown) && !stepping && Math.abs(velocity) < 0.08) {
         velocity = 0;
         rafId = 0;
+        setTrackPromoted(false);
         return;
       }
 
       offset -= velocity * dt;
       wrapOffset();
       trackOffsetRef.current = offset;
-      track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
+      track.style.transform = `translate3d(${offset}px, 0, 0)`;
 
       rafId = requestAnimationFrame(tick);
     };
@@ -373,6 +382,7 @@ export function GamesShowcase({
         if ((hovered || pointerDown) && Math.abs(velocity) < 0.08 && Math.abs(pendingStep) < 0.25) {
           return;
         }
+        setTrackPromoted(true);
         lastTs = performance.now();
         rafId = requestAnimationFrame(tick);
       }
@@ -392,7 +402,7 @@ export function GamesShowcase({
         offset -= dir * stepPx;
         wrapOffset();
         trackOffsetRef.current = offset;
-        track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
+        track.style.transform = `translate3d(${offset}px, 0, 0)`;
         return;
       }
       pendingStep -= dir * stepPx;
@@ -401,8 +411,10 @@ export function GamesShowcase({
 
     const onWindowScroll = () => {
       lastScrollTs = performance.now();
-      clearCardHover();
-      startLoop();
+      if (hovered || viewport.dataset.cardHover) {
+        clearCardHover();
+        startLoop();
+      }
     };
 
     const onViewportPointerMove = (e: PointerEvent) => {
@@ -471,8 +483,10 @@ export function GamesShowcase({
         startLoop();
       } else {
         lastScrollTs = performance.now();
-        clearCardHover();
-        startLoop();
+        if (hovered || viewport.dataset.cardHover) {
+          clearCardHover();
+          startLoop();
+        }
       }
     };
 
@@ -504,6 +518,7 @@ export function GamesShowcase({
           didDragRef.current = true;
           dragLastX = e.clientX;
           dragLastTs = now;
+          setTrackPromoted(true);
           if (e.pointerType === "mouse") {
             track.style.cursor = "grabbing";
           }
@@ -520,7 +535,7 @@ export function GamesShowcase({
       dragVel = dragVel * 0.4 + instantVel * 0.6;
       wrapOffset();
       trackOffsetRef.current = offset;
-      track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
+      track.style.transform = `translate3d(${offset}px, 0, 0)`;
     };
 
     const onPointerEnd = (e: PointerEvent) => {
@@ -534,6 +549,7 @@ export function GamesShowcase({
         velocity = Math.max(-460, Math.min(460, dragVel));
       }
       startLoop();
+      if (!rafId) setTrackPromoted(false);
     };
 
     const ro = new ResizeObserver(() => {
@@ -545,7 +561,7 @@ export function GamesShowcase({
           offset = computeInitialOffset(setWidth, window.innerWidth);
           wrapOffset();
           trackOffsetRef.current = offset;
-          track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
+          track.style.transform = `translate3d(${offset}px, 0, 0)`;
         } else {
           wrapOffset();
         }
@@ -555,8 +571,17 @@ export function GamesShowcase({
 
     const io = new IntersectionObserver(
       (entries) => {
-        inView = Boolean(entries[0]?.isIntersecting);
-        if (inView) startLoop();
+        const entry = entries[entries.length - 1];
+        inView = Boolean(entry?.isIntersecting);
+        if (inView) {
+          startLoop();
+        } else {
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          if (!dragging) setTrackPromoted(false);
+        }
       },
       { threshold: 0.08 }
     );
@@ -571,13 +596,39 @@ export function GamesShowcase({
         offset = 0;
         trackOffsetRef.current = 0;
         track.style.transform = "none";
+        setTrackPromoted(false);
       } else {
         startLoop();
       }
     };
 
+    const resetPointerDrag = () => {
+      if (!pointerDown && !dragging && activePointerId === -1 && !track.style.cursor) return;
+      pointerDown = false;
+      dragging = false;
+      activePointerId = -1;
+      dragVel = 0;
+      didDragRef.current = false;
+      track.style.cursor = "";
+    };
+
     const onVis = () => {
-      if (!document.hidden) startLoop();
+      if (document.hidden) {
+        resetPointerDrag();
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        setTrackPromoted(false);
+      } else {
+        startLoop();
+      }
+    };
+
+    const onWindowBlur = () => {
+      resetPointerDrag();
+      startLoop();
+      if (!rafId) setTrackPromoted(false);
     };
 
     viewport.addEventListener("pointermove", onViewportPointerMove, { passive: true, capture: true });
@@ -590,6 +641,7 @@ export function GamesShowcase({
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerup", onPointerEnd, { passive: true });
     window.addEventListener("pointercancel", onPointerEnd, { passive: true });
+    window.addEventListener("blur", onWindowBlur);
     document.addEventListener("visibilitychange", onVis);
     mq.addEventListener?.("change", onMq);
 
@@ -609,7 +661,7 @@ export function GamesShowcase({
         offset = computeInitialOffset(setWidth, w);
         wrapOffset();
         trackOffsetRef.current = offset;
-        track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
+        track.style.transform = `translate3d(${offset}px, 0, 0)`;
       }
       startLoop();
     };
@@ -624,12 +676,13 @@ export function GamesShowcase({
       offset = computeInitialOffset(setWidth, lastViewportWidth);
       wrapOffset();
       trackOffsetRef.current = offset;
-      track.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
+      track.style.transform = `translate3d(${offset}px, 0, 0)`;
     }
 
     return () => {
       stepMarqueeRef.current = null;
       cancelAnimationFrame(rafId);
+      setTrackPromoted(false);
       clearCardHover();
       ro.disconnect();
       io.disconnect();
@@ -643,6 +696,7 @@ export function GamesShowcase({
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerEnd);
       window.removeEventListener("pointercancel", onPointerEnd);
+      window.removeEventListener("blur", onWindowBlur);
       window.removeEventListener("resize", onResizeReset);
       document.removeEventListener("visibilitychange", onVis);
       mq.removeEventListener?.("change", onMq);
@@ -720,7 +774,7 @@ export function GamesShowcase({
       >
         <div
           ref={trackRef}
-          className="flex w-max cursor-grab will-change-transform [backface-visibility:hidden]"
+          className="flex w-max cursor-grab [backface-visibility:hidden]"
         >
           {LOOP_SETS.map((setIdx) => (
             <div
