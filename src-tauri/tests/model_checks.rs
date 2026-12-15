@@ -784,9 +784,8 @@ fn ui_state_backoff_property_can_fail() {
 #[cfg(kani)]
 mod kani_proofs {
     use halcyon_lib::game_updater::kuro::chunk_len_checked;
-    use halcyon_lib::game_updater::safe_join_checked;
+    use halcyon_lib::game_updater::validate_rel_path;
     use halcyon_lib::runner::scale_phase_ratio;
-    use std::path::{Component, Path};
 
     /// Band-clamping and monotonicity over bounded `done`/`total` so CBMC bit-blasts 8-bit
     /// multiply/divide instead of two unconstrained 128-bit symbolic divisions.
@@ -828,15 +827,40 @@ mod kani_proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(10)]
+    #[kani::unwind(6)]
     fn safe_join_stays_under_root() {
         let bytes: [u8; 4] = kani::any();
         kani::assume(bytes.iter().all(|b| b.is_ascii()));
         let raw = std::str::from_utf8(&bytes).unwrap();
-        let root = Path::new("R");
-        if let Ok(p) = safe_join_checked(root, raw) {
-            assert!(p.starts_with(root));
-            assert!(p.components().all(|c| !matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))));
+        let mut emitted = 0usize;
+        if let Ok(depth) = validate_rel_path(raw, |seg| {
+            let b = seg.as_bytes();
+            assert!(!b.is_empty() && b != b"." && b != b"..");
+            assert!(!b.iter().any(|&c| {
+                c < 0x20 || matches!(c, b'/' | b'\\' | b':' | b'<' | b'>' | b'"' | b'|' | b'?' | b'*')
+            }));
+            assert!(!seg.ends_with('.') && !seg.ends_with(' '));
+            let mut stem_end = 0;
+            while stem_end < b.len() && b[stem_end] != b'.' {
+                stem_end += 1;
+            }
+            while stem_end > 0 && (b[stem_end - 1] == b' ' || b[stem_end - 1] == b'.') {
+                stem_end -= 1;
+            }
+            let stem = &b[..stem_end];
+            if stem.len() == 3 {
+                let u = [
+                    stem[0].to_ascii_uppercase(),
+                    stem[1].to_ascii_uppercase(),
+                    stem[2].to_ascii_uppercase(),
+                ];
+                assert!(!matches!(&u, b"CON" | b"PRN" | b"AUX" | b"NUL"));
+            }
+            emitted += 1;
+        }) {
+            assert!(depth >= 1 && depth == emitted);
+            let trimmed = raw.trim_ascii();
+            assert!(!trimmed.starts_with('/') && !trimmed.starts_with('\\'));
         }
     }
 

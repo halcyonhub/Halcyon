@@ -140,7 +140,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [kani-changes]
     if: needs.kani-changes.outputs.should_run == 'true'
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -285,7 +285,7 @@ jobs:
     name: Notify OpenBot on CI Failure
     runs-on: ubuntu-latest
     needs: [frontend, rust-backend, kani-proofs, security-guardrails]
-    if: always() && contains(needs.*.result, 'failure') && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - name: Send signed failure webhook to OpenBot
         env:
