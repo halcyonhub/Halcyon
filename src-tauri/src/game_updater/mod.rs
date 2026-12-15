@@ -1567,18 +1567,50 @@ mod safe_path {
         }
     }
 
-    /// DOS device names Windows resolves to devices in any directory, with or without an extension.
-    const WINDOWS_RESERVED_NAMES: &[&str] = &[
-        "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5",
-        "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4",
-        "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
-    ];
+    /// Pure error kind for [`safe_join_checked`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SafePathError {
+        Empty,
+        Unsafe,
+    }
 
-    /// `true` when `part` (one path segment) names a Windows device such as `NUL`, `com1.bin` or
-    /// `Aux .txt` (the stem before the first `.`, trailing spaces/dots ignored, case-insensitive).
+    /// `true` when `part` (one path segment) names a Windows DOS device such as `NUL`, `com1.bin`
+    /// or `Aux .txt` (the stem before the first `.`, trailing spaces/dots ignored, case-insensitive).
+    /// Covers `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0`–`COM9`, `COM¹`–`COM³`,
+    /// `LPT0`–`LPT9`, and `LPT¹`–`LPT³` without scanning a table.
     fn is_windows_reserved_name(part: &str) -> bool {
         let stem = part.split('.').next().unwrap_or(part).trim_end_matches([' ', '.']);
-        WINDOWS_RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(stem))
+        let b = stem.as_bytes();
+        match b.len() {
+            3 => {
+                let u = [
+                    b[0].to_ascii_uppercase(),
+                    b[1].to_ascii_uppercase(),
+                    b[2].to_ascii_uppercase(),
+                ];
+                matches!(&u, b"CON" | b"PRN" | b"AUX" | b"NUL")
+            }
+            4 => {
+                let p = [
+                    b[0].to_ascii_uppercase(),
+                    b[1].to_ascii_uppercase(),
+                    b[2].to_ascii_uppercase(),
+                ];
+                matches!(&p, b"COM" | b"LPT") && b[3].is_ascii_digit()
+            }
+            5 => {
+                let p = [
+                    b[0].to_ascii_uppercase(),
+                    b[1].to_ascii_uppercase(),
+                    b[2].to_ascii_uppercase(),
+                ];
+                matches!(&p, b"COM" | b"LPT")
+                    && matches!(&b[3..5], b"\xC2\xB9" | b"\xC2\xB2" | b"\xC2\xB3")
+            }
+            6 => stem.eq_ignore_ascii_case("CONIN$"),
+            7 => stem.eq_ignore_ascii_case("CONOUT$"),
+            _ => false,
+        }
     }
 
     /// Validate a single path segment taken from an untrusted string.
@@ -1596,35 +1628,42 @@ mod safe_path {
             || is_windows_reserved_name(part))
     }
 
-    /// Join a manifest-relative path onto `root`, rejecting traversal (`..`, with `/` or `\`
-    /// separators), absolute and UNC paths, drive prefixes / alternate data streams, Windows device
-    /// names (`CON`, `NUL.txt`, `com1`…), trailing-dot/space aliases, invalid characters and empty
-    /// paths.
-    pub fn safe_join(root: &Path, rel: &str) -> Result<SafeRelPath, String> {
+    /// Core path validator behind [`safe_join`], returning a structured error without formatting.
+    pub fn safe_join_checked(root: &Path, rel: &str) -> Result<SafeRelPath, SafePathError> {
         let trimmed = rel.trim();
         if trimmed.is_empty() {
-            return Err("Empty manifest path".to_string());
+            return Err(SafePathError::Empty);
         }
-        let normalized = trimmed.replace('\\', "/");
-        if normalized.starts_with('/') {
-            return Err(format!("Rejected unsafe manifest path: {rel}"));
+        if trimmed.starts_with(['/', '\\']) {
+            return Err(SafePathError::Unsafe);
         }
         let mut out = root.to_path_buf();
         let mut depth = 0usize;
-        for part in normalized.split('/') {
+        for part in trimmed.split(['/', '\\']) {
             if part.is_empty() || part == "." {
                 continue;
             }
             if !validate_segment(part) {
-                return Err(format!("Rejected unsafe manifest path: {rel}"));
+                return Err(SafePathError::Unsafe);
             }
             out.push(part);
             depth += 1;
         }
         if depth == 0 {
-            return Err(format!("Rejected unsafe manifest path: {rel}"));
+            return Err(SafePathError::Unsafe);
         }
         Ok(SafeRelPath(out))
+    }
+
+    /// Join a manifest-relative path onto `root`, rejecting traversal (`..`, with `/` or `\`
+    /// separators), absolute and UNC paths, drive prefixes / alternate data streams, Windows device
+    /// names (`CON`, `NUL.txt`, `com1`…), trailing-dot/space aliases, invalid characters and empty
+    /// paths.
+    pub fn safe_join(root: &Path, rel: &str) -> Result<SafeRelPath, String> {
+        safe_join_checked(root, rel).map_err(|err| match err {
+            SafePathError::Empty => "Empty manifest path".to_string(),
+            SafePathError::Unsafe => format!("Rejected unsafe manifest path: {rel}"),
+        })
     }
 
     /// Join a single untrusted file name (CDN chunk name, package part name) onto `root`.
@@ -1638,7 +1677,7 @@ mod safe_path {
     }
 }
 
-pub use safe_path::{safe_join, safe_join_leaf, SafeRelPath};
+pub use safe_path::{safe_join, safe_join_checked, safe_join_leaf, SafePathError, SafeRelPath};
 
 pub fn md5_hex(bytes: &[u8]) -> String {
     format!("{:x}", md5::compute(bytes))

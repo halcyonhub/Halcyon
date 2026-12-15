@@ -783,44 +783,80 @@ fn ui_state_backoff_property_can_fail() {
 
 #[cfg(kani)]
 mod kani_proofs {
-    use halcyon_lib::game_updater::kuro::{chunk_len, KuroChunk};
-    use halcyon_lib::game_updater::safe_join;
+    use halcyon_lib::game_updater::kuro::chunk_len_checked;
+    use halcyon_lib::game_updater::safe_join_checked;
     use halcyon_lib::runner::scale_phase_ratio;
     use std::path::{Component, Path};
 
+    /// Band-clamping and monotonicity over bounded `done`/`total` so CBMC bit-blasts 8-bit
+    /// multiply/divide instead of two unconstrained 128-bit symbolic divisions.
     #[kani::proof]
     fn scale_phase_ratio_stays_in_band() {
-        let (done, total, start, end): (u64, u64, u8, u8) = (kani::any(), kani::any(), kani::any(), kani::any());
-        let r = scale_phase_ratio(done, total, start, end);
+        let done: u8 = kani::any();
+        let total: u8 = kani::any();
+        let start: u8 = kani::any();
+        let end: u8 = kani::any();
+        let r = scale_phase_ratio(u64::from(done), u64::from(total), start, end);
         assert!(r <= 100);
         if total > 0 && end > start {
             assert!(r >= start.min(100) && r <= end.min(100));
-            let done2: u64 = kani::any();
+            let done2: u8 = kani::any();
             kani::assume(done2 >= done);
-            assert!(scale_phase_ratio(done2, total, start, end) >= r);
+            assert!(scale_phase_ratio(u64::from(done2), u64::from(total), start, end) >= r);
         }
     }
 
+    /// Overflow-freedom and band bounds at extreme `u64` boundaries for all `(start, end)`.
     #[kani::proof]
-    #[kani::unwind(8)]
+    fn scale_phase_ratio_u64_boundaries_no_overflow() {
+        fn check_pair(done: u64, total: u64, start: u8, end: u8) {
+            let r = scale_phase_ratio(done, total, start, end);
+            assert!(r <= 100);
+            if total > 0 && end > start {
+                assert!(r >= start.min(100) && r <= end.min(100));
+            }
+        }
+
+        let start: u8 = kani::any();
+        let end: u8 = kani::any();
+        check_pair(0, 0, start, end);
+        check_pair(u64::MAX, 0, start, end);
+        check_pair(0, u64::MAX, start, end);
+        check_pair(u64::MAX - 1, u64::MAX, start, end);
+        check_pair(u64::MAX, u64::MAX, start, end);
+        check_pair(u64::MAX, u64::MAX - 1, start, end);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
     fn safe_join_stays_under_root() {
         let bytes: [u8; 4] = kani::any();
         kani::assume(bytes.iter().all(|b| b.is_ascii()));
         let raw = std::str::from_utf8(&bytes).unwrap();
         let root = Path::new("R");
-        if let Ok(p) = safe_join(root, raw) {
+        if let Ok(p) = safe_join_checked(root, raw) {
             assert!(p.starts_with(root));
             assert!(p.components().all(|c| !matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))));
         }
     }
 
+    /// Full 64-bit proof over `chunk_len_checked` (the allocation-free core of `chunk_len`,
+    /// avoiding `format!` / `u64::fmt` loops on the `Err` path that hang CBMC).
     #[kani::proof]
     fn chunk_len_has_no_overflow() {
-        let c = KuroChunk { start: kani::any(), end: kani::any(), md5: String::new() };
+        let start: u64 = kani::any();
+        let end: u64 = kani::any();
         let size: u64 = kani::any();
-        if let Ok(len) = chunk_len(&c, size) {
-            assert!(len >= 1);
-            assert!(c.start.checked_add(len).is_some_and(|e| e <= size));
+        match chunk_len_checked(start, end, size) {
+            Ok(len) => {
+                assert!(len >= 1);
+                assert!(start <= end);
+                assert!(end < size);
+                assert!(start.checked_add(len).is_some_and(|e| e <= size));
+            }
+            Err(_) => {
+                assert!(start > end || end >= size);
+            }
         }
     }
 }
