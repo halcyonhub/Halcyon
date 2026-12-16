@@ -7072,12 +7072,12 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.3";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.4";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Arknights PC Client (6/6 Verified):** Added automatic MAA v6 `platform_diff/PC` HUD template overlays (Home, Theme Switch, Combat, Base, Auto Recruit, Credit Store / Visit Friends, and Collect Rewards) with `maskRange` preservation and automatic upstream step-back — leaving stock MAA files untouched.
-- **MAA Runner & Diagnostics (v19):** Fixed `CloseDown` `TaskChainStopped` false-aborting completed runs, added fail-fast `gui.log` `LinkStart` error detection, disabled unintended `UserDataUpdateTask` scans by default, and protected unrelated Android emulators during PC-mode cleanup.
-- **Arknights PC Display & Scale Safety:** Temporarily enforces `1280×720 Windowed` and `uiScaler: 0.0` (100% UI scale) during Arknights PC bot runs to avoid 1080p multi-monitor clamping, then restores your personal settings afterward."#;
+- **HoYoPlay `ldiff` Delta Patching:** Genshin Impact, Honkai: Star Rail, and Zenless Zone Zero updates and pre-downloads now use HoYoPlay’s `getPatchBuild` binary delta packs (`ldiff` + pure-Rust streaming HDiffPatch), shrinking typical patch downloads by 2–5× and cutting CDN requests by ~200× (with automatic chunk fallback when needed).
+- **HTTP/2 Pooled Game Updater:** Upgraded the built-in game updater transport from HTTP/1.1 to pooled HTTP/2 over TLS 1.3 with Range-resume, inline MD5 verification, and instant cancel responsiveness — speeding up HoYo games, Wuthering Waves, and Endfield alike.
+- **Faster Chunk Installs & Repairs:** Fixed `getBuild` chunk downloads to skip guaranteed-miss local disk reads, separate local reuse from network workers, accurately report network download sizes, cache read handles, and use NTFS sparse staging on Windows to eliminate zero-fill stalls."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
