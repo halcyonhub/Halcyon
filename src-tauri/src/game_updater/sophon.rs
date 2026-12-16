@@ -20,13 +20,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::sophon_patch;
 use super::verifier::{ManifestFile, RepairFn, VerifyTarget};
 use super::{
     commit_staged, de_u64_lenient, fetch_bytes, fetch_bytes_into, format_bytes, md5_file_checked,
     md5_hex, md5_range_into, parallel_for, parallel_for_with_state, read_ini,
-    remove_dir_all_if_exists, remove_file_if_exists, safe_join, safe_join_leaf, staging_path,
-    update_ini_key, version_cmp, write_all_at, GameUpdateInfo, HashCache, JobCtl, SafeRelPath,
-    CANCELLED,
+    remove_dir_all_if_exists, remove_file_if_exists, safe_join, safe_join_leaf, set_file_sparse,
+    staging_path, update_ini_key, version_cmp, write_all_at, GameUpdateInfo, HashCache, JobCtl,
+    SafeRelPath, CANCELLED,
 };
 
 /* ===========================
@@ -365,7 +366,7 @@ pub fn detect_voice_packs(def: &SophonGameDef, root: &Path) -> Vec<String> {
 }
 
 /// Split an audio matching field (`ja-jp` / `ja-jp-10101`) into (lang, resource suffix).
-fn split_audio_field(field: &str) -> Option<(&str, &str)> {
+pub(super) fn split_audio_field(field: &str) -> Option<(&str, &str)> {
     let b = field.as_bytes();
     if b.len() >= 5
         && b[2] == b'-'
@@ -404,7 +405,7 @@ pub fn parse_branches(body: &str, game_api_id: &str) -> Result<GameBranchEntry, 
         .ok_or_else(|| "Game branch not found in getGameBranches response".to_string())
 }
 
-fn fetch_build(region: Region, branch: &BranchInfo, tag: Option<&str>) -> Result<BuildData, String> {
+pub(super) fn fetch_build(region: Region, branch: &BranchInfo, tag: Option<&str>) -> Result<BuildData, String> {
     let body = super::api_get_text(&build_url(region, branch, tag))?;
     let env: ApiEnvelope<BuildData> =
         serde_json::from_str(&body).map_err(|e| format!("Invalid getBuild response: {e}"))?;
@@ -414,7 +415,7 @@ fn fetch_build(region: Region, branch: &BranchInfo, tag: Option<&str>) -> Result
     env.data.ok_or_else(|| "getBuild returned no data".to_string())
 }
 
-fn join_url(prefix: &str, name: &str, suffix: &str) -> String {
+pub(super) fn join_url(prefix: &str, name: &str, suffix: &str) -> String {
     format!("{}/{}{}", prefix.trim_end_matches('/'), name, suffix)
 }
 
@@ -440,7 +441,7 @@ pub struct LoadedManifest {
 
 /// Fetch manifests for every category that could be selected (skipping audio for
 /// languages that are not wanted), in parallel.
-fn load_manifests(ctl: &JobCtl, build: &BuildData, langs: &[String]) -> Result<Vec<LoadedManifest>, String> {
+pub(super) fn load_manifests(ctl: &JobCtl, build: &BuildData, langs: &[String]) -> Result<Vec<LoadedManifest>, String> {
     let wanted: Vec<&BuildManifest> = build
         .manifests
         .iter()
@@ -534,7 +535,7 @@ fn local_install(def: &SophonGameDef, exe: Option<&Path>) -> Option<LocalInstall
     Some(LocalInstall { root, ini, installed, region, voices })
 }
 
-fn predownload_marker(root: &Path) -> PathBuf {
+pub(super) fn predownload_marker(root: &Path) -> PathBuf {
     root.join(".halcyon_predownload").join("tag.json")
 }
 
@@ -588,10 +589,25 @@ pub fn check(game_id: &str, exe: Option<&Path>) -> Result<GameUpdateInfo, String
             info.supports_native_update = true;
             info.supports_verify = true;
             if info.update_available {
-                info.status_note = Some(format!(
-                    "{installed} → {} (only changed chunks are downloaded; exact size is computed when the update starts)",
-                    main.tag
-                ));
+                if let Some((dl, unp)) =
+                    sophon_patch::estimate_patch_sizes(local.region, main, installed, &local.voices)
+                {
+                    if dl > 0 {
+                        info.download_bytes = dl;
+                        info.unpacked_bytes = unp;
+                        info.status_note = Some(format!(
+                            "{installed} → {} ({} differential patch)",
+                            main.tag,
+                            format_bytes(dl)
+                        ));
+                    }
+                }
+                if info.status_note.is_none() {
+                    info.status_note = Some(format!(
+                        "{installed} → {} (only changed chunks are downloaded; exact size is computed when the update starts)",
+                        main.tag
+                    ));
+                }
             }
         }
         None => {
@@ -604,6 +620,18 @@ pub fn check(game_id: &str, exe: Option<&Path>) -> Result<GameUpdateInfo, String
         info.predownload_version = Some(pre.tag.clone());
         let already = predownload_complete_tag(&local.root).as_deref() == Some(pre.tag.as_str());
         info.predownload_available = local.installed.as_deref() != Some(pre.tag.as_str()) && !already;
+        if info.predownload_available && info.download_bytes == 0 {
+            if let Some(inst) = local.installed.as_deref() {
+                if let Some((dl, unp)) =
+                    sophon_patch::estimate_patch_sizes(local.region, pre, inst, &local.voices)
+                {
+                    if dl > 0 {
+                        info.download_bytes = dl;
+                        info.unpacked_bytes = unp;
+                    }
+                }
+            }
+        }
     }
     Ok(info)
 }
@@ -613,7 +641,7 @@ pub fn check(game_id: &str, exe: Option<&Path>) -> Result<GameUpdateInfo, String
 =========================== */
 
 #[derive(Clone)]
-struct PlannedChunk {
+pub(super) struct PlannedChunk {
     chunk: SophonChunk,
     url: String,
     /// Local (file, offset) locations that may already hold this chunk's decompressed bytes.
@@ -621,8 +649,8 @@ struct PlannedChunk {
 }
 
 #[derive(Clone)]
-struct FileTask {
-    rel: String,
+pub(super) struct FileTask {
+    pub(super) rel: String,
     dest: PathBuf,
     size: u64,
     /// Whole-file MD5 from the manifest (may be empty).
@@ -630,9 +658,9 @@ struct FileTask {
     chunks: Vec<PlannedChunk>,
 }
 
-type OldIndex = HashMap<String, (PathBuf, u64)>;
+pub(super) type OldIndex = HashMap<String, (PathBuf, u64)>;
 
-fn build_old_index(root: &Path, old: &[&LoadedManifest]) -> (OldIndex, HashMap<String, String>) {
+pub(super) fn build_old_index(root: &Path, old: &[&LoadedManifest]) -> (OldIndex, HashMap<String, String>) {
     let mut by_md5: OldIndex = HashMap::new();
     let mut by_name: HashMap<String, String> = HashMap::new();
     for lm in old {
@@ -649,26 +677,31 @@ fn build_old_index(root: &Path, old: &[&LoadedManifest]) -> (OldIndex, HashMap<S
     (by_md5, by_name)
 }
 
-fn make_task(
+pub(super) fn make_task(
     root: &Path,
     lm: &LoadedManifest,
     asset: &SophonAsset,
     old_index: Option<&OldIndex>,
 ) -> Result<FileTask, String> {
     let dest = safe_join(root, &asset.name)?.into_path_buf();
-    let dest_exists = dest.exists();
-    let chunks = asset
+    let dest_exists = old_index.is_none() && dest.exists();
+    let mut chunks: Vec<PlannedChunk> = asset
         .chunks
         .iter()
         .map(|c| {
             let mut candidates = Vec::new();
-            if dest_exists {
-                candidates.push((dest.clone(), c.offset.max(0) as u64));
-            }
-            if let Some(idx) = old_index {
-                if let Some((p, off)) = idx.get(&c.decompressed_md5.to_ascii_lowercase()) {
-                    if !candidates.iter().any(|(cp, co)| cp == p && co == off) {
+            match old_index {
+                Some(idx) => {
+                    // Only probe local disk when the installed build manifest confirms this exact
+                    // chunk MD5 exists locally — eliminates guaranteed-miss reads on changed chunks.
+                    if let Some((p, off)) = idx.get(&c.decompressed_md5.to_ascii_lowercase()) {
                         candidates.push((p.clone(), *off));
+                    }
+                }
+                None => {
+                    // Repair / unknown old version: probe the same offset in `dest` if present.
+                    if dest_exists {
+                        candidates.push((dest.clone(), c.offset.max(0) as u64));
                     }
                 }
             }
@@ -679,6 +712,8 @@ fn make_task(
             }
         })
         .collect();
+    // Process chunks in ascending offset order to keep staging file writes sequential.
+    chunks.sort_by_key(|pc| pc.chunk.offset);
     if asset.size < 0 {
         return Err(format!("{}: manifest lists a negative file size", asset.name));
     }
@@ -769,6 +804,8 @@ struct FileState {
     handle: Mutex<Option<Arc<File>>>,
     /// The staging file existed with the right length before this session (resume).
     resumable: AtomicBool,
+    /// The staging file was marked NTFS sparse before `set_len` to prevent zero-fill stalls.
+    sparse: AtomicBool,
     /// Chunks tile `[0, size)` exactly, so per-chunk MD5s prove every byte of the file.
     exact_layout: bool,
     remaining: AtomicUsize,
@@ -849,13 +886,40 @@ impl FileState {
             .map_err(|e| format!("open {}: {e}", self.tmp.display()))?;
         if existing_len == Some(size) {
             self.resumable.store(true, Ordering::Relaxed);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x0200;
+                if file
+                    .metadata()
+                    .ok()
+                    .is_some_and(|m| (m.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE) != 0)
+                {
+                    self.sparse.store(true, Ordering::Relaxed);
+                }
+            }
         } else {
+            // Mark newly pre-allocated multi-chunk staging files sparse on Windows NTFS so
+            // out-of-order writes at high offsets do not trigger synchronous multi-GB zero-fills.
+            if size >= 1024 * 1024 && set_file_sparse(&file, true) {
+                self.sparse.store(true, Ordering::Relaxed);
+            }
             file.set_len(size)
                 .map_err(|e| format!("pre-allocate {}: {e}", self.tmp.display()))?;
         }
         let f = Arc::new(file);
         *guard = Some(Arc::clone(&f));
         Ok(f)
+    }
+
+    fn close_and_finalize(&self) {
+        let mut guard = self.handle.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(f) = guard.as_ref() {
+            if self.sparse.swap(false, Ordering::Relaxed) && self.exact_layout {
+                let _ = set_file_sparse(f, false);
+            }
+        }
+        *guard = None;
     }
 
     fn close(&self) {
@@ -865,24 +929,42 @@ impl FileState {
 }
 
 const MAX_RETAINED_CHUNK_BUF: usize = 16 * 1024 * 1024;
+const MAX_CACHED_LOCAL_HANDLES: usize = 32;
 
-/// Per-worker reusable scratch buffers and zstd decompression context.
-/// Eliminates per-chunk heap allocations across 10,000+ chunk updates.
+/// Per-worker reusable scratch buffers, zstd decompression context, and cached read handles
+/// for local chunk reuse. Eliminates per-chunk heap allocations and tens of thousands of
+/// repeated `File::open` syscalls across large updates.
 struct ChunkScratch {
     read_buf: Vec<u8>,
     raw_buf: Vec<u8>,
     dec_buf: Vec<u8>,
     decompressor: Option<zstd::bulk::Decompressor<'static>>,
+    local_files: HashMap<PathBuf, (Arc<File>, u64)>,
 }
 
 impl ChunkScratch {
     fn new() -> Self {
         Self {
-            read_buf: vec![0u8; 128 * 1024],
+            read_buf: vec![0u8; 256 * 1024],
             raw_buf: Vec::new(),
             dec_buf: Vec::new(),
             decompressor: zstd::bulk::Decompressor::new().ok(),
+            local_files: HashMap::new(),
         }
+    }
+
+    fn open_local(&mut self, path: &Path) -> Option<(Arc<File>, u64)> {
+        if let Some((f, len)) = self.local_files.get(path) {
+            return Some((Arc::clone(f), *len));
+        }
+        let f = File::open(path).ok()?;
+        let len = f.metadata().ok()?.len();
+        if self.local_files.len() >= MAX_CACHED_LOCAL_HANDLES {
+            self.local_files.clear();
+        }
+        let arc = Arc::new(f);
+        self.local_files.insert(path.to_path_buf(), (Arc::clone(&arc), len));
+        Some((arc, len))
     }
 
     fn trim_outliers(&mut self) {
@@ -910,14 +992,19 @@ fn read_file_into(path: &Path, buf: &mut Vec<u8>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn read_candidate_into(path: &Path, offset: u64, len: u64, want_md5: &str, out: &mut Vec<u8>) -> bool {
-    let Ok(f) = File::open(path) else { return false };
-    let Ok(meta) = f.metadata() else { return false };
+fn read_candidate_cached(
+    scratch: &mut ChunkScratch,
+    path: &Path,
+    offset: u64,
+    len: u64,
+    want_md5: &str,
+) -> bool {
+    let Some((f, file_len)) = scratch.open_local(path) else { return false };
     let Some(end) = offset.checked_add(len) else { return false };
-    if end > meta.len() {
+    if end > file_len {
         return false;
     }
-    match md5_range_into(&f, offset, len, out) {
+    match md5_range_into(&f, offset, len, &mut scratch.dec_buf) {
         Ok(h) => h.eq_ignore_ascii_case(want_md5),
         Err(_) => false,
     }
@@ -929,9 +1016,13 @@ fn decompress_chunk_into(
     decompressor: &mut Option<zstd::bulk::Decompressor<'static>>,
     out: &mut Vec<u8>,
 ) -> Result<(), String> {
-    if !c.compressed_md5.is_empty() && !md5_hex(compressed).eq_ignore_ascii_case(&c.compressed_md5) {
-        return Err(format!("chunk {} compressed MD5 mismatch", c.name));
-    }
+    // Skip a redundant pre-decode MD5 over compressed bytes on the hot path: zstd frame decoding
+    // plus exact decompressed size + decompressed MD5 already prove byte-for-byte integrity.
+    // Check compressed_md5 only on failure for clearer error diagnostics.
+    let compressed_mismatch = || {
+        !c.compressed_md5.is_empty()
+            && !md5_hex(compressed).eq_ignore_ascii_case(&c.compressed_md5)
+    };
     let expected = c.decompressed_size.max(0) as usize;
     let mut decoded_fast = false;
     if let Some(dec) = decompressor.as_mut() {
@@ -948,13 +1039,23 @@ fn decompress_chunk_into(
         if out.capacity() < expected {
             out.reserve(expected);
         }
-        zstd::stream::copy_decode(compressed, &mut *out)
-            .map_err(|e| format!("chunk {} zstd decode failed: {e}", c.name))?;
+        if let Err(e) = zstd::stream::copy_decode(compressed, &mut *out) {
+            if compressed_mismatch() {
+                return Err(format!("chunk {} compressed MD5 mismatch", c.name));
+            }
+            return Err(format!("chunk {} zstd decode failed: {e}", c.name));
+        }
     }
     if out.len() as i64 != c.decompressed_size {
+        if compressed_mismatch() {
+            return Err(format!("chunk {} compressed MD5 mismatch", c.name));
+        }
         return Err(format!("chunk {} decompressed size mismatch", c.name));
     }
     if !md5_hex(out).eq_ignore_ascii_case(&c.decompressed_md5) {
+        if compressed_mismatch() {
+            return Err(format!("chunk {} compressed MD5 mismatch", c.name));
+        }
         return Err(format!("chunk {} decompressed MD5 mismatch", c.name));
     }
     Ok(())
@@ -968,20 +1069,18 @@ fn decompress_chunk(compressed: &[u8], c: &SophonChunk) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
-/// Resolve chunk bytes into `scratch.dec_buf` from local candidates → pre-download cache → CDN.
-fn resolve_chunk_into(
-    ctl: &JobCtl,
+/// Try resolving chunk bytes locally (existing files via cached handles → pre-download chunk cache).
+/// Returns `Ok(true)` if `scratch.dec_buf` now holds the verified decompressed chunk.
+fn try_resolve_local_chunk(
     pc: &PlannedChunk,
     cache_dir: Option<&Path>,
     scratch: &mut ChunkScratch,
-) -> Result<(), String> {
+) -> bool {
     let c = &pc.chunk;
     let dlen = c.decompressed_size.max(0) as u64;
-    let clen = c.compressed_size.max(0) as u64;
     for (path, off) in &pc.candidates {
-        if read_candidate_into(path, *off, dlen, &c.decompressed_md5, &mut scratch.dec_buf) {
-            ctl.add_processed_bytes(clen);
-            return Ok(());
+        if read_candidate_cached(scratch, path, *off, dlen, &c.decompressed_md5) {
+            return true;
         }
     }
     if let Some(cached) = cache_dir.and_then(|dir| safe_join_leaf(dir, &c.name).ok()) {
@@ -994,10 +1093,20 @@ fn resolve_chunk_into(
             )
             .is_ok()
         {
-            ctl.add_processed_bytes(clen);
-            return Ok(());
+            return true;
         }
     }
+    false
+}
+
+/// Download a chunk from the CDN into `scratch.dec_buf` with up to 3 verification retries.
+fn download_chunk_into(
+    ctl: &JobCtl,
+    pc: &PlannedChunk,
+    scratch: &mut ChunkScratch,
+) -> Result<(), String> {
+    let c = &pc.chunk;
+    let clen = c.compressed_size.max(0) as u64;
     let mut attempts = 0;
     loop {
         attempts += 1;
@@ -1017,22 +1126,23 @@ fn resolve_chunk_into(
         ) {
             Ok(()) => return Ok(()),
             Err(e) if attempts < 3 => {
-                ctl.sub_processed_bytes(scratch.raw_buf.len() as u64);
+                ctl.sub_downloaded(scratch.raw_buf.len() as u64);
                 let _ = e;
                 continue;
             }
             Err(e) => {
-                ctl.sub_processed_bytes(scratch.raw_buf.len() as u64);
+                ctl.sub_downloaded(scratch.raw_buf.len() as u64);
                 return Err(e);
             }
         }
     }
 }
 
-fn apply_tasks(ctl: &JobCtl, tasks: &[FileTask], cache_dir: Option<&Path>) -> Result<usize, String> {
+pub(super) fn apply_tasks(ctl: &JobCtl, tasks: &[FileTask], cache_dir: Option<&Path>) -> Result<usize, String> {
     // Validate every layout before touching the disk or network: out-of-file chunks would
     // extend the staging file, and gaps could only be proven by a whole-file MD5.
     let mut states: Vec<FileState> = Vec::with_capacity(tasks.len());
+    let mut file_resumable: Vec<bool> = Vec::with_capacity(tasks.len());
     for t in tasks {
         if t.chunks.is_empty() && t.size > 0 {
             return Err(format!("{}: manifest lists no chunks for a {}-byte file", t.rel, t.size));
@@ -1044,27 +1154,20 @@ fn apply_tasks(ctl: &JobCtl, tasks: &[FileTask], cache_dir: Option<&Path>) -> Re
                 t.rel
             ));
         }
+        let tmp = staging_path(&t.dest);
+        let resumable = fs::metadata(&tmp).ok().is_some_and(|m| m.len() == t.size);
+        file_resumable.push(resumable);
         states.push(FileState {
-            tmp: staging_path(&t.dest),
+            tmp,
             handle: Mutex::new(None),
-            resumable: AtomicBool::new(false),
+            resumable: AtomicBool::new(resumable),
+            sparse: AtomicBool::new(false),
             exact_layout,
             remaining: AtomicUsize::new(t.chunks.len()),
             failed: AtomicBool::new(false),
         });
     }
-    let total_compressed: u64 = tasks
-        .iter()
-        .flat_map(|t| t.chunks.iter())
-        .map(|c| c.chunk.compressed_size.max(0) as u64)
-        .sum();
     ctl.set_files_total(tasks.len());
-    ctl.set_total_bytes(total_compressed);
-    if total_compressed > 0 {
-        ctl.set_work_total(0);
-    } else {
-        ctl.set_work_total(tasks.iter().map(|t| t.size).sum::<u64>().max(1));
-    }
 
     // Chunkless (empty) files are materialized directly.
     for (t, st) in tasks.iter().zip(&states) {
@@ -1088,66 +1191,182 @@ fn apply_tasks(ctl: &JobCtl, tasks: &[FileTask], cache_dir: Option<&Path>) -> Re
         }
     }
 
-    let items: Vec<(usize, usize)> = tasks
-        .iter()
-        .enumerate()
-        .flat_map(|(fi, t)| (0..t.chunks.len()).map(move |ci| (fi, ci)))
-        .collect();
-    let committed = AtomicUsize::new(0);
-    let res = parallel_for_with_state(&items, ctl.threads, ctl, ChunkScratch::new, |scratch, &(fi, ci)| {
-        let task = &tasks[fi];
-        let st = &states[fi];
-        if st.failed.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        let pc = &task.chunks[ci];
-        let c = &pc.chunk;
-        let file = st.open(task.size)?;
-        let offset = c.offset.max(0) as u64;
-        let dlen = c.decompressed_size.max(0) as u64;
-        let already = st.resumable.load(Ordering::Relaxed)
-            && md5_range_into(&file, offset, dlen, &mut scratch.dec_buf)
-                .map(|h| h.eq_ignore_ascii_case(&c.decompressed_md5))
-                .unwrap_or(false);
-        if already {
-            ctl.add_processed_bytes(c.compressed_size.max(0) as u64);
-        } else {
-            if let Err(e) = resolve_chunk_into(ctl, pc, cache_dir, scratch) {
-                st.failed.store(true, Ordering::Relaxed);
-                if e == CANCELLED || ctl.is_cancelled() {
-                    return Err(CANCELLED.to_string());
-                }
-                return Err(format!("{}: {e}", task.rel));
+    // Partition chunks into local-reuse candidates vs guaranteed network downloads so:
+    // 1. Local disk copies never starve network sockets.
+    // 2. `ctl.total_bytes` reflects ONLY actual network bytes to download (never inflated by
+    //    locally reused chunks).
+    let mut local_items: Vec<(usize, usize)> = Vec::new();
+    let mut net_items: Vec<(usize, usize)> = Vec::new();
+    for (fi, t) in tasks.iter().enumerate() {
+        let resumable = file_resumable[fi];
+        for (ci, pc) in t.chunks.iter().enumerate() {
+            let has_cache = cache_dir
+                .and_then(|d| safe_join_leaf(d, &pc.chunk.name).ok())
+                .is_some_and(|p| p.is_file());
+            if resumable || !pc.candidates.is_empty() || has_cache {
+                local_items.push((fi, ci));
+            } else {
+                net_items.push((fi, ci));
             }
-            write_all_at(&file, &scratch.dec_buf, offset)
-                .map_err(|e| format!("write {}: {e}", st.tmp.display()))?;
         }
-        scratch.trim_outliers();
-        ctl.add_work(dlen);
-        drop(file);
-        if st.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
-            st.close();
-            verify_assembled(ctl, task, st, &mut scratch.read_buf)?;
-            commit_staged(&st.tmp, &task.dest)?;
-            committed.fetch_add(1, Ordering::Relaxed);
-            ctl.file_done();
-        }
-        Ok(())
-    });
-    if let Err(e) = res {
-        // All worker threads inside `parallel_for`'s `std::thread::scope` have exited.
-        // Close every remaining FileState handle before touching temp files (required on Windows).
-        for st in &states {
+    }
+
+    let committed = AtomicUsize::new(0);
+    let cleanup_on_err = |e: String, states: &[FileState]| -> String {
+        for st in states {
             st.close();
         }
         if e == CANCELLED || ctl.is_cancelled() {
-            for st in &states {
+            for st in states {
                 remove_file_if_exists(&st.tmp);
             }
-            return Err(CANCELLED.to_string());
+            return CANCELLED.to_string();
         }
-        return Err(e);
+        e
+    };
+
+    // Phase A: Local chunk reuse & staging resume (pure local I/O with cached open handles).
+    if !local_items.is_empty() {
+        let local_work: u64 = local_items
+            .iter()
+            .map(|&(fi, ci)| tasks[fi].chunks[ci].chunk.decompressed_size.max(0) as u64)
+            .sum();
+        ctl.set_total_bytes(0);
+        ctl.set_work_total(local_work.max(1));
+
+        let missed_local: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+        let ready_to_commit: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        let local_res = parallel_for_with_state(
+            &local_items,
+            ctl.threads.clamp(2, 8),
+            ctl,
+            ChunkScratch::new,
+            |scratch, &(fi, ci)| {
+                let task = &tasks[fi];
+                let st = &states[fi];
+                if st.failed.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let pc = &task.chunks[ci];
+                let c = &pc.chunk;
+                let offset = c.offset.max(0) as u64;
+                let dlen = c.decompressed_size.max(0) as u64;
+                let file = st.open(task.size)?;
+                let already = st.resumable.load(Ordering::Relaxed)
+                    && md5_range_into(&file, offset, dlen, &mut scratch.dec_buf)
+                        .map(|h| h.eq_ignore_ascii_case(&c.decompressed_md5))
+                        .unwrap_or(false);
+                if !already {
+                    if try_resolve_local_chunk(pc, cache_dir, scratch) {
+                        write_all_at(&file, &scratch.dec_buf, offset)
+                            .map_err(|e| format!("write {}: {e}", st.tmp.display()))?;
+                    } else {
+                        scratch.trim_outliers();
+                        drop(file);
+                        missed_local
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push((fi, ci));
+                        return Ok(());
+                    }
+                }
+                scratch.trim_outliers();
+                ctl.add_work(dlen);
+                drop(file);
+                if st.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    st.close_and_finalize();
+                    verify_assembled(ctl, task, st, &mut scratch.read_buf)?;
+                    // Defer `commit_staged` until all Phase A workers exit and drop their
+                    // cached `ChunkScratch::local_files` read handles (prevents Windows
+                    // ERROR_ACCESS_DENIED on self-reuse and races on cross-file reuse).
+                    ready_to_commit
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(fi);
+                }
+                Ok(())
+            },
+        );
+        if let Err(e) = local_res {
+            return Err(cleanup_on_err(e, &states));
+        }
+        for fi in ready_to_commit.into_inner().unwrap_or_else(|p| p.into_inner()) {
+            if let Err(e) = ctl.checkpoint() {
+                return Err(cleanup_on_err(e, &states));
+            }
+            if let Err(e) = commit_staged(&states[fi].tmp, &tasks[fi].dest) {
+                return Err(cleanup_on_err(e, &states));
+            }
+            committed.fetch_add(1, Ordering::Relaxed);
+            ctl.file_done();
+        }
+        let mut missed = missed_local.into_inner().unwrap_or_else(|p| p.into_inner());
+        if !missed.is_empty() {
+            net_items.append(&mut missed);
+            net_items.sort_unstable();
+        }
     }
+
+    // Phase B: Network chunk downloads (exact network byte total, zero local I/O contention).
+    if !net_items.is_empty() {
+        let net_total_compressed: u64 = net_items
+            .iter()
+            .map(|&(fi, ci)| tasks[fi].chunks[ci].chunk.compressed_size.max(0) as u64)
+            .sum();
+        let net_total_decomp: u64 = net_items
+            .iter()
+            .map(|&(fi, ci)| tasks[fi].chunks[ci].chunk.decompressed_size.max(0) as u64)
+            .sum();
+        ctl.set_total_bytes(net_total_compressed);
+        if net_total_compressed > 0 {
+            ctl.set_work_total(0);
+        } else {
+            ctl.set_work_total(net_total_decomp.max(1));
+        }
+
+        let net_res = parallel_for_with_state(
+            &net_items,
+            ctl.threads,
+            ctl,
+            ChunkScratch::new,
+            |scratch, &(fi, ci)| {
+                let task = &tasks[fi];
+                let st = &states[fi];
+                if st.failed.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let pc = &task.chunks[ci];
+                let c = &pc.chunk;
+                let offset = c.offset.max(0) as u64;
+                let dlen = c.decompressed_size.max(0) as u64;
+                if let Err(e) = download_chunk_into(ctl, pc, scratch) {
+                    st.failed.store(true, Ordering::Relaxed);
+                    if e == CANCELLED || ctl.is_cancelled() {
+                        return Err(CANCELLED.to_string());
+                    }
+                    return Err(format!("{}: {e}", task.rel));
+                }
+                let file = st.open(task.size)?;
+                write_all_at(&file, &scratch.dec_buf, offset)
+                    .map_err(|e| format!("write {}: {e}", st.tmp.display()))?;
+                scratch.trim_outliers();
+                ctl.add_work(dlen);
+                drop(file);
+                if st.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    st.close_and_finalize();
+                    verify_assembled(ctl, task, st, &mut scratch.read_buf)?;
+                    commit_staged(&st.tmp, &task.dest)?;
+                    committed.fetch_add(1, Ordering::Relaxed);
+                    ctl.file_done();
+                }
+                Ok(())
+            },
+        );
+        if let Err(e) = net_res {
+            return Err(cleanup_on_err(e, &states));
+        }
+    }
+
     Ok(committed.load(Ordering::Relaxed) + tasks.iter().filter(|t| t.chunks.is_empty()).count())
 }
 
@@ -1208,6 +1427,11 @@ pub fn run_update(
             .clone()
             .ok_or("No pre-download is currently available")?;
         let installed = installed.ok_or("Installed version unknown — cannot plan a pre-download")?;
+        if let Some(summary) =
+            sophon_patch::try_run_patch_predownload(ctl, region, &root, &main, &pre, &installed, &langs)?
+        {
+            return Ok(summary);
+        }
         return predownload(ctl, region, &root, &main, &pre, &installed, &langs);
     }
 
@@ -1217,6 +1441,11 @@ pub fn run_update(
         };
         if version_cmp(inst, &main.tag) != std::cmp::Ordering::Less {
             return Ok(format!("Already up to date ({inst})"));
+        }
+        if let Some(summary) =
+            sophon_patch::try_run_patch_update(ctl, def, region, &root, &ini_path, &main, inst, &langs)?
+        {
+            return Ok(summary);
         }
     }
 
@@ -1252,18 +1481,19 @@ pub fn run_update(
 
     let cache_dir = root.join(".halcyon_predownload").join("chunks");
     let cache_dir_opt = cache_dir.is_dir().then_some(cache_dir.as_path());
-    let total_dl: u64 = tasks
+    let fresh_dl: u64 = tasks
         .iter()
         .flat_map(|t| t.chunks.iter())
+        .filter(|c| c.candidates.is_empty())
         .map(|c| c.chunk.compressed_size.max(0) as u64)
         .sum();
     ctl.set_stage(
         "downloading",
         format!(
-            "Patching {} file(s) to {} (≤ {} before chunk reuse)…",
+            "Patching {} file(s) to {} ({} to download)…",
             tasks.len(),
             main.tag,
-            format_bytes(total_dl)
+            format_bytes(fresh_dl)
         ),
     );
     let written = apply_tasks(ctl, &tasks, cache_dir_opt)?;
@@ -1288,16 +1518,9 @@ pub fn run_update(
 
     ctl.set_stage("installing", "Writing config.ini…");
     update_ini_key(&ini_path, "game_version", &main.tag)?;
-    // Drop the pre-download cache once it has been consumed (its tag is not newer than main).
-    let cached_tag = fs::read(predownload_marker(&root))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v.get("tag").and_then(|t| t.as_str()).map(str::to_string));
-    if let Some(t) = cached_tag {
-        if version_cmp(&t, &main.tag) != std::cmp::Ordering::Greater {
-            let _ = fs::remove_dir_all(root.join(".halcyon_predownload"));
-        }
-    }
+    // Drop consumed `.halcyon_predownload/` and `.halcyon_ldiff/` caches unless a newer
+    // pre-download than `main.tag` is staged on disk.
+    sophon_patch::cleanup_consumed_caches(&root, &main.tag);
     Ok(format!(
         "{} is now {} — {} file(s) patched, {} downloaded",
         def.game_id,
@@ -1756,15 +1979,140 @@ mod tests {
                 },
             ],
         };
-        let expected_total = 100 + 200 + part_c_zstd.len() as u64;
         let ctl = JobCtl::standalone("ZenlessZoneZero", "update", 4);
         let n = apply_tasks(&ctl, &[task], Some(&cache_dir)).expect("applies from local + cache");
         assert_eq!(n, 1);
         let snap = ctl.snapshot();
-        assert_eq!(snap.total_bytes, expected_total, "total_bytes must never shrink");
-        assert_eq!(snap.downloaded_bytes, expected_total, "reused chunks credit progress");
+        // Locally reused & cached chunks must NEVER inflate network `total_bytes`.
+        assert_eq!(snap.total_bytes, 0, "local-only chunks must not inflate network total_bytes");
         assert_eq!(snap.percent, 100.0);
         assert_eq!(ctl.downloaded(), 0, "reused chunks must not count as network traffic");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn make_task_skips_guaranteed_miss_candidates_when_old_index_is_known() {
+        let dir = temp_case("old_index_candidates");
+        let existing_file = dir.join("changed.blk");
+        fs::write(&existing_file, b"old-bytes").unwrap();
+
+        let reused_bytes = b"reused-chunk-123".to_vec();
+        let fresh_bytes = b"brand-new-chunk!".to_vec();
+        let reused_md5 = md5_hex(&reused_bytes);
+        let fresh_md5 = md5_hex(&fresh_bytes);
+
+        let lm = LoadedManifest {
+            meta: BuildManifest {
+                category_id: "1".into(),
+                matching_field: "game".into(),
+                manifest: ManifestRef { id: String::new(), checksum: String::new(), compressed_size: 0, uncompressed_size: 0 },
+                chunk_download: DownloadInfo { encryption: 0, compression: 1, url_prefix: "https://cdn".into(), url_suffix: String::new() },
+                manifest_download: DownloadInfo { encryption: 0, compression: 1, url_prefix: "https://cdn".into(), url_suffix: String::new() },
+                stats: None,
+            },
+            proto: SophonManifestProto { assets: vec![] },
+        };
+        let asset = SophonAsset {
+            name: "changed.blk".into(),
+            size: 32,
+            md5: String::new(),
+            chunks: vec![
+                // Deliberately reversed offset order to verify ascending-offset sorting too.
+                SophonChunk {
+                    name: "fresh".into(),
+                    decompressed_md5: fresh_md5,
+                    offset: 16,
+                    compressed_size: 10,
+                    decompressed_size: 16,
+                    unverified_hash64: 0,
+                    compressed_md5: String::new(),
+                },
+                SophonChunk {
+                    name: "reused".into(),
+                    decompressed_md5: reused_md5.clone(),
+                    offset: 0,
+                    compressed_size: 10,
+                    decompressed_size: 16,
+                    unverified_hash64: 0,
+                    compressed_md5: String::new(),
+                },
+            ],
+        };
+
+        let mut old_idx: OldIndex = HashMap::new();
+        old_idx.insert(reused_md5, (existing_file.clone(), 0));
+
+        // With old_index present: ONLY the confirmed reused chunk has a local candidate.
+        let t_with_old = make_task(&dir, &lm, &asset, Some(&old_idx)).unwrap();
+        assert_eq!(t_with_old.chunks[0].chunk.offset, 0);
+        assert_eq!(t_with_old.chunks[1].chunk.offset, 16);
+        assert_eq!(t_with_old.chunks[0].candidates.len(), 1);
+        assert!(t_with_old.chunks[1].candidates.is_empty(), "changed chunk must not probe old disk bytes");
+
+        // Without old_index (repair mode): both chunks probe `(dest, offset)` because `dest` exists.
+        let t_repair = make_task(&dir, &lm, &asset, None).unwrap();
+        assert_eq!(t_repair.chunks[0].candidates, vec![(existing_file.clone(), 0)]);
+        assert_eq!(t_repair.chunks[1].candidates, vec![(existing_file, 16)]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_mixed_local_and_network_chunks_reports_exact_network_total() {
+        use crate::game_updater::test_http::RangeServer;
+
+        let dir = temp_case("mixed_local_net");
+        let local_part = b"LOCAL_CHUNK_DATA".to_vec();
+        let net_part = b"NETWORK_CHUNK_16".to_vec();
+        let net_zst = zstd::stream::encode_all(&net_part[..], 3).unwrap();
+        let srv = RangeServer::start(net_zst.clone());
+
+        fs::write(dir.join("old.bin"), &local_part).unwrap();
+        let dest = dir.join("out.bin");
+        let mut expected = local_part.clone();
+        expected.extend_from_slice(&net_part);
+
+        let task = FileTask {
+            rel: "out.bin".into(),
+            dest: dest.clone(),
+            size: expected.len() as u64,
+            md5: md5_hex(&expected),
+            chunks: vec![
+                PlannedChunk {
+                    chunk: SophonChunk {
+                        name: "c_local".into(),
+                        decompressed_md5: md5_hex(&local_part),
+                        offset: 0,
+                        compressed_size: 9999, // inflated if mistakenly counted!
+                        decompressed_size: local_part.len() as i64,
+                        unverified_hash64: 0,
+                        compressed_md5: String::new(),
+                    },
+                    url: "http://127.0.0.1:9/never".into(),
+                    candidates: vec![(dir.join("old.bin"), 0)],
+                },
+                PlannedChunk {
+                    chunk: SophonChunk {
+                        name: "c_net".into(),
+                        decompressed_md5: md5_hex(&net_part),
+                        offset: local_part.len() as i64,
+                        compressed_size: net_zst.len() as i64,
+                        decompressed_size: net_part.len() as i64,
+                        unverified_hash64: 0,
+                        compressed_md5: md5_hex(&net_zst),
+                    },
+                    url: srv.base_url.clone(),
+                    candidates: vec![],
+                },
+            ],
+        };
+
+        let ctl = JobCtl::standalone("GenshinImpact", "update", 4);
+        assert_eq!(apply_tasks(&ctl, &[task], None).unwrap(), 1);
+        let snap = ctl.snapshot();
+        assert_eq!(snap.total_bytes, net_zst.len() as u64, "total_bytes must equal only network bytes");
+        assert_eq!(ctl.downloaded(), net_zst.len() as u64);
+        assert_eq!(fs::read(&dest).unwrap(), expected);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2068,6 +2416,67 @@ mod tests {
                 build.manifests.len()
             );
         }
+    }
+
+    #[test]
+    fn apply_phase_a_self_and_cross_file_reuse_commits_after_handles_drop() {
+        let dir = temp_case("phase_a_self_and_cross");
+
+        // 1) Self-reuse: `self_reuse.bin` already exists on disk and its new version reuses
+        //    both chunks from its own existing `dest`, completing 100% in Phase A.
+        let part_a = b"CHUNK_A_16_BYTES".to_vec();
+        let part_b = b"CHUNK_B_16_BYTES".to_vec();
+        let self_dest = dir.join("self_reuse.bin");
+        let mut old_self = part_a.clone();
+        old_self.extend_from_slice(&part_b);
+        fs::write(&self_dest, &old_self).unwrap();
+
+        let mut new_self = part_b.clone();
+        new_self.extend_from_slice(&part_a);
+        let t_self = local_task(
+            &self_dest,
+            new_self.len() as u64,
+            md5_hex(&new_self),
+            vec![
+                (plain_chunk("self_b", &part_b, 0), vec![(self_dest.clone(), 16)]),
+                (plain_chunk("self_a", &part_a, 16), vec![(self_dest.clone(), 0)]),
+            ],
+        );
+
+        // 2) Cross-file swap in Phase A: `cross_a.bin` reuses from `cross_b.bin` and vice versa
+        //    concurrently across multiple workers.
+        let cross_a_dest = dir.join("cross_a.bin");
+        let cross_b_dest = dir.join("cross_b.bin");
+        let data_x = b"CROSS_FILE_X_DATA".to_vec();
+        let data_y = b"CROSS_FILE_Y_DATA".to_vec();
+        fs::write(&cross_a_dest, &data_x).unwrap();
+        fs::write(&cross_b_dest, &data_y).unwrap();
+
+        let t_cross_a = local_task(
+            &cross_a_dest,
+            data_y.len() as u64,
+            md5_hex(&data_y),
+            vec![(plain_chunk("from_b", &data_y, 0), vec![(cross_b_dest.clone(), 0)])],
+        );
+        let t_cross_b = local_task(
+            &cross_b_dest,
+            data_x.len() as u64,
+            md5_hex(&data_x),
+            vec![(plain_chunk("from_a", &data_x, 0), vec![(cross_a_dest.clone(), 0)])],
+        );
+
+        let ctl = JobCtl::standalone("GenshinImpact", "update", 4);
+        let written = apply_tasks(&ctl, &[t_self, t_cross_a, t_cross_b], None)
+            .expect("Phase A commits must succeed without Windows lock conflict or cross-file race");
+        assert_eq!(written, 3);
+        assert_eq!(fs::read(&self_dest).unwrap(), new_self);
+        assert_eq!(fs::read(&cross_a_dest).unwrap(), data_y);
+        assert_eq!(fs::read(&cross_b_dest).unwrap(), data_x);
+        assert!(!staging_path(&self_dest).exists());
+        assert!(!staging_path(&cross_a_dest).exists());
+        assert!(!staging_path(&cross_b_dest).exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

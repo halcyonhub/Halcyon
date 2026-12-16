@@ -6,15 +6,17 @@
 //! - `gryphline` — Gryphline / Hypergryph launcher API (Arknights: Endfield, check + full package)
 //! - `platform`  — Steam / official-launcher / emulator assisted titles
 //!
-//! All work runs on plain `std::thread` workers with blocking `ureq` I/O. Every job is
-//! registered in a global registry with cooperative cancel / pause flags, a shared token-bucket
-//! bandwidth limiter and a single throttled progress reporter thread (≥250 ms between frames so
-//! bounded SSE subscriber queues are never flooded).
+//! All work runs on plain `std::thread` workers backed by a pooled HTTP/2-capable `reqwest`
+//! (rustls + ring + h2) transport. Every job is registered in a global registry with cooperative
+//! cancel / pause flags, a shared token-bucket bandwidth limiter and a single throttled progress
+//! reporter thread (≥250 ms between frames so bounded SSE subscriber queues are never flooded).
 
 pub mod gryphline;
+pub mod hpatch;
 pub mod kuro;
 pub mod platform;
 pub mod sophon;
+pub mod sophon_patch;
 pub mod verifier;
 
 use serde::{Deserialize, Serialize};
@@ -357,6 +359,9 @@ impl JobCtl {
         let mut wait = self.limiter.debit(n);
         while !wait.is_zero() {
             self.checkpoint()?;
+            if self.limiter.limit_bytes_per_sec() == 0 {
+                break;
+            }
             let slice = wait.min(Duration::from_millis(100));
             std::thread::sleep(slice);
             wait = wait.saturating_sub(slice);
@@ -1210,49 +1215,258 @@ pub fn run_cli_update(target: &str) -> i32 {
 }
 
 /* ===========================
-   SHARED HTTP
+   SHARED HTTP (HTTP/2 pooled reqwest + rustls/ring)
 =========================== */
 
-pub fn http_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .input_buffer_size(256 * 1024)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_recv_response(Some(Duration::from_secs(30)))
-            .timeout_per_read(Some(Duration::from_secs(45)))
-            .timeout_global(None)
-            .max_idle_connections(96)
-            .max_idle_connections_per_host(48)
-            .max_idle_age(Duration::from_secs(60))
-            .user_agent("Halcyon-GameUpdater/1.0")
-            .build();
-        ureq::Agent::new_with_config(config)
-    })
+/// Number of independent HTTP/2 client pools rotated across worker requests so high-bandwidth
+/// links open multiple concurrent TLS 1.3 + H2 TCP connections to the same CDN host (mirroring
+/// Collapse Launcher's `EnableMultipleHttp2Connections`).
+const HTTP_CLIENT_POOL_SIZE: usize = 4;
+
+struct UpdaterHttpPool {
+    runtime: tokio::runtime::Runtime,
+    clients: Vec<reqwest::Client>,
+    next: AtomicUsize,
+}
+
+impl UpdaterHttpPool {
+    fn get() -> &'static Self {
+        static POOL: OnceLock<UpdaterHttpPool> = OnceLock::new();
+        POOL.get_or_init(|| {
+            // Ensure rustls has ring installed as its crypto provider (idempotent).
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("halcyon-updater-net")
+                .enable_all()
+                .build()
+                .expect("failed to initialize game updater HTTP runtime");
+            let clients = (0..HTTP_CLIENT_POOL_SIZE)
+                .map(|_| build_http_client())
+                .collect();
+            Self {
+                runtime,
+                clients,
+                next: AtomicUsize::new(0),
+            }
+        })
+    }
+
+    fn next_client(&self) -> &'static reqwest::Client {
+        // SAFETY-free: `&self` has `'static` lifetime via `Self::get()`.
+        let pool = Self::get();
+        let idx = pool.next.fetch_add(1, Ordering::Relaxed) % pool.clients.len();
+        &pool.clients[idx]
+    }
+}
+
+fn build_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent("Halcyon-GameUpdater/1.0")
+        .connect_timeout(Duration::from_secs(15))
+        // Per-read stall timeout (never a global deadline that kills multi-GB downloads).
+        .read_timeout(Duration::from_secs(45))
+        .pool_idle_timeout(Duration::from_secs(60))
+        .pool_max_idle_per_host(32)
+        .tcp_nodelay(true)
+        .http2_initial_stream_window_size(4 * 1024 * 1024)
+        .http2_initial_connection_window_size(16 * 1024 * 1024)
+        .http2_max_frame_size(256 * 1024)
+        .http2_keep_alive_interval(Some(Duration::from_secs(20)))
+        .http2_keep_alive_timeout(Duration::from_secs(15))
+        .build()
+        .expect("failed to build reqwest HTTP/2 client")
+}
+
+/// Return a pooled HTTP/2-capable client for updater requests.
+pub fn http_client() -> &'static reqwest::Client {
+    UpdaterHttpPool::get().next_client()
+}
+
+/// Execute an async HTTP future on the updater's dedicated runtime, safely avoiding nested
+/// `block_on` panics if ever invoked from inside another Tokio worker thread.
+fn run_http<F, T>(fut: F) -> T
+where
+    F: std::future::Future<Output = T> + Send,
+    T: Send,
+{
+    let pool = UpdaterHttpPool::get();
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|s| {
+            s.spawn(|| pool.runtime.block_on(fut))
+                .join()
+                .expect("updater HTTP task panicked")
+        })
+    } else {
+        pool.runtime.block_on(fut)
+    }
+}
+
+async fn checkpoint_async(ctl: &JobCtl) -> Result<(), String> {
+    loop {
+        if ctl.is_cancelled() {
+            return Err(CANCELLED.to_string());
+        }
+        if !ctl.is_paused() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+async fn throttle_async(ctl: &JobCtl, n: u64) -> Result<(), String> {
+    let mut wait = ctl.limiter.debit(n);
+    while !wait.is_zero() {
+        checkpoint_async(ctl).await?;
+        if ctl.limiter.limit_bytes_per_sec() == 0 {
+            break;
+        }
+        let slice = wait.min(Duration::from_millis(100));
+        tokio::time::sleep(slice).await;
+        wait = wait.saturating_sub(slice);
+    }
+    Ok(())
+}
+
+/// Race an async HTTP future against `ctl.is_cancelled()` (checking every 200 ms) so
+/// cancelling a job interrupts stalled sockets immediately instead of waiting for `read_timeout`.
+async fn await_cancellable<F, T>(ctl: &JobCtl, fut: F) -> Result<T, (bool, String)>
+where
+    F: std::future::Future<Output = T>,
+{
+    let mut fut = std::pin::pin!(fut);
+    loop {
+        if ctl.is_cancelled() {
+            return Err((false, CANCELLED.to_string()));
+        }
+        match tokio::time::timeout(Duration::from_millis(200), fut.as_mut()).await {
+            Ok(val) => return Ok(val),
+            Err(_) => continue,
+        }
+    }
+}
+
+/// Validate an HTTP `206 Partial Content` `Content-Range` header against the requested start
+/// offset and optional total length (`bytes <start>-<end>/<total|*>`) so a misbehaving proxy or
+/// CDN cannot silently write a mismatched slice into the wrong file offset.
+fn validate_content_range(
+    headers: &reqwest::header::HeaderMap,
+    expected_start: u64,
+    expected_total: Option<u64>,
+) -> Result<(), String> {
+    let raw = headers
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .ok_or_else(|| "HTTP 206 missing Content-Range header".to_string())?;
+    let rest = raw
+        .get(..6)
+        .filter(|u| u.eq_ignore_ascii_case("bytes "))
+        .and_then(|_| raw.get(6..))
+        .ok_or_else(|| format!("invalid Content-Range header: {raw:?}"))?;
+    let (range_part, total_part) = rest
+        .split_once('/')
+        .ok_or_else(|| format!("invalid Content-Range header: {raw:?}"))?;
+    let (start_str, end_str) = range_part
+        .split_once('-')
+        .ok_or_else(|| format!("invalid Content-Range header: {raw:?}"))?;
+    let got_start: u64 = start_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid Content-Range start: {raw:?}"))?;
+    let got_end: u64 = end_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid Content-Range end: {raw:?}"))?;
+    if got_start != expected_start || got_end < got_start {
+        return Err(format!(
+            "Content-Range {raw:?} does not match expected start bytes {expected_start}-"
+        ));
+    }
+    let total_trimmed = total_part.trim();
+    if total_trimmed != "*" {
+        let got_total: u64 = total_trimmed
+            .parse()
+            .map_err(|_| format!("invalid Content-Range total: {raw:?}"))?;
+        if got_end >= got_total {
+            return Err(format!("invalid Content-Range bounds: {raw:?}"));
+        }
+        if let Some(exp) = expected_total {
+            if got_total != exp {
+                return Err(format!(
+                    "Content-Range total {got_total} != expected {exp} ({raw:?})"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Small API GET returning the body (no throttling / progress).
 pub fn api_get_text(url: &str) -> Result<String, String> {
-    let resp = crate::http_client::get(url, &[("Accept", "application/json")], 20)?;
-    if !resp.is_success() {
-        return Err(format!("HTTP {} from {}", resp.status, redact_url(url)));
-    }
-    Ok(resp.text_lossy())
+    let url_owned = url.to_string();
+    run_http(async move {
+        let resp = tokio::time::timeout(
+            Duration::from_secs(25),
+            http_client()
+                .get(&url_owned)
+                .header("Accept", "application/json")
+                .send(),
+        )
+        .await
+        .map_err(|_| format!("Request timed out for {}", redact_url(&url_owned)))?
+        .map_err(|e| format!("Request failed for {}: {e}", redact_url(&url_owned)))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status} from {}", redact_url(&url_owned)));
+        }
+        let bytes = tokio::time::timeout(Duration::from_secs(30), resp.bytes())
+            .await
+            .map_err(|_| format!("Response read timed out for {}", redact_url(&url_owned)))?
+            .map_err(|e| format!("Read failed for {}: {e}", redact_url(&url_owned)))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })
+}
+
+/// Small API POST (empty body) returning the response body (used by HoYoPlay `getPatchBuild`).
+pub fn api_post_text(url: &str) -> Result<String, String> {
+    let url_owned = url.to_string();
+    run_http(async move {
+        let resp = tokio::time::timeout(
+            Duration::from_secs(25),
+            http_client()
+                .post(&url_owned)
+                .header("Accept", "application/json")
+                .header("Content-Length", "0")
+                .send(),
+        )
+        .await
+        .map_err(|_| format!("Request timed out for {}", redact_url(&url_owned)))?
+        .map_err(|e| format!("Request failed for {}: {e}", redact_url(&url_owned)))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status} from {}", redact_url(&url_owned)));
+        }
+        let bytes = tokio::time::timeout(Duration::from_secs(30), resp.bytes())
+            .await
+            .map_err(|_| format!("Response read timed out for {}", redact_url(&url_owned)))?
+            .map_err(|e| format!("Read failed for {}: {e}", redact_url(&url_owned)))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })
 }
 
 fn redact_url(url: &str) -> String {
     url.split('?').next().unwrap_or(url).to_string()
 }
 
-/// Download `url` (optionally a byte range, inclusive) into a reusable `out` buffer using
-/// caller-owned `read_buf`, with throttling, progress accounting and up to 4 retries.
+/// Download `url` (optionally a byte range, inclusive) into a reusable `out` buffer,
+/// with HTTP/2 multiplexing, throttling, progress accounting and up to 4 retries.
 pub fn fetch_bytes_into(
     ctl: &JobCtl,
     url: &str,
     range: Option<(u64, u64)>,
     expected_len: Option<u64>,
-    read_buf: &mut [u8],
+    _read_buf: &mut [u8],
     out: &mut Vec<u8>,
 ) -> Result<(), String> {
     let mut attempt = 0u32;
@@ -1261,43 +1475,58 @@ pub fn fetch_bytes_into(
         ctl.checkpoint()?;
         let mut counted = 0u64;
         out.clear();
-        let res = (|| -> Result<(), (bool, String)> {
-            let mut req = http_agent().get(url).header("Accept-Encoding", "identity");
+        let res: Result<(), (bool, String)> = run_http(async {
+            let mut req = http_client()
+                .get(url)
+                .header("Accept-Encoding", "identity");
             if let Some((a, b)) = range {
-                req = req.header("Range", &format!("bytes={a}-{b}"));
+                req = req.header("Range", format!("bytes={a}-{b}"));
             }
-            let mut resp = req
-                .call()
+            let mut resp = await_cancellable(ctl, req.send())
+                .await?
                 .map_err(|e| (true, format!("request failed: {e}")))?;
             let status = resp.status().as_u16();
-            if !(200..300).contains(&status) {
+            if let Some((a, _)) = range {
+                if status == 206 {
+                    if let Err(e) = validate_content_range(resp.headers(), a, None) {
+                        return Err((false, format!("{RANGE_IGNORED} ({e})")));
+                    }
+                } else if status == 200 {
+                    return Err((false, RANGE_IGNORED.to_string()));
+                } else {
+                    return Err((
+                        status == 408 || status == 429 || status >= 500,
+                        format!("HTTP {status}"),
+                    ));
+                }
+            } else if status != 200 {
                 return Err((
                     status == 408 || status == 429 || status >= 500,
                     format!("HTTP {status}"),
                 ));
             }
-            if range.is_some() && status != 206 {
-                return Err((false, RANGE_IGNORED.to_string()));
-            }
-            let target_cap = expected_len.unwrap_or(1024 * 1024).min(256 * 1024 * 1024) as usize;
+            let target_cap = expected_len
+                .or_else(|| resp.content_length())
+                .unwrap_or(1024 * 1024)
+                .min(256 * 1024 * 1024) as usize;
             if out.capacity() < target_cap {
                 out.reserve(target_cap - out.len());
             }
-            let mut reader = resp.body_mut().as_reader();
-            loop {
+            while let Some(chunk) = await_cancellable(ctl, resp.chunk())
+                .await?
+                .map_err(|e| (true, format!("read error: {e}")))?
+            {
                 if ctl.is_cancelled() {
                     return Err((false, CANCELLED.to_string()));
                 }
-                let n = reader
-                    .read(read_buf)
-                    .map_err(|e| (true, format!("read error: {e}")))?;
-                if n == 0 {
-                    break;
+                if chunk.is_empty() {
+                    continue;
                 }
-                out.extend_from_slice(&read_buf[..n]);
-                counted += n as u64;
-                ctl.add_downloaded(n as u64);
-                ctl.throttle(n as u64).map_err(|e| (false, e))?;
+                let n = chunk.len() as u64;
+                out.extend_from_slice(&chunk);
+                counted += n;
+                ctl.add_downloaded(n);
+                throttle_async(ctl, n).await.map_err(|e| (false, e))?;
                 if let Some(limit) = expected_len {
                     if out.len() as u64 > limit {
                         return Err((true, "response larger than expected".to_string()));
@@ -1310,7 +1539,7 @@ pub fn fetch_bytes_into(
                 }
             }
             Ok(())
-        })();
+        });
         match res {
             Ok(()) => return Ok(()),
             Err((retryable, msg)) => {
@@ -1336,14 +1565,14 @@ pub fn fetch_bytes(
     range: Option<(u64, u64)>,
     expected_len: Option<u64>,
 ) -> Result<Vec<u8>, String> {
-    let mut read_buf = vec![0u8; 128 * 1024];
     let mut out = Vec::new();
-    fetch_bytes_into(ctl, url, range, expected_len, &mut read_buf, &mut out)?;
+    fetch_bytes_into(ctl, url, range, expected_len, &mut [], &mut out)?;
     Ok(out)
 }
 
 /// Stream bytes `[start, end]` (inclusive) of `url` straight into `file` at the same offsets,
-/// reusing caller-owned `buf` across chunks and retries.
+/// coalescing HTTP/2 frames into caller-owned `buf` (typically 256–512 KiB) to minimize disk
+/// write syscalls while resuming cleanly from the last flushed offset on transient drops.
 pub fn stream_range_to_file_with_buf(
     ctl: &JobCtl,
     url: &str,
@@ -1362,52 +1591,107 @@ pub fn stream_range_to_file_with_buf(
     }
     let mut offset = start;
     let mut attempt = 0u32;
+    let mut total_retries = 0u32;
     while offset <= end {
         attempt += 1;
         ctl.checkpoint()?;
-        let res = (|| -> Result<(), (bool, String)> {
-            let req = http_agent()
+        let before_offset = offset;
+        let res: Result<(), (bool, String)> = run_http(async {
+            let req = http_client()
                 .get(url)
                 .header("Accept-Encoding", "identity")
-                .header("Range", &format!("bytes={offset}-{end}"));
-            let mut resp = req.call().map_err(|e| (true, format!("request failed: {e}")))?;
+                .header("Range", format!("bytes={offset}-{end}"));
+            let mut resp = await_cancellable(ctl, req.send())
+                .await?
+                .map_err(|e| (true, format!("request failed: {e}")))?;
             let status = resp.status().as_u16();
-            if status == 200 && offset != 0 {
-                return Err((false, RANGE_IGNORED.to_string()));
+            if status == 206 {
+                if let Err(e) = validate_content_range(resp.headers(), offset, None) {
+                    return Err((false, format!("{RANGE_IGNORED} ({e})")));
+                }
+            } else if status == 200 {
+                if offset != 0 {
+                    return Err((false, RANGE_IGNORED.to_string()));
+                }
+            } else {
+                return Err((
+                    status == 408 || status == 429 || status >= 500,
+                    format!("HTTP {status}"),
+                ));
             }
-            if !(200..300).contains(&status) {
-                return Err((status == 408 || status == 429 || status >= 500, format!("HTTP {status}")));
-            }
-            let mut reader = resp.body_mut().as_reader();
-            while offset <= end {
+            let mut filled = 0usize;
+            let flush_buf = |buf: &[u8], filled: &mut usize, offset: &mut u64| -> Result<(), (bool, String)> {
+                if *filled > 0 {
+                    write_all_at(file, &buf[..*filled], *offset)
+                        .map_err(|e| (false, format!("disk write: {e}")))?;
+                    *offset += *filled as u64;
+                    *filled = 0;
+                }
+                Ok(())
+            };
+            while offset + (filled as u64) <= end {
                 if ctl.is_cancelled() {
                     return Err((false, CANCELLED.to_string()));
                 }
-                // offset <= end < u64::MAX, so `remaining` cannot overflow.
-                let remaining = end - offset + 1;
-                let want = usize::try_from(remaining).unwrap_or(usize::MAX).min(buf.len());
-                let n = reader
-                    .read(&mut buf[..want])
-                    .map_err(|e| (true, format!("read error: {e}")))?;
-                if n == 0 {
-                    return Err((true, "connection closed early".to_string()));
+                if ctl.is_paused() {
+                    flush_buf(buf, &mut filled, &mut offset)?;
+                    checkpoint_async(ctl).await.map_err(|e| (false, e))?;
                 }
-                write_all_at(file, &buf[..n], offset).map_err(|e| (false, format!("disk write: {e}")))?;
-                offset += n as u64;
-                ctl.add_downloaded(n as u64);
-                ctl.add_work(n as u64);
-                ctl.throttle(n as u64).map_err(|e| (false, e))?;
+                let next_chunk = match await_cancellable(ctl, resp.chunk()).await {
+                    Ok(Ok(Some(c))) => c,
+                    Ok(Ok(None)) => {
+                        flush_buf(buf, &mut filled, &mut offset)?;
+                        if offset <= end {
+                            return Err((true, "connection closed early".to_string()));
+                        }
+                        break;
+                    }
+                    Ok(Err(e)) => {
+                        flush_buf(buf, &mut filled, &mut offset)?;
+                        return Err((true, format!("read error: {e}")));
+                    }
+                    Err(cancel_err) => {
+                        let _ = flush_buf(buf, &mut filled, &mut offset);
+                        return Err(cancel_err);
+                    }
+                };
+                if next_chunk.is_empty() {
+                    continue;
+                }
+                // `offset + filled <= end < u64::MAX`, so `remaining` cannot overflow.
+                let remaining = end - (offset + filled as u64) + 1;
+                let take_total = usize::try_from(remaining).unwrap_or(usize::MAX).min(next_chunk.len());
+                let mut slice = &next_chunk[..take_total];
+                while !slice.is_empty() {
+                    let space = buf.len() - filled;
+                    let n = slice.len().min(space);
+                    buf[filled..filled + n].copy_from_slice(&slice[..n]);
+                    filled += n;
+                    slice = &slice[n..];
+                    if filled == buf.len() {
+                        flush_buf(buf, &mut filled, &mut offset)?;
+                    }
+                }
+                let credited = take_total as u64;
+                ctl.add_downloaded(credited);
+                ctl.add_work(credited);
+                throttle_async(ctl, credited).await.map_err(|e| (false, e))?;
             }
+            flush_buf(buf, &mut filled, &mut offset)?;
             Ok(())
-        })();
+        });
         match res {
             Ok(()) => return Ok(()),
             Err((retryable, msg)) => {
                 if msg == CANCELLED || ctl.is_cancelled() {
                     return Err(CANCELLED.to_string());
                 }
-                if retryable && attempt < 6 {
-                    std::thread::sleep(Duration::from_millis(500 * u64::from(attempt)));
+                if offset > before_offset {
+                    attempt = 0;
+                }
+                total_retries += 1;
+                if retryable && attempt < 6 && total_retries < 16 {
+                    std::thread::sleep(Duration::from_millis(500 * u64::from(attempt.max(1))));
                     continue;
                 }
                 return Err(format!("{} ({msg})", redact_url(url)));
@@ -1426,8 +1710,270 @@ pub fn stream_range_to_file(
     start: u64,
     end: u64,
 ) -> Result<(), String> {
-    let mut buf = vec![0u8; 256 * 1024];
+    let mut buf = vec![0u8; 512 * 1024];
     stream_range_to_file_with_buf(ctl, url, file, start, end, &mut buf)
+}
+
+/// Transfer outcome from [`stream_url_to_file`], including exact credited byte counts
+/// and an inline MD5 digest whenever the entire file was streamed from byte 0 in this call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamFileResult {
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub resumed_bytes: u64,
+    pub md5_hex: Option<String>,
+}
+
+/// Stream a large sequential file (such as a HoYoPlay `ldiff` patch pack) straight to `path`,
+/// resuming via HTTP `Range` if a partial file already exists on disk.
+///
+/// Coalesces network frames into `buf` (recommended 256–512 KiB) so disk I/O stays sequential,
+/// never buffers the whole file in memory, honors `JobCtl` cancel/pause + throttling, computes
+/// MD5 inline when streaming from byte 0 (avoiding a second disk read), and gracefully restarts
+/// from byte 0 if the server ignores `Range` or returns a mismatched slice.
+pub fn stream_url_to_file(
+    ctl: &JobCtl,
+    url: &str,
+    path: &Path,
+    expected_size: Option<u64>,
+    buf: &mut [u8],
+) -> Result<StreamFileResult, String> {
+    if buf.is_empty() {
+        return Err("Internal error: empty transfer buffer".to_string());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+
+    let mut offset = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if let Some(exp) = expected_size {
+        if offset > exp {
+            file.set_len(0)
+                .map_err(|e| format!("truncate {}: {e}", path.display()))?;
+            offset = 0;
+        } else if offset == exp {
+            if exp > 0 {
+                ctl.add_processed_bytes(exp);
+            }
+            return Ok(StreamFileResult {
+                total_bytes: exp,
+                downloaded_bytes: 0,
+                resumed_bytes: exp,
+                md5_hex: (exp == 0).then(|| md5_hex(&[])),
+            });
+        }
+    }
+    let mut resumed_credit = if offset > 0 {
+        ctl.add_processed_bytes(offset);
+        offset
+    } else {
+        0
+    };
+    let mut downloaded_this_file = 0u64;
+    let mut md5_ctx: Option<md5::Context> = (offset == 0).then(md5::Context::new);
+    let mut attempt = 0u32;
+    let mut total_retries = 0u32;
+
+    loop {
+        if let Some(exp) = expected_size {
+            if offset >= exp {
+                return Ok(StreamFileResult {
+                    total_bytes: offset,
+                    downloaded_bytes: downloaded_this_file,
+                    resumed_bytes: resumed_credit,
+                    md5_hex: md5_ctx.map(|c| format!("{:x}", c.compute())),
+                });
+            }
+        }
+        attempt += 1;
+        ctl.checkpoint()?;
+        let before_offset = offset;
+        let res: Result<bool, (bool, String)> = run_http(async {
+            let mut req = http_client()
+                .get(url)
+                .header("Accept-Encoding", "identity");
+            let sent_range = offset > 0;
+            if sent_range {
+                let hdr = match expected_size {
+                    Some(exp) if exp > 0 => format!("bytes={offset}-{}", exp - 1),
+                    _ => format!("bytes={offset}-"),
+                };
+                req = req.header("Range", hdr);
+            }
+            let mut resp = await_cancellable(ctl, req.send())
+                .await?
+                .map_err(|e| (true, format!("request failed: {e}")))?;
+            let status = resp.status().as_u16();
+            if sent_range && status == 416 {
+                // Stale partial file larger than remote: reset to 0 and retry cleanly.
+                file.set_len(0)
+                    .map_err(|e| (false, format!("truncate {}: {e}", path.display())))?;
+                ctl.sub_processed_bytes(resumed_credit);
+                ctl.sub_downloaded(downloaded_this_file);
+                ctl.sub_work(downloaded_this_file);
+                resumed_credit = 0;
+                downloaded_this_file = 0;
+                offset = 0;
+                md5_ctx = Some(md5::Context::new());
+                return Err((true, "HTTP 416 range reset".to_string()));
+            }
+            if sent_range && status == 206 {
+                if let Err(e) = validate_content_range(resp.headers(), offset, expected_size) {
+                    file.set_len(0)
+                        .map_err(|fe| (false, format!("truncate {}: {fe}", path.display())))?;
+                    ctl.sub_processed_bytes(resumed_credit);
+                    ctl.sub_downloaded(downloaded_this_file);
+                    ctl.sub_work(downloaded_this_file);
+                    resumed_credit = 0;
+                    downloaded_this_file = 0;
+                    offset = 0;
+                    md5_ctx = Some(md5::Context::new());
+                    return Err((true, format!("{RANGE_IGNORED} ({e})")));
+                }
+            } else if status == 200 {
+                if sent_range {
+                    // Server ignored Range and returned the full file: restart from 0 on this stream.
+                    file.set_len(0)
+                        .map_err(|e| (false, format!("truncate {}: {e}", path.display())))?;
+                    ctl.sub_processed_bytes(resumed_credit);
+                    ctl.sub_downloaded(downloaded_this_file);
+                    ctl.sub_work(downloaded_this_file);
+                    resumed_credit = 0;
+                    downloaded_this_file = 0;
+                    offset = 0;
+                    md5_ctx = Some(md5::Context::new());
+                }
+            } else {
+                return Err((
+                    status == 408 || status == 429 || status >= 500,
+                    format!("HTTP {status}"),
+                ));
+            }
+            if let (Some(exp), Some(clen)) = (expected_size, resp.content_length()) {
+                let want = exp.saturating_sub(offset);
+                if clen != want {
+                    return Err((
+                        true,
+                        format!("unexpected Content-Length {clen} (expected {want})"),
+                    ));
+                }
+            }
+            let mut filled = 0usize;
+            let flush_buf = |buf: &[u8],
+                             filled: &mut usize,
+                             offset: &mut u64,
+                             md5_ctx: &mut Option<md5::Context>|
+             -> Result<(), (bool, String)> {
+                if *filled > 0 {
+                    write_all_at(&file, &buf[..*filled], *offset)
+                        .map_err(|e| (false, format!("disk write: {e}")))?;
+                    if let Some(ctx) = md5_ctx.as_mut() {
+                        ctx.consume(&buf[..*filled]);
+                    }
+                    *offset += *filled as u64;
+                    *filled = 0;
+                }
+                Ok(())
+            };
+            loop {
+                if ctl.is_cancelled() {
+                    let _ = flush_buf(buf, &mut filled, &mut offset, &mut md5_ctx);
+                    return Err((false, CANCELLED.to_string()));
+                }
+                if ctl.is_paused() {
+                    flush_buf(buf, &mut filled, &mut offset, &mut md5_ctx)?;
+                    checkpoint_async(ctl).await.map_err(|e| (false, e))?;
+                }
+                let next_chunk = match await_cancellable(ctl, resp.chunk()).await {
+                    Ok(Ok(Some(c))) => c,
+                    Ok(Ok(None)) => {
+                        flush_buf(buf, &mut filled, &mut offset, &mut md5_ctx)?;
+                        break;
+                    }
+                    Ok(Err(e)) => {
+                        flush_buf(buf, &mut filled, &mut offset, &mut md5_ctx)?;
+                        return Err((true, format!("read error: {e}")));
+                    }
+                    Err(cancel_err) => {
+                        let _ = flush_buf(buf, &mut filled, &mut offset, &mut md5_ctx);
+                        return Err(cancel_err);
+                    }
+                };
+                if next_chunk.is_empty() {
+                    continue;
+                }
+                let mut slice = &next_chunk[..];
+                if let Some(exp) = expected_size {
+                    let pending = offset + (filled as u64);
+                    if pending.saturating_add(slice.len() as u64) > exp {
+                        file.set_len(0)
+                            .map_err(|e| (false, format!("truncate {}: {e}", path.display())))?;
+                        ctl.sub_processed_bytes(resumed_credit);
+                        ctl.sub_downloaded(downloaded_this_file);
+                        ctl.sub_work(downloaded_this_file);
+                        resumed_credit = 0;
+                        downloaded_this_file = 0;
+                        offset = 0;
+                        md5_ctx = Some(md5::Context::new());
+                        return Err((true, "response larger than expected".to_string()));
+                    }
+                }
+                let n_bytes = slice.len() as u64;
+                while !slice.is_empty() {
+                    let space = buf.len() - filled;
+                    let n = slice.len().min(space);
+                    buf[filled..filled + n].copy_from_slice(&slice[..n]);
+                    filled += n;
+                    slice = &slice[n..];
+                    if filled == buf.len() {
+                        flush_buf(buf, &mut filled, &mut offset, &mut md5_ctx)?;
+                    }
+                }
+                downloaded_this_file += n_bytes;
+                ctl.add_downloaded(n_bytes);
+                ctl.add_work(n_bytes);
+                throttle_async(ctl, n_bytes).await.map_err(|e| (false, e))?;
+            }
+            if let Some(exp) = expected_size {
+                if offset < exp {
+                    return Err((true, format!("truncated response ({offset} / {exp} bytes)")));
+                }
+            }
+            Ok(true)
+        });
+        match res {
+            Ok(true) => {
+                return Ok(StreamFileResult {
+                    total_bytes: offset,
+                    downloaded_bytes: downloaded_this_file,
+                    resumed_bytes: resumed_credit,
+                    md5_hex: md5_ctx.map(|c| format!("{:x}", c.compute())),
+                });
+            }
+            Ok(false) => continue,
+            Err((retryable, msg)) => {
+                if msg == CANCELLED || ctl.is_cancelled() {
+                    return Err(CANCELLED.to_string());
+                }
+                if offset > before_offset {
+                    attempt = 0;
+                }
+                total_retries += 1;
+                if retryable && attempt < 6 && total_retries < 16 {
+                    std::thread::sleep(Duration::from_millis(500 * u64::from(attempt.max(1))));
+                    continue;
+                }
+                return Err(format!("{} ({msg})", redact_url(url)));
+            }
+        }
+    }
 }
 
 /// Percent-encode each path segment of a CDN-relative path (spaces → `%20`, `/` kept).
@@ -1851,6 +2397,61 @@ pub fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
     file.write_all_at(buf, offset)
 }
 
+/// Mark or unmark a file as sparse on Windows NTFS (`FSCTL_SET_SPARSE`).
+///
+/// Prevents multi-second NTFS synchronous zero-fill stalls when chunks land at high offsets
+/// in a newly pre-allocated multi-GB staging file. Fails silently on non-NTFS volumes.
+#[cfg(windows)]
+pub fn set_file_sparse(file: &File, sparse: bool) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+
+    #[repr(C)]
+    struct FileSetSparseBuffer {
+        set_sparse: u8,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn DeviceIoControl(
+            h_device: *mut c_void,
+            dw_io_control_code: u32,
+            lp_in_buffer: *const c_void,
+            n_in_buffer_size: u32,
+            lp_out_buffer: *mut c_void,
+            n_out_buffer_size: u32,
+            lp_bytes_returned: *mut u32,
+            lp_overlapped: *mut c_void,
+        ) -> i32;
+    }
+
+    let mut in_buf = FileSetSparseBuffer {
+        set_sparse: u8::from(sparse),
+    };
+    let mut returned = 0u32;
+    // SAFETY: `file.as_raw_handle()` is a valid open Win32 file handle for the duration of the call,
+    // and `in_buf` / `returned` point to stack-allocated POD structs of the exact declared sizes.
+    unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            (&raw mut in_buf).cast::<c_void>(),
+            std::mem::size_of::<FileSetSparseBuffer>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &raw mut returned,
+            std::ptr::null_mut(),
+        ) != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_file_sparse(_file: &File, _sparse: bool) -> bool {
+    false
+}
+
 /// Staging path for an in-progress file (`<name>.halcyon_tmp`), kept across pause/resume
 /// and removed on explicit cancellation.
 pub fn staging_path(path: &Path) -> PathBuf {
@@ -2187,6 +2788,10 @@ pub(crate) mod test_http {
         Status(u16),
         /// Ignore any `Range` header and answer `200 OK` with the full body.
         IgnoreRange,
+        /// Answer `200 OK` with no `Content-Length` and append `usize` extra garbage bytes after `body`.
+        OversizedNoLength(usize),
+        /// Answer `206 Partial Content` with a forged `Content-Range` starting at the given offset.
+        WrongContentRange(u64),
     }
 
     pub struct RangeServer {
@@ -2263,16 +2868,26 @@ pub(crate) mod test_http {
             return stream.flush();
         }
         let total = body.len() as u64;
+        if let Some(Fault::OversizedNoLength(extra_bytes)) = fault {
+            write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")?;
+            stream.write_all(body)?;
+            stream.write_all(&vec![0xFFu8; extra_bytes])?;
+            return stream.flush();
+        }
         if let Some(Fault::IgnoreRange) = fault {
             range = None;
         }
         let (status, slice, extra) = match range {
             Some((a, b)) if a < total => {
                 let end = b.unwrap_or(total - 1).min(total - 1);
+                let cr_start = match fault {
+                    Some(Fault::WrongContentRange(fake)) => fake,
+                    _ => a,
+                };
                 (
                     "206 Partial Content",
                     &body[a as usize..=end as usize],
-                    format!("Content-Range: bytes {a}-{end}/{total}\r\n"),
+                    format!("Content-Range: bytes {cr_start}-{end}/{total}\r\n"),
                 )
             }
             Some(_) => ("416 Range Not Satisfiable", &body[..0], String::new()),
@@ -2663,5 +3278,152 @@ mod tests {
         }
         remove_dir_all_if_exists(&dir);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn stream_url_to_file_resumes_handles_truncation_and_ignore_range() {
+        use test_http::{Fault, RangeServer};
+
+        let dir = std::env::temp_dir().join(format!("halcyon_stream_url_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let body: Vec<u8> = (0..180_000u32).map(|i| (i.wrapping_mul(31) & 0xFF) as u8).collect();
+        let expected_md5 = md5_hex(&body);
+
+        // 1) Truncated first connection resumes via Range and writes exact bytes + inline MD5.
+        let srv = RangeServer::start_with_faults(body.clone(), vec![Fault::Truncate(50_000)]);
+        let dst1 = dir.join("pack1.ldiff");
+        let ctl1 = JobCtl::standalone("TestGame", "update", 2);
+        let mut buf = vec![0u8; 32 * 1024];
+        let res1 = stream_url_to_file(&ctl1, &srv.base_url, &dst1, Some(body.len() as u64), &mut buf).unwrap();
+        assert_eq!(res1.total_bytes, body.len() as u64);
+        assert_eq!(res1.md5_hex.as_deref(), Some(expected_md5.as_str()));
+        assert_eq!(md5_hex(&fs::read(&dst1).unwrap()), expected_md5);
+        assert_eq!(srv.requested_offsets(), vec![None, Some(50_000)]);
+
+        // 2) Pre-existing partial file resumes via Range without re-downloading prefix.
+        let srv2 = RangeServer::start(body.clone());
+        let dst2 = dir.join("pack2.ldiff");
+        fs::write(&dst2, &body[..60_000]).unwrap();
+        let ctl2 = JobCtl::standalone("TestGame", "update", 2);
+        let res2 = stream_url_to_file(&ctl2, &srv2.base_url, &dst2, Some(body.len() as u64), &mut buf).unwrap();
+        assert_eq!(res2.total_bytes, body.len() as u64);
+        assert_eq!(res2.resumed_bytes, 60_000);
+        assert_eq!(res2.downloaded_bytes, (body.len() - 60_000) as u64);
+        assert_eq!(res2.md5_hex, None, "resumed file must defer MD5 verification to disk read");
+        assert_eq!(md5_hex(&fs::read(&dst2).unwrap()), expected_md5);
+        assert_eq!(srv2.requested_offsets(), vec![Some(60_000)]);
+        assert_eq!(ctl2.downloaded(), (body.len() - 60_000) as u64);
+
+        // 3) Server ignoring Range restarts cleanly from byte 0 on the same stream.
+        let srv3 = RangeServer::start_with_faults(body.clone(), vec![Fault::IgnoreRange]);
+        let dst3 = dir.join("pack3.ldiff");
+        fs::write(&dst3, &body[..40_000]).unwrap();
+        let ctl3 = JobCtl::standalone("TestGame", "update", 2);
+        let res3 = stream_url_to_file(&ctl3, &srv3.base_url, &dst3, Some(body.len() as u64), &mut buf).unwrap();
+        assert_eq!(res3.total_bytes, body.len() as u64);
+        assert_eq!(res3.resumed_bytes, 0);
+        assert_eq!(res3.downloaded_bytes, body.len() as u64);
+        assert_eq!(res3.md5_hex.as_deref(), Some(expected_md5.as_str()));
+        assert_eq!(md5_hex(&fs::read(&dst3).unwrap()), expected_md5);
+        assert_eq!(ctl3.downloaded(), body.len() as u64);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stream_url_to_file_oversized_body_resets_offset_without_zero_hole() {
+        use test_http::{Fault, RangeServer};
+
+        let dir = std::env::temp_dir().join(format!("halcyon_stream_oversize_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let body: Vec<u8> = (0..100_000u32).map(|i| ((i.wrapping_mul(17) ^ 0xA5) & 0xFF) as u8).collect();
+        let expected_md5 = md5_hex(&body);
+        // Attempt 1 sends 100_000 + 2_048 bytes without Content-Length (flushing past our 16 KiB
+        // buffer before overflowing); attempt 2 serves the exact body cleanly.
+        let srv = RangeServer::start_with_faults(body.clone(), vec![Fault::OversizedNoLength(2048)]);
+        let dst = dir.join("pack.ldiff");
+        let ctl = JobCtl::standalone("TestGame", "update", 2);
+        let mut buf = vec![0u8; 16 * 1024];
+
+        let res = stream_url_to_file(&ctl, &srv.base_url, &dst, Some(body.len() as u64), &mut buf).unwrap();
+        assert_eq!(res.total_bytes, body.len() as u64);
+        assert_eq!(res.downloaded_bytes, body.len() as u64);
+        assert_eq!(res.resumed_bytes, 0);
+        assert_eq!(res.md5_hex.as_deref(), Some(expected_md5.as_str()));
+        assert_eq!(ctl.downloaded(), body.len() as u64);
+        assert_eq!(srv.requested_offsets(), vec![None, None], "retry must restart at offset 0");
+        assert_eq!(fs::read(&dst).unwrap(), body, "file must contain exact bytes with no zero hole");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_rejects_mismatched_content_range_and_204_no_content() {
+        use test_http::{Fault, RangeServer};
+
+        let dir = std::env::temp_dir().join(format!("halcyon_http_strict_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let body: Vec<u8> = (0..1024u32).map(|i| (i & 0xFF) as u8).collect();
+        let ctl = JobCtl::standalone("TestGame", "update", 2);
+
+        // 1) 204 No Content must be rejected by fetch_bytes_into, stream_range_to_file_with_buf,
+        // and stream_url_to_file.
+        let srv_204 = RangeServer::start_with_faults(
+            body.clone(),
+            vec![Fault::Status(204), Fault::Status(204), Fault::Status(204)],
+        );
+        let mut out = Vec::new();
+        let err = fetch_bytes_into(&ctl, &srv_204.base_url, None, None, &mut [], &mut out)
+            .expect_err("204 must be rejected by fetch_bytes_into");
+        assert!(err.contains("HTTP 204"), "{err}");
+
+        let f_path = dir.join("range_204.bin");
+        fs::write(&f_path, vec![0u8; 256]).unwrap();
+        let file = fs::OpenOptions::new().read(true).write(true).open(&f_path).unwrap();
+        let mut buf = vec![0u8; 64];
+        let err = stream_range_to_file_with_buf(&ctl, &srv_204.base_url, &file, 0, 127, &mut buf)
+            .expect_err("204 must be rejected by stream_range_to_file_with_buf");
+        assert!(err.contains("HTTP 204"), "{err}");
+
+        let err = stream_url_to_file(&ctl, &srv_204.base_url, &dir.join("url_204.bin"), Some(1024), &mut buf)
+            .expect_err("204 must be rejected by stream_url_to_file");
+        assert!(err.contains("HTTP 204"), "{err}");
+
+        // 2) HTTP 206 with mismatched Content-Range start offset must be rejected.
+        let srv_cr = RangeServer::start_with_faults(
+            body.clone(),
+            vec![
+                Fault::WrongContentRange(0),
+                Fault::WrongContentRange(0),
+                Fault::WrongContentRange(0),
+            ],
+        );
+        let err = fetch_bytes_into(&ctl, &srv_cr.base_url, Some((100, 199)), Some(100), &mut [], &mut out)
+            .expect_err("mismatched Content-Range must be rejected by fetch_bytes_into");
+        assert!(err.contains(RANGE_IGNORED), "{err}");
+
+        let err = stream_range_to_file_with_buf(&ctl, &srv_cr.base_url, &file, 100, 199, &mut buf)
+            .expect_err("mismatched Content-Range must be rejected by stream_range_to_file_with_buf");
+        assert!(err.contains(RANGE_IGNORED), "{err}");
+
+        // stream_url_to_file resets to 0 on mismatched 206 Content-Range and recovers cleanly on retry.
+        let resume_path = dir.join("resume_cr.bin");
+        fs::write(&resume_path, &body[..100]).unwrap();
+        let ctl_rec = JobCtl::standalone("TestGame", "update", 2);
+        let res = stream_url_to_file(&ctl_rec, &srv_cr.base_url, &resume_path, Some(body.len() as u64), &mut buf)
+            .expect("stream_url_to_file should reset and recover on retry");
+        assert_eq!(res.total_bytes, body.len() as u64);
+        assert_eq!(res.resumed_bytes, 0);
+        assert_eq!(res.downloaded_bytes, body.len() as u64);
+        assert_eq!(fs::read(&resume_path).unwrap(), body);
+
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
