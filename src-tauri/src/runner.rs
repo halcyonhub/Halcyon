@@ -7072,14 +7072,12 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.2";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.3";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Arknights (MAA v6):** Native read-modify-write sync for `config/gui.new.json`, exact v6 `ClientType` enum mapping (`YoStarEN → EN`, etc.), automatic PC client launch (`ConnectSettings.Config = "PC"`, `StartPcClient`, `PcClientPath`, `RunDirectly`), `TaskChainError` failure tracking, `OverrideGuard` backup/restore, and pre-run config self-healing.
-- **Endfield (MaaEnd):** Unattended `--autostart --instance Halcyon --quit-after-run` CLI launch, `__MXU_PRETASK__LaunchGamePC` pretask with automatic `Launcher.exe` discovery, and `CloseGamePC` sync.
-- **NIKKE (NKAS):** Headless one-shot `toolkit\python.exe` execution (instead of opening the idle WebUI), automatic `LauncherPath` discovery, safe `"intl"`/`"hmt"` client mapping, and clean `WhenTaskQueueEmpty = "close_game"` exit.
-- **Routines & Runner v15:** Routine "Leave open" steps now temporarily override native post-run close actions for MAA, MaaEnd, and NKAS; corrupt bot configs are preserved with explicit errors instead of being silently overwritten; `run_gacha_dailies.ps1` auto-upgrades to v15.
-- **ZZZ Profile Polish:** Updated **Genesis Flare** attribute tint to azure blue (`#52a4ff`) with its 4-point star flame glyph."#;
+- **Arknights PC Client (6/6 Verified):** Added automatic MAA v6 `platform_diff/PC` HUD template overlays (Home, Theme Switch, Combat, Base, Auto Recruit, Credit Store / Visit Friends, and Collect Rewards) with `maskRange` preservation and automatic upstream step-back — leaving stock MAA files untouched.
+- **MAA Runner & Diagnostics (v19):** Fixed `CloseDown` `TaskChainStopped` false-aborting completed runs, added fail-fast `gui.log` `LinkStart` error detection, disabled unintended `UserDataUpdateTask` scans by default, and protected unrelated Android emulators during PC-mode cleanup.
+- **Arknights PC Display & Scale Safety:** Temporarily enforces `1280×720 Windowed` and `uiScaler: 0.0` (100% UI scale) during Arknights PC bot runs to avoid 1080p multi-monitor clamping, then restores your personal settings afterward."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
