@@ -1269,6 +1269,7 @@ function buildFgoFarmingCards(
         }),
         toggle("auto_cast_extra_skills", "Auto-cast extra Servant skills", "Allows MaaFgo to cast remaining off-cooldown Servant skills automatically during battle."),
         toggle("stop_at_max_bond", "Stop at max Bond", "Halts repeated farming automatically if a party Servant hits their Bond cap."),
+        toggle("stop_at_bond_9", "Stop at Bond 9", "Takes a screenshot and halts repeated farming if any own Servant reaches Bond 9. Works independently of Stop at max Bond."),
         toggle("skip_story", "Skip story dialogues", "Automatically skips story cutscenes during automated quest clearing."),
       ],
     },

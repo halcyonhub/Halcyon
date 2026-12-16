@@ -6429,6 +6429,7 @@ pub struct MaaFgoSettings {
     pub daily_battle: bool,
     pub claim_present_box: bool,
     pub stop_at_max_bond: bool,
+    pub stop_at_bond_9: bool,
     pub skip_story: bool,
     pub connect_method: String,
     pub adb_address: String,
@@ -6462,6 +6463,7 @@ impl Default for MaaFgoSettings {
             daily_battle: true,
             claim_present_box: false,
             stop_at_max_bond: true,
+            stop_at_bond_9: false,
             skip_story: true,
             connect_method: "MuMu".to_string(),
             adb_address: "127.0.0.1:16384".to_string(),
@@ -6646,6 +6648,7 @@ pub(crate) fn sync_mxu_maafgo_config_at(
     }
     battle_opts.insert("原生自动战斗跳过剧情".to_string(), mxu_switch(s.skip_story));
     battle_opts.insert("原生自动战斗羁绊满停止".to_string(), mxu_switch(s.stop_at_max_bond));
+    battle_opts.insert("原生自动战斗羁绊9停止".to_string(), mxu_switch(s.stop_at_bond_9));
     battle_opts.insert("原生自动战斗使用Chaldea队伍".to_string(), mxu_switch(has_plan));
     if has_plan {
         battle_opts.insert(
@@ -10284,6 +10287,70 @@ mod yaml_tests {
         assert_eq!(
             battle2["optionValues"]["chaldea_gate_quest_ember_level"],
             json!({ "type": "select", "caseName": "5" })
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maafgo_v2055_stop_at_bond_9_default_deser_and_mxu_sync() {
+        // 1. Default is false (matches upstream default_case: "No")
+        let defaults = MaaFgoSettings::default();
+        assert!(!defaults.stop_at_bond_9);
+        assert!(defaults.stop_at_max_bond);
+
+        // 2. Legacy config without stop_at_bond_9 deserializes cleanly to false
+        let legacy_json = json!({
+            "preset": "DailyFull",
+            "stop_at_max_bond": true
+        });
+        let parsed: MaaFgoSettings = serde_json::from_value(legacy_json).unwrap();
+        assert!(!parsed.stop_at_bond_9);
+        assert!(parsed.stop_at_max_bond);
+
+        // 3. MXU JSON sync outputs switch for both false and true independently of stop_at_max_bond
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maafgo_v2055_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let read_battle_task = |root: &Path| -> Value {
+            let raw = fs::read_to_string(root.join("config").join("mxu-MaaFgo.json")).unwrap();
+            let doc: Value = serde_json::from_str(&raw).unwrap();
+            doc["instances"][0]["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == "halcyon-battle")
+                .unwrap()
+                .clone()
+        };
+
+        let mut s = MaaFgoSettings::default();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let task_default = read_battle_task(&dir);
+        assert_eq!(
+            task_default["optionValues"]["原生自动战斗羁绊满停止"],
+            json!({ "type": "switch", "value": true })
+        );
+        assert_eq!(
+            task_default["optionValues"]["原生自动战斗羁绊9停止"],
+            json!({ "type": "switch", "value": false })
+        );
+
+        s.stop_at_max_bond = false;
+        s.stop_at_bond_9 = true;
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let task_bond9 = read_battle_task(&dir);
+        assert_eq!(
+            task_bond9["optionValues"]["原生自动战斗羁绊满停止"],
+            json!({ "type": "switch", "value": false })
+        );
+        assert_eq!(
+            task_bond9["optionValues"]["原生自动战斗羁绊9停止"],
+            json!({ "type": "switch", "value": true })
         );
 
         let _ = fs::remove_dir_all(&dir);
