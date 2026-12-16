@@ -3957,7 +3957,7 @@ pub(crate) fn ensure_maa_runtime_config_at(
         if let Some(ref s) = effective_settings {
             if native
                 .as_ref()
-                .is_none_or(|doc| v6 && (changed || maa_v6_config_needs_heal(doc, s)))
+                .is_none_or(|doc| v6 && (changed || maa_v6_config_needs_heal(doc, s, Some(root))))
             {
                 sync_maa_native_config(root, s)?;
                 changed = true;
@@ -4550,6 +4550,22 @@ fn is_maa_v6_root(maa_root: &Path) -> Result<bool, String> {
         || maa_root.join("MaaWin32ControlUnit.dll").is_file())
 }
 
+pub(crate) const MAA_EMULATOR_EXES: &[&str] = &[
+    "hd-player.exe",
+    "mumuplayer.exe",
+    "mumunxmain.exe",
+    "mumunxdevice.exe",
+    "mumuvmmheadless.exe",
+    "nemuplayer.exe",
+    "nemuheadless.exe",
+    "dnplayer.exe",
+    "nox.exe",
+    "ldvboxheadless.exe",
+    "memu.exe",
+    "adb.exe",
+    "bluestacks.exe",
+];
+
 fn is_maa_pc_client_exe(game_path: &str) -> bool {
     let trimmed = game_path.trim();
     if trimmed.is_empty() {
@@ -4567,22 +4583,7 @@ fn is_maa_pc_client_exe(game_path: &str) -> bool {
     if !lower.ends_with(".exe") {
         return false;
     }
-    const EMULATOR_EXES: &[&str] = &[
-        "hd-player.exe",
-        "mumuplayer.exe",
-        "mumunxmain.exe",
-        "mumunxdevice.exe",
-        "mumuvmmheadless.exe",
-        "nemuplayer.exe",
-        "nemuheadless.exe",
-        "dnplayer.exe",
-        "nox.exe",
-        "ldvboxheadless.exe",
-        "memu.exe",
-        "adb.exe",
-        "bluestacks.exe",
-    ];
-    !EMULATOR_EXES.contains(&lower.as_str())
+    !MAA_EMULATOR_EXES.contains(&lower.as_str())
 }
 
 fn map_maa_v6_client_type(server: &str) -> &'static str {
@@ -4610,7 +4611,899 @@ fn maa_v6_post_actions(after_finish: &str, pc_mode: bool) -> &'static str {
     }
 }
 
-fn maa_v6_config_needs_heal(root: &Value, s: &MaaSettings) -> bool {
+fn maa_pc_switch_theme_src_png(maa_root: &Path) -> PathBuf {
+    maa_root
+        .join("resource")
+        .join("template")
+        .join("UiTheme")
+        .join("SwitchTheme")
+        .join("SwitchTheme@ChangeTheme.png")
+}
+
+fn maa_pc_switch_theme_dst_png(maa_root: &Path) -> PathBuf {
+    maa_root
+        .join("resource")
+        .join("platform_diff")
+        .join("PC")
+        .join("resource")
+        .join("template")
+        .join("UiTheme")
+        .join("SwitchTheme")
+        .join("SwitchTheme@ChangeTheme-halcyon-v2.png")
+}
+
+fn maa_pc_switch_theme_overlay_json_path(maa_root: &Path) -> PathBuf {
+    maa_root
+        .join("resource")
+        .join("platform_diff")
+        .join("PC")
+        .join("resource")
+        .join("tasks")
+        .join("UiTheme")
+        .join("HalcyonSwitchThemePc.json")
+}
+
+const MAA_PC_DEFAULT_HOME_TEMPLATES: &[(&str, &str, f64)] = &[
+    ("DepotDefault", "DepotEnter", 0.93),
+    ("InfrastDefault", "EnterInfrast", 0.93),
+    ("FriendsDefault", "Friends", 0.88),
+    ("GachaDefault", "GachaEnter", 0.94),
+    ("MallDefault", "Mall", 0.93),
+    ("OperBoxDefault", "OperBoxEnter", 0.93),
+    ("RecruitDefault", "Recruit", 0.93),
+    ("TaskDefault", "Task", 0.93),
+    ("TerminalDefault", "Terminal", 0.93),
+];
+
+fn map_maa_global_resource_dir(server: &str) -> Option<&'static str> {
+    match map_maa_v6_client_type(server) {
+        "EN" => Some("YoStarEN"),
+        "JP" => Some("YoStarJP"),
+        "KR" => Some("YoStarKR"),
+        "Txwy" => Some("txwy"),
+        _ => None,
+    }
+}
+
+fn maa_pc_default_home_src_png(maa_root: &Path, region: &str, stem: &str) -> PathBuf {
+    maa_root
+        .join("resource")
+        .join("global")
+        .join(region)
+        .join("resource")
+        .join("template")
+        .join("UiTheme")
+        .join("Default")
+        .join(format!("{stem}.png"))
+}
+
+fn maa_pc_default_home_upstream_90_png(maa_root: &Path, region: &str, stem: &str) -> PathBuf {
+    maa_root
+        .join("resource")
+        .join("global")
+        .join(region)
+        .join("resource")
+        .join("template")
+        .join("UiTheme")
+        .join("Default")
+        .join(format!("{stem}-90.png"))
+}
+
+fn maa_pc_default_home_dst_rel(region: &str, stem: &str) -> String {
+    format!("Default/{stem}-halcyon-pc-{region}.png")
+}
+
+fn maa_pc_default_home_dst_png(maa_root: &Path, region: &str, stem: &str) -> PathBuf {
+    maa_root
+        .join("resource")
+        .join("platform_diff")
+        .join("PC")
+        .join("resource")
+        .join("template")
+        .join("UiTheme")
+        .join("Default")
+        .join(format!("{stem}-halcyon-pc-{region}.png"))
+}
+
+fn maa_pc_scaled_dims(src_png: &Path, scale: f64) -> Option<(u32, u32)> {
+    let (w, h) = image::image_dimensions(src_png).ok()?;
+    let target_w = ((w as f64) * scale).round().max(1.0) as u32;
+    let target_h = ((h as f64) * scale).round().max(1.0) as u32;
+    Some((target_w, target_h))
+}
+
+fn maa_pc_active_default_home_entries(
+    maa_root: &Path,
+    server: &str,
+) -> Vec<(&'static str, &'static str, &'static str, PathBuf, PathBuf, (u32, u32))> {
+    let Some(region) = map_maa_global_resource_dir(server) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for &(task_name, stem, scale) in MAA_PC_DEFAULT_HOME_TEMPLATES {
+        let src = maa_pc_default_home_src_png(maa_root, region, stem);
+        if !src.is_file() {
+            continue;
+        }
+        // If upstream MAA ever ships native `<stem>-90.png` for this global region, step back.
+        if maa_pc_default_home_upstream_90_png(maa_root, region, stem).is_file() {
+            continue;
+        }
+        if let Some(dims) = maa_pc_scaled_dims(&src, scale) {
+            let dst = maa_pc_default_home_dst_png(maa_root, region, stem);
+            out.push((task_name, stem, region, src, dst, dims));
+        }
+    }
+    out
+}
+
+struct MaaPcHudTemplateSpec {
+    task_names: &'static [&'static str],
+    subdir: &'static [&'static str],
+    stem: &'static str,
+    extra_stock_templates: &'static [&'static str],
+    prefer_global: bool,
+    scale: f64,
+    templ_threshold: Option<f64>,
+    roi: Option<[u32; 4]>,
+}
+
+/// Core daily 2D HUD templates that render at ~88-92% scale on the Arknights PC client at
+/// 1280x720 compared to MAA's mobile/emulator-cropped originals. Each entry keeps the stock
+/// template(s) first and appends a Halcyon-generated PC-scaled PNG in `platform_diff/PC`,
+/// automatically stepping back if upstream MAA ever ships a native PC override.
+const MAA_PC_HUD_TEMPLATES: &[MaaPcHudTemplateSpec] = &[
+    // Global confirmation dialog ("Return to the friend interface?", "Exit Base?", Recruit refresh)
+    MaaPcHudTemplateSpec {
+        task_names: &[
+            "ReturnConfirm",
+            "RecruitRefreshConfirm",
+            "AccountLogoutConfirm",
+            "OfflineConfirmAfterBattle",
+        ],
+        subdir: &[],
+        stem: "PopupConfirm",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.88,
+        templ_threshold: None,
+        roi: None,
+    },
+    // Combat / Stage Navigation (Fight & Mall credit fight)
+    MaaPcHudTemplateSpec {
+        task_names: &["StageTheme"],
+        subdir: &["StageNavigation", "Episode"],
+        stem: "StageTheme",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.88,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["StageResource"],
+        subdir: &["StageNavigation", "Resource"],
+        stem: "StageResource",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["StageEpisode"],
+        subdir: &["StageNavigation", "Episode"],
+        stem: "StageEpisode",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["UsePrts", "StageQueue@UsePrts"],
+        subdir: &["Battle", "UsePrts"],
+        stem: "UsePrts",
+        extra_stock_templates: &[],
+        prefer_global: true,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["NotUsePrts"],
+        subdir: &["Battle", "UsePrts"],
+        stem: "NotUsePrts",
+        extra_stock_templates: &[],
+        prefer_global: true,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["UsePrtsSuccessCheck"],
+        subdir: &["Battle", "UsePrts"],
+        stem: "UsePrtsSuccess",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["FightSeries-Icon", "FightSeries-Open", "FightSeries-Closed"],
+        subdir: &["Battle", "Series"],
+        stem: "FightSeries-Icon",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["FightSeries-Opened", "FightSeries-Close", "FightSeries-NotClosed"],
+        subdir: &["Battle", "Series"],
+        stem: "FightSeries-Indicator",
+        extra_stock_templates: &[],
+        prefer_global: true,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["StartButton2", "StartButton2TryAgain"],
+        subdir: &["Battle", "StartButton"],
+        stem: "StartButton2",
+        extra_stock_templates: &["StartButton2Adverse.png"],
+        prefer_global: true,
+        scale: 0.90,
+        templ_threshold: None,
+        // On PC the orange MISSION START button sits at x=998 (2px left of stock roi x=1000).
+        roi: Some([960, 340, 260, 350]),
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["EndOfAction", "EndOfActionThenStop"],
+        subdir: &["Battle", "BattleFlag"],
+        stem: "EndOfAction",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: Some([0, 280, 90, 80]),
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["StageSanityCost"],
+        subdir: &["Battle", "Sanity"],
+        stem: "StageSanityCost",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["UseMedicine"],
+        subdir: &["Battle", "Sanity", "Medicine"],
+        stem: "UseMedicine",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        // On PC the potion tab icon sits at y=114..150, touching the bottom of stock roi [580,50,400,100].
+        roi: Some([580, 50, 400, 120]),
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["MedicineConfirm", "StoneConfirm"],
+        subdir: &["Battle", "Sanity", "Medicine"],
+        stem: "MedicineConfirm",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        // On PC the checkmark button sits at x=1001, 1px from stock roi x=1000.
+        roi: Some([980, 500, 220, 150]),
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["UseStone"],
+        subdir: &["Battle", "Sanity", "Stone"],
+        stem: "UseStone",
+        extra_stock_templates: &[],
+        prefer_global: true,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["NoStone"],
+        subdir: &["Battle", "Sanity", "Stone"],
+        stem: "NoStone",
+        extra_stock_templates: &[],
+        prefer_global: true,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    // Base (Infrast)
+    MaaPcHudTemplateSpec {
+        task_names: &["InfrastEnteredFlag"],
+        subdir: &["InfrastPic"],
+        stem: "InfrastOverview",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.88,
+        templ_threshold: Some(0.90),
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["InfrastNotification"],
+        subdir: &["InfrastPic", "Notification"],
+        stem: "InfrastNotification",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.88,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["InfrastEnterRotation"],
+        subdir: &["InfrastPic", "Notification"],
+        stem: "InfrastOverviewEnter",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.88,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["InfrastRotationClick"],
+        subdir: &["InfrastPic", "Notification"],
+        stem: "InfrastQueueRotation",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["InfrastEnterTrim"],
+        subdir: &["InfrastPic"],
+        stem: "InfrastEnterTrim",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["InfrastTrimClick"],
+        subdir: &["InfrastPic", "Notification"],
+        stem: "InfrastOperatorTrim",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    // Credit Store & Visit Friends (Mall / Visit)
+    MaaPcHudTemplateSpec {
+        task_names: &["FriendsList"],
+        subdir: &["Credit", "Friend"],
+        stem: "FriendsList",
+        extra_stock_templates: &[],
+        prefer_global: true,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["StartToVisit"],
+        subdir: &["Credit", "Friend"],
+        stem: "StartToVisit",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["VisitNext"],
+        subdir: &["Credit", "Friend"],
+        stem: "VisitNext",
+        extra_stock_templates: &[],
+        prefer_global: true,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["VisitNextBlack"],
+        subdir: &["Credit", "Friend"],
+        stem: "VisitNextBlack",
+        extra_stock_templates: &[],
+        prefer_global: true,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["CollectCredit"],
+        subdir: &["Credit", "Store"],
+        stem: "CollectCredit",
+        extra_stock_templates: &[],
+        prefer_global: true,
+        scale: 0.88,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["CreditShop-Commodities"],
+        subdir: &["Credit", "Store"],
+        stem: "CreditPoint",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["CreditShop-BuyIt"],
+        subdir: &["Credit", "Store"],
+        stem: "BuyIt",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &[
+            "CreditShop-Bought",
+            "InfrastRewardRecycleProduct",
+            "MiningActivitiesEarnRewards",
+            "OrundumActivitiesEarnRewards",
+            "SpecialAccessActivitiesEarnRewards",
+            "GreenTicket@Store@PurchasedConfirm",
+            "GreenTicket@Store@SecondFloorPurchasedConfirm",
+            "YellowTicket@Store@PurchasedConfirm",
+            "RedTicket@Store@PurchasedConfirm",
+        ],
+        subdir: &[],
+        stem: "ItemObtainedIcon",
+        extra_stock_templates: &[],
+        prefer_global: false,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    // Collect Rewards (Award)
+    MaaPcHudTemplateSpec {
+        task_names: &["WeeklyTask", "DailyTask"],
+        subdir: &["Award"],
+        stem: "WeeklyTask",
+        extra_stock_templates: &[],
+        prefer_global: true,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+    MaaPcHudTemplateSpec {
+        task_names: &["ReceiveAward"],
+        subdir: &["Award"],
+        stem: "ReceiveAward",
+        extra_stock_templates: &[],
+        prefer_global: true,
+        scale: 0.90,
+        templ_threshold: None,
+        roi: None,
+    },
+];
+
+struct MaaPcHudActiveEntry {
+    task_names: Vec<String>,
+    stock_templates: Vec<String>,
+    dst_filename: String,
+    src_png: PathBuf,
+    dst_png: PathBuf,
+    dims: (u32, u32),
+    templ_threshold: Option<f64>,
+    roi: Option<[u32; 4]>,
+}
+
+fn join_subdir(base: PathBuf, subdir: &[&str]) -> PathBuf {
+    subdir.iter().fold(base, |acc, seg| acc.join(seg))
+}
+
+fn maa_pc_hud_dst_filename(stem: &str, region: Option<&str>) -> String {
+    match region {
+        Some(r) => format!("{stem}-halcyon-pc-{r}.png"),
+        None => format!("{stem}-halcyon-pc.png"),
+    }
+}
+
+fn maa_pc_hud_dst_png(maa_root: &Path, subdir: &[&str], dst_filename: &str) -> PathBuf {
+    join_subdir(
+        maa_root
+            .join("resource")
+            .join("platform_diff")
+            .join("PC")
+            .join("resource")
+            .join("template"),
+        subdir,
+    )
+    .join(dst_filename)
+}
+
+fn maa_pc_hud_has_upstream_override(maa_root: &Path, subdir: &[&str], stem: &str) -> bool {
+    let dir = join_subdir(
+        maa_root
+            .join("resource")
+            .join("platform_diff")
+            .join("PC")
+            .join("resource")
+            .join("template"),
+        subdir,
+    );
+    dir.join(format!("{stem}.png")).is_file() || dir.join(format!("{stem}PC.png")).is_file()
+}
+
+fn maa_pc_active_hud_entries(maa_root: &Path, server: &str) -> Vec<MaaPcHudActiveEntry> {
+    let region = map_maa_global_resource_dir(server);
+    let mut out = Vec::new();
+    for spec in MAA_PC_HUD_TEMPLATES {
+        if maa_pc_hud_has_upstream_override(maa_root, spec.subdir, spec.stem) {
+            continue;
+        }
+        let global_src = if spec.prefer_global {
+            region.map(|r| {
+                (
+                    r,
+                    join_subdir(
+                        maa_root
+                            .join("resource")
+                            .join("global")
+                            .join(r)
+                            .join("resource")
+                            .join("template"),
+                        spec.subdir,
+                    )
+                    .join(format!("{}.png", spec.stem)),
+                )
+            })
+        } else {
+            None
+        };
+        let (used_region, src_png) = match global_src {
+            Some((r, p)) if p.is_file() => (Some(r), p),
+            _ => (
+                None,
+                join_subdir(maa_root.join("resource").join("template"), spec.subdir)
+                    .join(format!("{}.png", spec.stem)),
+            ),
+        };
+        if !src_png.is_file() {
+            continue;
+        }
+        if let Some(dims) = maa_pc_scaled_dims(&src_png, spec.scale) {
+            let dst_filename = maa_pc_hud_dst_filename(spec.stem, used_region);
+            let dst_png = maa_pc_hud_dst_png(maa_root, spec.subdir, &dst_filename);
+            let mut stock_templates = Vec::with_capacity(1 + spec.extra_stock_templates.len());
+            stock_templates.push(format!("{}.png", spec.stem));
+            for &extra in spec.extra_stock_templates {
+                stock_templates.push(extra.to_string());
+            }
+            out.push(MaaPcHudActiveEntry {
+                task_names: spec.task_names.iter().map(|s| (*s).to_string()).collect(),
+                stock_templates,
+                dst_filename,
+                src_png,
+                dst_png,
+                dims,
+                templ_threshold: spec.templ_threshold,
+                roi: spec.roi,
+            });
+        }
+    }
+
+    // Dynamically cover every bundled Main Story Movements episode tile (`00@EnterEpisodeNew.png`..
+    // `17@EnterEpisodeNew.png`, etc.), which render at 0.92x scale on PC (0.7776 -> 0.9575).
+    let episode_subdir: &[&str] = &["StageNavigation", "Episode"];
+    let episode_src_dir = join_subdir(maa_root.join("resource").join("template"), episode_subdir);
+    if let Ok(read_dir) = fs::read_dir(&episode_src_dir) {
+        let mut episode_stems = Vec::new();
+        for dir_entry in read_dir.flatten() {
+            let path = dir_entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if let Some(stem) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".png"))
+            {
+                if stem.ends_with("@EnterEpisodeNew") {
+                    episode_stems.push((stem.to_string(), path));
+                }
+            }
+        }
+        episode_stems.sort_by(|a, b| a.0.cmp(&b.0));
+        for (stem, src_png) in episode_stems {
+            if maa_pc_hud_has_upstream_override(maa_root, episode_subdir, &stem) {
+                continue;
+            }
+            if let Some(dims) = maa_pc_scaled_dims(&src_png, 0.92) {
+                let dst_filename = maa_pc_hud_dst_filename(&stem, None);
+                let dst_png = maa_pc_hud_dst_png(maa_root, episode_subdir, &dst_filename);
+                out.push(MaaPcHudActiveEntry {
+                    task_names: vec![stem.clone()],
+                    stock_templates: vec![format!("{stem}.png")],
+                    dst_filename,
+                    src_png,
+                    dst_png,
+                    dims,
+                    templ_threshold: None,
+                    roi: None,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+fn maa_pc_resource_overlay_expected_json(
+    maa_root: &Path,
+    server: &str,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "SwitchTheme@ChangeTheme".to_string(),
+        json!({
+            "template": [
+                "SwitchTheme@ChangeTheme.png",
+                "SwitchTheme@ChangeTheme-halcyon-v2.png"
+            ]
+        }),
+    );
+    map.insert(
+        "SwitchThemeByNameChangeTheme".to_string(),
+        json!({
+            "template": [
+                "SwitchTheme@ChangeTheme.png",
+                "SwitchTheme@ChangeTheme-halcyon-v2.png"
+            ]
+        }),
+    );
+    map.insert(
+        "SwitchTheme@CancelThemeChange".to_string(),
+        json!({
+            "roi": [850, 632, 220, 64]
+        }),
+    );
+    // On PC's ~90% scaled top-right Movements header, the right-aligned "Default" tab shifts
+    // ~55px rightward (`x=801..843`) past YoStarEN's narrow mobile ROI `[747, 27, 58, 26]`.
+    // Widen just enough to cover both mobile (`695..805`) and PC (`801..843`) before "Reward" (`~875`).
+    map.insert(
+        "ClickChapterNewDefaultProgress".to_string(),
+        json!({
+            "roi": [695, 20, 175, 42]
+        }),
+    );
+    map.insert(
+        "EnterEpisodeNew-Click".to_string(),
+        json!({
+            "roi": [1050, 575, 220, 85]
+        }),
+    );
+    for (task_name, stem, region, _, _, _) in maa_pc_active_default_home_entries(maa_root, server) {
+        map.insert(
+            task_name.to_string(),
+            json!({
+                "template": [
+                    format!("Default/{stem}.png"),
+                    format!("Default/{stem}-90.png"),
+                    maa_pc_default_home_dst_rel(region, stem)
+                ]
+            }),
+        );
+    }
+    for entry in maa_pc_active_hud_entries(maa_root, server) {
+        let mut templates = entry.stock_templates;
+        templates.push(entry.dst_filename);
+        let mut obj = serde_json::Map::new();
+        obj.insert("template".to_string(), json!(templates));
+        if let Some(thr) = entry.templ_threshold {
+            obj.insert("templThreshold".to_string(), json!(thr));
+        }
+        if let Some(roi) = entry.roi {
+            obj.insert("roi".to_string(), json!(roi));
+        }
+        let val = Value::Object(obj);
+        for task_name in entry.task_names {
+            map.insert(task_name, val.clone());
+        }
+    }
+    Value::Object(map)
+}
+
+fn maa_pc_switch_theme_scaled_dims(src_png: &Path) -> Option<(u32, u32)> {
+    maa_pc_scaled_dims(src_png, 0.88)
+}
+
+fn resize_png_preserving_black_mask(
+    src_png: &Path,
+    target_w: u32,
+    target_h: u32,
+) -> Result<Vec<u8>, String> {
+    let img = image::open(src_png)
+        .map_err(|e| format!("Failed to open MAA template {}: {e}", src_png.display()))?;
+    let src_rgb = img.to_rgb8();
+    let (src_w, src_h) = src_rgb.dimensions();
+    let has_black_mask = src_rgb.pixels().any(|p| p.0 == [0, 0, 0]);
+    let mut resized =
+        image::imageops::resize(&src_rgb, target_w, target_h, image::imageops::FilterType::Lanczos3);
+    if has_black_mask && src_w > 0 && src_h > 0 {
+        for y in 0..target_h {
+            let sy = (((y as f64) + 0.5) * (src_h as f64) / (target_h as f64))
+                .floor()
+                .clamp(0.0, (src_h - 1) as f64) as u32;
+            for x in 0..target_w {
+                let sx = (((x as f64) + 0.5) * (src_w as f64) / (target_w as f64))
+                    .floor()
+                    .clamp(0.0, (src_w - 1) as f64) as u32;
+                if src_rgb.get_pixel(sx, sy).0 == [0, 0, 0] {
+                    resized.put_pixel(x, y, image::Rgb([0, 0, 0]));
+                }
+            }
+        }
+    }
+    let mut buf = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(resized)
+        .write_to(&mut buf, image::ImageFormat::Png)
+        .map_err(|e| format!("Failed to encode scaled MAA PNG {}: {e}", src_png.display()))?;
+    Ok(buf.into_inner())
+}
+
+fn maa_pc_resource_overlay_needs_heal(maa_root: &Path, server: &str) -> bool {
+    let src_png = maa_pc_switch_theme_src_png(maa_root);
+    let home_entries = maa_pc_active_default_home_entries(maa_root, server);
+    let hud_entries = maa_pc_active_hud_entries(maa_root, server);
+    if !src_png.is_file() && home_entries.is_empty() && hud_entries.is_empty() {
+        return false;
+    }
+    if src_png.is_file() {
+        let Some(expected_dims) = maa_pc_switch_theme_scaled_dims(&src_png) else {
+            return false;
+        };
+        let dst_png = maa_pc_switch_theme_dst_png(maa_root);
+        if image::image_dimensions(&dst_png).ok() != Some(expected_dims) {
+            return true;
+        }
+    }
+    for (_, _, _, _, dst_png, expected_dims) in &home_entries {
+        if image::image_dimensions(dst_png).ok() != Some(*expected_dims) {
+            return true;
+        }
+    }
+    for entry in &hud_entries {
+        if image::image_dimensions(&entry.dst_png).ok() != Some(entry.dims) {
+            return true;
+        }
+    }
+    let overlay_path = maa_pc_switch_theme_overlay_json_path(maa_root);
+    let expected_json = maa_pc_resource_overlay_expected_json(maa_root, server);
+    match fs::read_to_string(&overlay_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    {
+        Some(existing) => existing != expected_json,
+        None => true,
+    }
+}
+
+fn sync_maa_pc_resource_overlay(maa_root: &Path, server: &str) -> Result<(), String> {
+    let src_png = maa_pc_switch_theme_src_png(maa_root);
+    let home_entries = maa_pc_active_default_home_entries(maa_root, server);
+    let hud_entries = maa_pc_active_hud_entries(maa_root, server);
+    if !src_png.is_file() && home_entries.is_empty() && hud_entries.is_empty() {
+        return Ok(());
+    }
+    if src_png.is_file() {
+        if let Some((target_w, target_h)) = maa_pc_switch_theme_scaled_dims(&src_png) {
+            let dst_png = maa_pc_switch_theme_dst_png(maa_root);
+            if image::image_dimensions(&dst_png).ok() != Some((target_w, target_h)) {
+                let bytes = resize_png_preserving_black_mask(&src_png, target_w, target_h)?;
+                if let Some(parent) = dst_png.parent() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        format!(
+                            "Failed to create MAA PC template overlay dir {}: {e}",
+                            parent.display()
+                        )
+                    })?;
+                }
+                crate::http_client::atomic_write(&dst_png, &bytes).map_err(|e| {
+                    format!(
+                        "Failed to write MAA PC SwitchTheme template {}: {e}",
+                        dst_png.display()
+                    )
+                })?;
+            }
+        }
+    }
+
+    for (_, _, _, home_src, home_dst, (target_w, target_h)) in &home_entries {
+        if image::image_dimensions(home_dst).ok() != Some((*target_w, *target_h)) {
+            let bytes = resize_png_preserving_black_mask(home_src, *target_w, *target_h)?;
+            if let Some(parent) = home_dst.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    format!(
+                        "Failed to create MAA PC Default template overlay dir {}: {e}",
+                        parent.display()
+                    )
+                })?;
+            }
+            crate::http_client::atomic_write(home_dst, &bytes).map_err(|e| {
+                format!(
+                    "Failed to write MAA PC Default template {}: {e}",
+                    home_dst.display()
+                )
+            })?;
+        }
+    }
+
+    for entry in &hud_entries {
+        let (target_w, target_h) = entry.dims;
+        if image::image_dimensions(&entry.dst_png).ok() != Some((target_w, target_h)) {
+            let bytes = resize_png_preserving_black_mask(&entry.src_png, target_w, target_h)?;
+            if let Some(parent) = entry.dst_png.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    format!(
+                        "Failed to create MAA PC HUD template overlay dir {}: {e}",
+                        parent.display()
+                    )
+                })?;
+            }
+            crate::http_client::atomic_write(&entry.dst_png, &bytes).map_err(|e| {
+                format!(
+                    "Failed to write MAA PC HUD template {}: {e}",
+                    entry.dst_png.display()
+                )
+            })?;
+        }
+    }
+
+    let overlay_path = maa_pc_switch_theme_overlay_json_path(maa_root);
+    let expected_json = maa_pc_resource_overlay_expected_json(maa_root, server);
+    let json_matches = fs::read_to_string(&overlay_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .is_some_and(|existing| existing == expected_json);
+    if !json_matches {
+        if let Some(parent) = overlay_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| {
+                format!(
+                    "Failed to create MAA PC task overlay dir {}: {e}",
+                    parent.display()
+                )
+            })?;
+        }
+        let out = serde_json::to_string_pretty(&expected_json)
+            .map_err(|e| format!("Failed to serialize MAA PC resource overlay JSON: {e}"))?;
+        crate::http_client::atomic_write(&overlay_path, out.as_bytes()).map_err(|e| {
+            format!(
+                "Failed to write MAA PC resource overlay {}: {e}",
+                overlay_path.display()
+            )
+        })?;
+    }
+
+    Ok(())
+}
+
+fn is_maa_user_data_update_task(task: &Value) -> bool {
+    task["$type"] == "UserDataUpdateTask" || task["TaskType"] == "UserDataUpdate"
+}
+
+fn maa_v6_config_needs_heal(root: &Value, s: &MaaSettings, maa_root: Option<&Path>) -> bool {
     if !j_bool(root, &["AnnouncementInfo", "DoNotShow"], false)
         || !j_bool(root, &["AnnouncementInfo", "DoNotShowAgain"], false)
     {
@@ -4660,6 +5553,14 @@ fn maa_v6_config_needs_heal(root: &Value, s: &MaaSettings) -> bool {
             return true;
         }
     }
+    // MAA allows duplicate tasks and BaseTask defaults a missing IsEnable to true.
+    if prof["TaskQueue"].as_array().is_some_and(|tasks| {
+        tasks.iter().any(|task| {
+            is_maa_user_data_update_task(task) && task["IsEnable"].as_bool() != Some(false)
+        })
+    }) {
+        return true;
+    }
     if is_maa_pc_client_exe(&s.game_path) {
         if j_str(prof, &["Gui", "ConnectSettings", "Config"], "") != "PC" {
             return true;
@@ -4676,6 +5577,9 @@ fn maa_v6_config_needs_heal(root: &Value, s: &MaaSettings) -> bool {
         }
         if j_str(prof, &["Gui", "StartUpSettings", "PcClientPath"], "").trim() != s.game_path.trim()
         {
+            return true;
+        }
+        if maa_root.is_some_and(|root| maa_pc_resource_overlay_needs_heal(root, &s.server)) {
             return true;
         }
     } else if j_bool(prof, &["Gui", "StartUpSettings", "StartPcClient"], false) {
@@ -5001,12 +5905,26 @@ fn sync_maa_v6_native_config(maa_root: &Path, s: &MaaSettings) -> Result<PathBuf
             obj.insert("IsEnable".to_string(), json!(s.roguelike_enable));
             obj.insert("Theme".to_string(), json!(rogue_theme));
         });
+        // Leave each user's scan options and queue position intact, including duplicates.
+        let mut found_update = false;
+        for task in queue.iter_mut().filter(|task| is_maa_user_data_update_task(task)) {
+            task["IsEnable"] = json!(false);
+            found_update = true;
+        }
+        if !found_update {
+            upsert_maa_v6_task(queue, "UserDataUpdateTask", "UserDataUpdate", |obj| {
+                obj.insert("IsEnable".to_string(), json!(false));
+            });
+        }
     }
 
     let out = serde_json::to_string_pretty(&root)
         .map_err(|e| format!("Failed to serialize MAA gui.new.json: {e}"))?;
     crate::http_client::atomic_write(&gui_new_path, out.as_bytes())
         .map_err(|e| format!("Failed to write MAA gui.new.json: {e}"))?;
+    if pc_mode {
+        sync_maa_pc_resource_overlay(maa_root, &s.server)?;
+    }
     Ok(gui_new_path)
 }
 
@@ -9534,7 +10452,7 @@ mod yaml_tests {
                         { "$type": "MallTask", "Shopping": true, "CreditFight": false, "FirstList": "Recruitment Permit", "Name": "", "IsEnable": true, "TaskType": "Mall" },
                         { "$type": "AwardTask", "Award": true, "Mail": true, "Name": "", "IsEnable": false, "TaskType": "Award" },
                         { "$type": "RoguelikeTask", "Theme": "Phantom", "Squad": "KeepSquad", "Name": "", "IsEnable": false, "TaskType": "Roguelike" },
-                        { "$type": "UserDataUpdateTask", "UpdateOperBox": true, "Name": "", "IsEnable": true, "TaskType": "UserDataUpdate" }
+                        { "$type": "UserDataUpdateTask", "UpdateOperBox": true, "UpdateDepot": true, "TriggerInterval": "EveryTime", "Name": "", "IsEnable": true, "TaskType": "UserDataUpdate" }
                     ],
                     "Gui": {
                         "ConnectSettings": { "Config": "General", "Address": "127.0.0.1:5555" },
@@ -9626,6 +10544,9 @@ mod yaml_tests {
         assert_eq!(find_task("Roguelike")["Theme"], "Sarkaz");
         assert_eq!(find_task("Roguelike")["Squad"], "KeepSquad");
         assert_eq!(find_task("UserDataUpdate")["UpdateOperBox"], true);
+        assert_eq!(find_task("UserDataUpdate")["UpdateDepot"], true);
+        assert_eq!(find_task("UserDataUpdate")["TriggerInterval"], "EveryTime");
+        assert_eq!(find_task("UserDataUpdate")["IsEnable"], false);
 
         // Verify all server enum mappings
         for (raw, expected) in [
@@ -9663,12 +10584,372 @@ mod yaml_tests {
         assert_eq!(mall["CreditFight"], false);
         assert_eq!(mall["Shopping"], true);
         assert_eq!(mall["FirstList"], "Recruitment Permit");
-        assert!(!maa_v6_config_needs_heal(&idle_doc, &s));
-        let mut old_profile = idle_doc;
+        assert!(!maa_v6_config_needs_heal(&idle_doc, &s, Some(&maa_root)));
+        let mut old_profile = idle_doc.clone();
         let old_mall = old_profile["Configurations"]["Default"]["TaskQueue"]
             .as_array_mut().unwrap().iter_mut().find(|task| task["TaskType"] == "Mall").unwrap();
         old_mall["IsEnable"] = json!(true);
-        assert!(maa_v6_config_needs_heal(&old_profile, &s));
+        assert!(maa_v6_config_needs_heal(&old_profile, &s, Some(&maa_root)));
+
+        let mut old_user_data = idle_doc;
+        let old_udu = old_user_data["Configurations"]["Default"]["TaskQueue"]
+            .as_array_mut().unwrap().iter_mut().find(|task| task["TaskType"] == "UserDataUpdate").unwrap();
+        old_udu["IsEnable"] = json!(true);
+        assert!(maa_v6_config_needs_heal(&old_user_data, &s, Some(&maa_root)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maa_v6_heals_every_user_data_scan_unless_explicitly_disabled() {
+        let dir = std::env::temp_dir().join(format!("halcyon_maa_v6_scans_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("MAA");
+        let settings = MaaSettings::default();
+        let config = dir.join("maa_config.json");
+        let gui = sync_maa_v6_native_config(&root, &settings).unwrap();
+        fs::write(&config, serde_json::to_vec(&settings).unwrap()).unwrap();
+        let mut doc = read_bot_json_object(&gui).unwrap().unwrap();
+        let tasks = doc["Configurations"]["Default"]["TaskQueue"]
+            .as_array()
+            .unwrap();
+        let mut scans = tasks.iter().filter(|t| is_maa_user_data_update_task(t));
+        assert_eq!(scans.next().unwrap()["IsEnable"], false);
+        assert!(scans.next().is_none());
+
+        // The first scan is already disabled. Each duplicate alone must trigger healing.
+        let duplicates = [
+            json!({"$type": "UserDataUpdateTask", "Name": "Depot", "UpdateDepot": true}),
+            json!({"TaskType": "UserDataUpdate", "Name": "Operators", "IsEnable": true}),
+            json!({"$type": "UserDataUpdateTask", "IsEnable": null}),
+            json!({"TaskType": "UserDataUpdate", "IsEnable": "false"}),
+        ];
+        for duplicate in &duplicates {
+            let mut stale = doc.clone();
+            stale["Configurations"]["Default"]["TaskQueue"]
+                .as_array_mut()
+                .unwrap()
+                .push(duplicate.clone());
+            assert!(
+                maa_v6_config_needs_heal(&stale, &settings, Some(&root)),
+                "{duplicate}"
+            );
+        }
+        let first_duplicate = tasks.len();
+        doc["Configurations"]["Default"]["TaskQueue"]
+            .as_array_mut()
+            .unwrap()
+            .extend(duplicates);
+        fs::write(&gui, serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(ensure_maa_runtime_config_at(&config, Some(&root), None).unwrap());
+        let tasks = doc["Configurations"]["Default"]["TaskQueue"]
+            .as_array_mut()
+            .unwrap();
+        for task in &mut tasks[first_duplicate..] {
+            task["IsEnable"] = json!(false);
+        }
+        assert_eq!(read_bot_json_object(&gui).unwrap().unwrap(), doc);
+        assert!(!ensure_maa_runtime_config_at(&config, Some(&root), None).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_maa_v6_pc_generates_scaled_switch_theme_overlay_without_touching_originals() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maa_v6_theme_overlay_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let maa_root = dir.join("MAA");
+        fs::create_dir_all(maa_root.join("config")).unwrap();
+        fs::write(maa_root.join("MAA.runtimeconfig.json"), b"{}").unwrap();
+
+        // Seed a synthetic 26x24 bundled SwitchTheme@ChangeTheme.png (exact dimensions of MAA v6.23.4)
+        let src_png = maa_pc_switch_theme_src_png(&maa_root);
+        fs::create_dir_all(src_png.parent().unwrap()).unwrap();
+        let src_img = image::RgbaImage::from_fn(26, 24, |x, y| {
+            image::Rgba([(x * 9) as u8, (y * 10) as u8, 220, 255])
+        });
+        src_img.save(&src_png).unwrap();
+        let orig_bytes = fs::read(&src_png).unwrap();
+
+        // Also seed YoStarEN Default home templates (missing -90.png) including a black-masked Recruit.png
+        let en_default_dir = maa_root
+            .join("resource")
+            .join("global")
+            .join("YoStarEN")
+            .join("resource")
+            .join("template")
+            .join("UiTheme")
+            .join("Default");
+        fs::create_dir_all(&en_default_dir).unwrap();
+        image::RgbImage::from_fn(85, 75, |x, y| {
+            image::Rgb([(x as u8).saturating_add(20), (y as u8).saturating_add(20), 200])
+        })
+        .save(en_default_dir.join("EnterInfrast.png"))
+        .unwrap();
+        image::RgbImage::from_fn(151, 61, |x, y| {
+            if x >= 125 && y < 20 {
+                image::Rgb([0, 0, 0])
+            } else {
+                image::Rgb([180, 190, 200])
+            }
+        })
+        .save(en_default_dir.join("Recruit.png"))
+        .unwrap();
+        // Seed an upstream -90.png for Mall so we verify Halcyon steps back when upstream ships it
+        image::RgbImage::from_fn(86, 71, |_, _| image::Rgb([120, 130, 140]))
+            .save(en_default_dir.join("Mall.png"))
+            .unwrap();
+        image::RgbImage::from_fn(80, 66, |_, _| image::Rgb([120, 130, 140]))
+            .save(en_default_dir.join("Mall-90.png"))
+            .unwrap();
+
+        // Seed representative base + YoStarEN daily HUD templates (StageTheme, InfrastOverview,
+        // WeeklyTask, FriendsList, StartButton2) plus an upstream StageResourcePC.png step-back
+        let base_tmpl = maa_root.join("resource").join("template");
+        let en_tmpl = maa_root
+            .join("resource")
+            .join("global")
+            .join("YoStarEN")
+            .join("resource")
+            .join("template");
+        let pc_tmpl = maa_root
+            .join("resource")
+            .join("platform_diff")
+            .join("PC")
+            .join("resource")
+            .join("template");
+
+        fs::create_dir_all(base_tmpl.join("StageNavigation").join("Episode")).unwrap();
+        image::RgbImage::from_fn(35, 32, |_, _| image::Rgb([140, 150, 160]))
+            .save(base_tmpl.join("StageNavigation").join("Episode").join("StageTheme.png"))
+            .unwrap();
+        image::RgbImage::from_fn(92, 96, |_, _| image::Rgb([140, 150, 160]))
+            .save(base_tmpl.join("StageNavigation").join("Episode").join("01@EnterEpisodeNew.png"))
+            .unwrap();
+        image::RgbImage::from_fn(625, 72, |_, _| image::Rgb([180, 40, 40]))
+            .save(base_tmpl.join("PopupConfirm.png"))
+            .unwrap();
+        fs::create_dir_all(base_tmpl.join("StageNavigation").join("Resource")).unwrap();
+        image::RgbImage::from_fn(30, 35, |_, _| image::Rgb([140, 150, 160]))
+            .save(base_tmpl.join("StageNavigation").join("Resource").join("StageResource.png"))
+            .unwrap();
+        fs::create_dir_all(pc_tmpl.join("StageNavigation").join("Resource")).unwrap();
+        image::RgbImage::from_fn(27, 32, |_, _| image::Rgb([140, 150, 160]))
+            .save(pc_tmpl.join("StageNavigation").join("Resource").join("StageResourcePC.png"))
+            .unwrap();
+        fs::create_dir_all(base_tmpl.join("InfrastPic")).unwrap();
+        image::RgbImage::from_fn(71, 22, |_, _| image::Rgb([200, 200, 200]))
+            .save(base_tmpl.join("InfrastPic").join("InfrastOverview.png"))
+            .unwrap();
+        fs::create_dir_all(en_tmpl.join("Award")).unwrap();
+        image::RgbImage::from_fn(113, 41, |_, _| image::Rgb([220, 220, 220]))
+            .save(en_tmpl.join("Award").join("WeeklyTask.png"))
+            .unwrap();
+        fs::create_dir_all(en_tmpl.join("Credit").join("Friend")).unwrap();
+        image::RgbImage::from_fn(156, 53, |_, _| image::Rgb([190, 190, 190]))
+            .save(en_tmpl.join("Credit").join("Friend").join("FriendsList.png"))
+            .unwrap();
+        fs::create_dir_all(en_tmpl.join("Battle").join("StartButton")).unwrap();
+        image::RgbImage::from_fn(131, 275, |_, _| image::Rgb([210, 90, 20]))
+            .save(en_tmpl.join("Battle").join("StartButton").join("StartButton2.png"))
+            .unwrap();
+
+        let ak_exe = dir.join("Arknights_EN").join("Arknights.exe");
+        fs::create_dir_all(ak_exe.parent().unwrap()).unwrap();
+        fs::write(&ak_exe, b"stub").unwrap();
+
+        let mut s = MaaSettings::default();
+        s.game_path = ak_exe.to_string_lossy().to_string();
+
+        let gui_new_path = sync_maa_v6_native_config(&maa_root, &s).unwrap();
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&gui_new_path).unwrap()).unwrap();
+
+        // Original MAA template is untouched
+        assert_eq!(fs::read(&src_png).unwrap(), orig_bytes);
+
+        // Scaled 88% (23x21) overlay PNG generated in platform_diff/PC
+        let dst_png = maa_pc_switch_theme_dst_png(&maa_root);
+        assert!(dst_png.is_file());
+        assert_eq!(image::image_dimensions(&dst_png).unwrap(), (23, 21));
+
+        // YoStarEN Default PC-scale overlays generated for missing -90 templates, preserving black mask
+        let infrast_dst = maa_pc_default_home_dst_png(&maa_root, "YoStarEN", "EnterInfrast");
+        assert_eq!(image::image_dimensions(&infrast_dst).unwrap(), (79, 70));
+        let recruit_dst = maa_pc_default_home_dst_png(&maa_root, "YoStarEN", "Recruit");
+        assert_eq!(image::image_dimensions(&recruit_dst).unwrap(), (140, 57));
+        let recruit_img = image::open(&recruit_dst).unwrap().to_rgb8();
+        assert_eq!(recruit_img.get_pixel(135, 5).0, [0, 0, 0]);
+        assert_ne!(recruit_img.get_pixel(10, 30).0, [0, 0, 0]);
+        // Mall had upstream Mall-90.png -> skipped cleanly
+        assert!(!maa_pc_default_home_dst_png(&maa_root, "YoStarEN", "Mall").exists());
+
+        // Daily HUD PC-scale overlays generated with exact dimensions + upstream PC step-back
+        let stage_theme_dst =
+            maa_pc_hud_dst_png(&maa_root, &["StageNavigation", "Episode"], "StageTheme-halcyon-pc.png");
+        assert_eq!(image::image_dimensions(&stage_theme_dst).unwrap(), (31, 28));
+        assert!(!maa_pc_hud_dst_png(
+            &maa_root,
+            &["StageNavigation", "Resource"],
+            "StageResource-halcyon-pc.png"
+        )
+        .exists());
+        let infrast_overview_dst =
+            maa_pc_hud_dst_png(&maa_root, &["InfrastPic"], "InfrastOverview-halcyon-pc.png");
+        assert_eq!(image::image_dimensions(&infrast_overview_dst).unwrap(), (62, 19));
+        let ep01_dst = maa_pc_hud_dst_png(
+            &maa_root,
+            &["StageNavigation", "Episode"],
+            "01@EnterEpisodeNew-halcyon-pc.png",
+        );
+        assert_eq!(image::image_dimensions(&ep01_dst).unwrap(), (85, 88));
+        let popup_dst = maa_pc_hud_dst_png(&maa_root, &[], "PopupConfirm-halcyon-pc.png");
+        assert_eq!(image::image_dimensions(&popup_dst).unwrap(), (550, 63));
+        let weekly_task_dst =
+            maa_pc_hud_dst_png(&maa_root, &["Award"], "WeeklyTask-halcyon-pc-YoStarEN.png");
+        assert_eq!(image::image_dimensions(&weekly_task_dst).unwrap(), (102, 37));
+        let friends_list_dst = maa_pc_hud_dst_png(
+            &maa_root,
+            &["Credit", "Friend"],
+            "FriendsList-halcyon-pc-YoStarEN.png",
+        );
+        assert_eq!(image::image_dimensions(&friends_list_dst).unwrap(), (140, 48));
+        let start_btn2_dst = maa_pc_hud_dst_png(
+            &maa_root,
+            &["Battle", "StartButton"],
+            "StartButton2-halcyon-pc-YoStarEN.png",
+        );
+        assert_eq!(image::image_dimensions(&start_btn2_dst).unwrap(), (118, 248));
+
+        // Overlay task JSON generated cleanly without touching tasks.json
+        let overlay_json = maa_pc_switch_theme_overlay_json_path(&maa_root);
+        assert!(overlay_json.is_file());
+        assert!(!maa_root
+            .join("resource")
+            .join("platform_diff")
+            .join("PC")
+            .join("resource")
+            .join("tasks")
+            .join("tasks.json")
+            .exists());
+        let parsed_overlay: Value =
+            serde_json::from_str(&fs::read_to_string(&overlay_json).unwrap()).unwrap();
+        let expected_templates = json!([
+            "SwitchTheme@ChangeTheme.png",
+            "SwitchTheme@ChangeTheme-halcyon-v2.png"
+        ]);
+        assert_eq!(
+            parsed_overlay["SwitchTheme@ChangeTheme"]["template"],
+            expected_templates
+        );
+        assert_eq!(
+            parsed_overlay["SwitchThemeByNameChangeTheme"]["template"],
+            expected_templates
+        );
+        assert_eq!(
+            parsed_overlay["SwitchTheme@CancelThemeChange"]["roi"],
+            json!([850, 632, 220, 64])
+        );
+        assert_eq!(
+            parsed_overlay["InfrastDefault"]["template"],
+            json!([
+                "Default/EnterInfrast.png",
+                "Default/EnterInfrast-90.png",
+                "Default/EnterInfrast-halcyon-pc-YoStarEN.png"
+            ])
+        );
+        assert_eq!(
+            parsed_overlay["RecruitDefault"]["template"],
+            json!([
+                "Default/Recruit.png",
+                "Default/Recruit-90.png",
+                "Default/Recruit-halcyon-pc-YoStarEN.png"
+            ])
+        );
+        assert!(parsed_overlay.get("MallDefault").is_none());
+        assert_eq!(
+            parsed_overlay["StageTheme"]["template"],
+            json!(["StageTheme.png", "StageTheme-halcyon-pc.png"])
+        );
+        assert!(parsed_overlay.get("StageResource").is_none());
+        assert_eq!(
+            parsed_overlay["InfrastEnteredFlag"]["template"],
+            json!(["InfrastOverview.png", "InfrastOverview-halcyon-pc.png"])
+        );
+        assert_eq!(
+            parsed_overlay["InfrastEnteredFlag"]["templThreshold"],
+            json!(0.9)
+        );
+        assert_eq!(
+            parsed_overlay["01@EnterEpisodeNew"]["template"],
+            json!(["01@EnterEpisodeNew.png", "01@EnterEpisodeNew-halcyon-pc.png"])
+        );
+        assert_eq!(
+            parsed_overlay["ReturnConfirm"]["template"],
+            json!(["PopupConfirm.png", "PopupConfirm-halcyon-pc.png"])
+        );
+        assert_eq!(
+            parsed_overlay["ClickChapterNewDefaultProgress"]["roi"],
+            json!([695, 20, 175, 42])
+        );
+        assert_eq!(
+            parsed_overlay["WeeklyTask"]["template"],
+            json!(["WeeklyTask.png", "WeeklyTask-halcyon-pc-YoStarEN.png"])
+        );
+        assert_eq!(
+            parsed_overlay["DailyTask"]["template"],
+            json!(["WeeklyTask.png", "WeeklyTask-halcyon-pc-YoStarEN.png"])
+        );
+        assert_eq!(
+            parsed_overlay["FriendsList"]["template"],
+            json!(["FriendsList.png", "FriendsList-halcyon-pc-YoStarEN.png"])
+        );
+        assert_eq!(
+            parsed_overlay["StartButton2"]["template"],
+            json!([
+                "StartButton2.png",
+                "StartButton2Adverse.png",
+                "StartButton2-halcyon-pc-YoStarEN.png"
+            ])
+        );
+        assert_eq!(
+            parsed_overlay["StartButton2"]["roi"],
+            json!([960, 340, 260, 350])
+        );
+        assert_eq!(
+            parsed_overlay["StartButton2TryAgain"]["template"],
+            json!([
+                "StartButton2.png",
+                "StartButton2Adverse.png",
+                "StartButton2-halcyon-pc-YoStarEN.png"
+            ])
+        );
+
+        // Fully synced config + overlay needs no heal
+        assert!(!maa_v6_config_needs_heal(&doc, &s, Some(&maa_root)));
+
+        // Corrupting either SwitchTheme or HUD overlay dimensions triggers heal and re-sync restores both
+        image::RgbaImage::new(10, 10).save(&dst_png).unwrap();
+        assert!(maa_v6_config_needs_heal(&doc, &s, Some(&maa_root)));
+        sync_maa_v6_native_config(&maa_root, &s).unwrap();
+        assert_eq!(image::image_dimensions(&dst_png).unwrap(), (23, 21));
+        assert!(!maa_v6_config_needs_heal(&doc, &s, Some(&maa_root)));
+
+        image::RgbaImage::new(10, 10).save(&stage_theme_dst).unwrap();
+        assert!(maa_v6_config_needs_heal(&doc, &s, Some(&maa_root)));
+        sync_maa_v6_native_config(&maa_root, &s).unwrap();
+        assert_eq!(image::image_dimensions(&stage_theme_dst).unwrap(), (31, 28));
+        assert!(!maa_v6_config_needs_heal(&doc, &s, Some(&maa_root)));
+
+        // Deleting overlay JSON triggers heal via ensure_maa_runtime_config_at
+        fs::remove_file(&overlay_json).unwrap();
+        assert!(maa_v6_config_needs_heal(&doc, &s, Some(&maa_root)));
+        let maa_cfg = dir.join("maa_config.json");
+        fs::write(&maa_cfg, serde_json::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(ensure_maa_runtime_config_at(&maa_cfg, Some(&maa_root), None).unwrap());
+        assert!(overlay_json.is_file());
+        assert!(!maa_v6_config_needs_heal(&doc, &s, Some(&maa_root)));
 
         let _ = fs::remove_dir_all(&dir);
     }

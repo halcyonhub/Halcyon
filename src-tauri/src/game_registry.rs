@@ -2467,6 +2467,10 @@ pub fn save_full_game_settings_sync(s: FullGameSettings) -> Result<(), String> {
             );
         }
         "Arknights" => {
+            if s.display_mode == "windowed" {
+                let _ = reg.write_dword("Screenmanager Resolution Window Width_h2524650974", w as u32);
+                let _ = reg.write_dword("Screenmanager Resolution Window Height_h1684712807", h as u32);
+            }
             let _ = reg.write_dword("Screenmanager Resolution Use Native_h1405027254", 0);
             if let Some(cs_str) = reg.read_bin_utf8("common_setting_h2012961537") {
                 if let Ok(mut cs) = serde_json::from_str::<Value>(&cs_str) {
@@ -2621,7 +2625,7 @@ pub fn save_game_display_lang_sync(settings: GameDisplayLangSettings) -> Result<
    | StarRail        | March7thAssistant  | HKCU\Software\Cognosphere\Star Rail      | 1920x1080 Windowed       | Simplified Chinese (cn) + Auto-HDR off — required by M7A OCR       |
    | ZenlessZoneZero | OneDragon          | HKCU\Software\miHoYo\ZenlessZoneZero     | 1920x1080 Windowed       | Simplified Chinese (cn) + Auto-HDR off — required by OneDragon OCR |
    | Endfield        | MaaEnd             | HKCU\Software\Gryphline\Endfield         | 1920x1080 Windowed       | Simplified Chinese (cn) + Auto-HDR off — required by MaaEnd OCR    |
-   | Arknights       | MAA                | HKCU\Software\Yostar\Arknights_EN        | 1920x1080 Windowed (PC)  | Unchanged (Yostar EN PC client is single-language; ADB skips)      |
+   | Arknights       | MAA                | HKCU\Software\Yostar\Arknights_EN        | 1280x720 Windowed (PC)   | UI scale 100% (uiScaler 0.0); text language unchanged (ADB skips)  |
    | Nikke           | NIKKEAutoScript    | HKCU\Software\com_proximabeta\NIKKE      | Windowed only (no res)   | Unchanged (NKAS manages 720x1280 portrait via VDD/rotation; lang   |
    |                 |                    |                                          |                          | is stored inside NIKKE's client profile, not Windows Registry)     |
    | FateGrandOrder  | MaaFgo             | None (Android emulator / ADB)            | Emulator-managed (skip)  | Emulator-managed (skip cleanly without error)                      |
@@ -2754,6 +2758,8 @@ struct GameEnvBackupEntry {
     zzz_general_data_lang: Option<ZzzGeneralDataLangBackup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     arknights_resolution_setting: Option<ArknightsResolutionBackup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    arknights_ui_scaler: Option<JsonFieldBackup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     directx_auto_hdr: Option<AutoHdrBackup>,
 }
@@ -2890,13 +2896,13 @@ pub(crate) fn build_bot_env_profile(game: &str) -> BotEnvProfile {
             game: game.to_string(),
             bot_name,
             applies: true,
-            width: Some(1920),
-            height: Some(1080),
+            width: Some(1280),
+            height: Some(720),
             display_mode: Some("windowed".to_string()),
             text_language: None,
             text_language_label: None,
-            summary: "1920×1080 Windowed (PC client)".to_string(),
-            detail: "Locked for MAA on the Arknights PC client. During bot runs, Halcyon temporarily switches the PC client to 1920×1080 Windowed and restores your personal in-game settings afterward. Emulator/ADB setups are left untouched."
+            summary: "1280×720 Windowed · UI scale 100% (PC client)".to_string(),
+            detail: "Locked for MAA on the Arknights PC client (1280×720 Windowed matches MAA's native 16:9 canvas and never gets DWM-clamped on 1080p displays). During bot runs, Halcyon temporarily switches the PC client to 1280×720 Windowed · UI scale 100% and restores your personal in-game settings afterward. Emulator/ADB setups are left untouched."
                 .to_string(),
         },
         "Nikke" => BotEnvProfile {
@@ -3100,6 +3106,8 @@ fn discrete_keys_for_game(game: &str) -> &'static [&'static str] {
         "Arknights" => &[
             "Screenmanager Resolution Width_h182942802",
             "Screenmanager Resolution Height_h2627697771",
+            "Screenmanager Resolution Window Width_h2524650974",
+            "Screenmanager Resolution Window Height_h1684712807",
             "Screenmanager Fullscreen mode_h3630240806",
             "Screenmanager Resolution Use Native_h1405027254",
         ],
@@ -3246,10 +3254,12 @@ fn snapshot_game_env<K: RegistryKeyOps>(
         (None, None)
     };
 
-    let arknights_resolution_setting = if game == "Arknights" {
-        reg.read_bin_utf8("common_setting_h2012961537")
+    let (arknights_resolution_setting, arknights_ui_scaler) = if game == "Arknights" {
+        if let Some(cs_val) = reg
+            .read_bin_utf8("common_setting_h2012961537")
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .map(|v| match v.get("resolutionSetting") {
+        {
+            let res = match cs_val.get("resolutionSetting") {
                 Some(rs) => ArknightsResolutionBackup {
                     existed: true,
                     value: rs.clone(),
@@ -3258,9 +3268,16 @@ fn snapshot_game_env<K: RegistryKeyOps>(
                     existed: false,
                     value: Value::Null,
                 },
-            })
+            };
+            let ui_scaler = cs_val
+                .as_object()
+                .map(|obj| snapshot_json_field(obj, "uiScaler"));
+            (Some(res), ui_scaler)
+        } else {
+            (None, None)
+        }
     } else {
-        None
+        (None, None)
     };
 
     GameEnvBackupEntry {
@@ -3272,6 +3289,7 @@ fn snapshot_game_env<K: RegistryKeyOps>(
         genshin_general_data_extra,
         zzz_general_data_lang: None,
         arknights_resolution_setting,
+        arknights_ui_scaler,
         directx_auto_hdr: None,
     }
 }
@@ -3519,6 +3537,8 @@ fn apply_bot_env_values<K: RegistryKeyOps>(
         "Arknights" => {
             reg.write_dword("Screenmanager Resolution Width_h182942802", w)?;
             reg.write_dword("Screenmanager Resolution Height_h2627697771", h)?;
+            reg.write_dword("Screenmanager Resolution Window Width_h2524650974", w)?;
+            reg.write_dword("Screenmanager Resolution Window Height_h1684712807", h)?;
             reg.write_dword("Screenmanager Fullscreen mode_h3630240806", 3)?;
             reg.write_dword("Screenmanager Resolution Use Native_h1405027254", 0)?;
             if let Some(cs_str) = reg.read_bin_utf8("common_setting_h2012961537") {
@@ -3533,6 +3553,7 @@ fn apply_bot_env_values<K: RegistryKeyOps>(
                                 "isBorderless": 0
                             }),
                         );
+                        obj.insert("uiScaler".to_string(), json!(0.0));
                         let serialized = serde_json::to_string(&cs).map_err(|e| {
                             format!("Failed to serialize Arknights common_setting: {e}")
                         })?;
@@ -3637,14 +3658,19 @@ fn restore_entry_to_registry<K: RegistryKeyOps>(
         }
     }
 
-    if let Some(ar) = &entry.arknights_resolution_setting {
+    if entry.arknights_resolution_setting.is_some() || entry.arknights_ui_scaler.is_some() {
         if let Some(cs_str) = reg.read_bin_utf8("common_setting_h2012961537") {
             if let Ok(mut cs) = serde_json::from_str::<Value>(&cs_str) {
                 if let Some(obj) = cs.as_object_mut() {
-                    if ar.existed {
-                        obj.insert("resolutionSetting".to_string(), ar.value.clone());
-                    } else {
-                        obj.remove("resolutionSetting");
+                    if let Some(ar) = &entry.arknights_resolution_setting {
+                        if ar.existed {
+                            obj.insert("resolutionSetting".to_string(), ar.value.clone());
+                        } else {
+                            obj.remove("resolutionSetting");
+                        }
+                    }
+                    if let Some(ui_scaler) = &entry.arknights_ui_scaler {
+                        restore_json_field(obj, "uiScaler", ui_scaler);
                     }
                     let serialized = serde_json::to_string(&cs).map_err(|e| {
                         format!("Failed to serialize Arknights common_setting: {e}")
@@ -3862,6 +3888,39 @@ fn enter_bot_env_with_store<S: RegistryStore>(
                 }
             }
         }
+        if profile.game == "Arknights" {
+            if let Some(ref reg) = reg_opt {
+                for &name in discrete_keys_for_game("Arknights") {
+                    if !existing.values.contains_key(name) {
+                        let snap = if let Some((reg_type, bytes)) = reg.read_raw(name) {
+                            RegValueBackup {
+                                existed: true,
+                                reg_type,
+                                data_b64: STANDARD.encode(bytes),
+                            }
+                        } else {
+                            RegValueBackup {
+                                existed: false,
+                                reg_type: 0,
+                                data_b64: String::new(),
+                            }
+                        };
+                        existing.values.insert(name.to_string(), snap);
+                        updated_existing = true;
+                    }
+                }
+                if existing.arknights_ui_scaler.is_none() {
+                    if let Some(ui_snap) = reg
+                        .read_bin_utf8("common_setting_h2012961537")
+                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                        .and_then(|v| v.as_object().map(|obj| snapshot_json_field(obj, "uiScaler")))
+                    {
+                        existing.arknights_ui_scaler = Some(ui_snap);
+                        updated_existing = true;
+                    }
+                }
+            }
+        }
         if updated_existing {
             save_env_backup_file(backup_path, &backup)?;
         }
@@ -3879,6 +3938,7 @@ fn enter_bot_env_with_store<S: RegistryStore>(
                 genshin_general_data_extra: None,
                 zzz_general_data_lang: None,
                 arknights_resolution_setting: None,
+                arknights_ui_scaler: None,
                 directx_auto_hdr: None,
             }
         };
@@ -4386,11 +4446,15 @@ mod tests {
         assert!(ef.summary.contains("Win32 Foreground"));
         assert!(ef.detail.contains("Auto-HDR off"));
 
-        // Arknights (MAA): 1920x1080 windowed PC client, text language unchanged
+        // Arknights (MAA): 1280x720 windowed + UI scale 100% PC client, text language unchanged
         let ak = build_bot_env_profile("Arknights");
         assert!(ak.applies);
-        assert_eq!((ak.width, ak.height), (Some(1920), Some(1080)));
+        assert_eq!((ak.width, ak.height), (Some(1280), Some(720)));
+        assert_eq!(ak.display_mode.as_deref(), Some("windowed"));
         assert_eq!(ak.text_language, None);
+        assert!(ak.summary.contains("1280×720 Windowed"));
+        assert!(ak.summary.contains("UI scale 100%"));
+        assert!(ak.detail.contains("1280×720 Windowed"));
 
         // NIKKE (NKAS): windowed mode only, no resolution override (portrait 720x1280 managed by NKAS)
         let nikke = build_bot_env_profile("Nikke");
@@ -4743,31 +4807,68 @@ mod tests {
         );
         assert!(!backup_path.exists());
 
-        // Arknights PC client subkey present -> updates only resolutionSetting and restores cleanly
+        // Arknights PC client subkey present -> updates Screenmanager Width/Height + Window Width/Height,
+        // resolutionSetting (1280x720 windowed) + uiScaler (0.0), preserves original across double-crash,
+        // and restores cleanly (both existing & absent uiScaler / Window Width/Height).
         let ak_key = subkey_for_game("Arknights").unwrap();
         store.insert_subkey(ak_key);
         store.set_dword(ak_key, "Screenmanager Resolution Width_h182942802", 2560);
         store.set_dword(ak_key, "Screenmanager Resolution Height_h2627697771", 1440);
+        store.set_dword(ak_key, "Screenmanager Resolution Window Width_h2524650974", 1918);
+        store.set_dword(ak_key, "Screenmanager Resolution Window Height_h1684712807", 1058);
         store.set_dword(ak_key, "Screenmanager Fullscreen mode_h3630240806", 1);
+        store.set_bin_utf8(
+            ak_key,
+            "common_setting_h2012961537",
+            r#"{"musicVolume":0.5,"uiScaler":0.25,"resolutionSetting":{"width":0,"height":0,"isFullScreen":1,"isBorderless":1}}"#,
+        );
+        assert!(enter_bot_env_with_store(&ak_profile, None, None, &backup_path, &store).unwrap());
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Width_h182942802"), Some(1280));
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Height_h2627697771"), Some(720));
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Window Width_h2524650974"), Some(1280));
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Window Height_h1684712807"), Some(720));
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Fullscreen mode_h3630240806"), Some(3));
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Use Native_h1405027254"), Some(0));
+        let ak_mid: Value =
+            serde_json::from_str(&store.get_bin_utf8(ak_key, "common_setting_h2012961537").unwrap())
+                .unwrap();
+        assert_eq!(ak_mid["musicVolume"], 0.5);
+        assert_eq!(ak_mid["uiScaler"], 0.0);
+        assert_eq!(ak_mid["resolutionSetting"]["width"], 1280);
+        assert_eq!(ak_mid["resolutionSetting"]["height"], 720);
+        assert_eq!(ak_mid["resolutionSetting"]["isFullScreen"], 0);
+        assert_eq!(ak_mid["resolutionSetting"]["isBorderless"], 0);
+        // Double-crash guard: second enter must NOT overwrite the backed-up 0.25 uiScaler or original window size
+        assert!(enter_bot_env_with_store(&ak_profile, None, None, &backup_path, &store).unwrap());
+        assert!(restore_bot_env_for_game_with_store("Arknights", &backup_path, &store).unwrap());
+        let ak_restored: Value =
+            serde_json::from_str(&store.get_bin_utf8(ak_key, "common_setting_h2012961537").unwrap())
+                .unwrap();
+        assert_eq!(ak_restored["musicVolume"], 0.5);
+        assert_eq!(ak_restored["uiScaler"], 0.25);
+        assert_eq!(ak_restored["resolutionSetting"]["isBorderless"], 1);
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Width_h182942802"), Some(2560));
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Height_h2627697771"), Some(1440));
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Window Width_h2524650974"), Some(1918));
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Window Height_h1684712807"), Some(1058));
+        assert_eq!(store.get_dword(ak_key, "Screenmanager Fullscreen mode_h3630240806"), Some(1));
+
+        // Absent uiScaler -> forced to 0.0 during bot run, then removed on restore
         store.set_bin_utf8(
             ak_key,
             "common_setting_h2012961537",
             r#"{"musicVolume":0.5,"resolutionSetting":{"width":0,"height":0,"isFullScreen":1,"isBorderless":1}}"#,
         );
         assert!(enter_bot_env_with_store(&ak_profile, None, None, &backup_path, &store).unwrap());
-        let ak_mid: Value =
+        let ak_absent_mid: Value =
             serde_json::from_str(&store.get_bin_utf8(ak_key, "common_setting_h2012961537").unwrap())
                 .unwrap();
-        assert_eq!(ak_mid["musicVolume"], 0.5);
-        assert_eq!(ak_mid["resolutionSetting"]["width"], 1920);
-        assert_eq!(ak_mid["resolutionSetting"]["isFullScreen"], 0);
+        assert_eq!(ak_absent_mid["uiScaler"], 0.0);
         assert!(restore_bot_env_for_game_with_store("Arknights", &backup_path, &store).unwrap());
-        let ak_restored: Value =
+        let ak_absent_restored: Value =
             serde_json::from_str(&store.get_bin_utf8(ak_key, "common_setting_h2012961537").unwrap())
                 .unwrap();
-        assert_eq!(ak_restored["musicVolume"], 0.5);
-        assert_eq!(ak_restored["resolutionSetting"]["isBorderless"], 1);
-        assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Width_h182942802"), Some(2560));
+        assert!(ak_absent_restored.get("uiScaler").is_none());
 
         let _ = fs::remove_dir_all(backup_path.parent().unwrap());
     }

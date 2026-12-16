@@ -473,7 +473,7 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 15;
+pub const STARTER_RUNNER_VERSION: u32 = 19;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
@@ -482,7 +482,7 @@ pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 15
+# HALCYON-RUNNER-VERSION: 19
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -749,6 +749,48 @@ function Get-BotPath([string]$GameKey, [string]$DefaultRel) {
     return Join-Path $BotsRoot $DefaultRel
 }
 
+function Test-MaaPcMode([string]$BotExePath) {
+    # MAA runs its active profile, which may differ from either Halcyon path.
+    try {
+        $guiPath = Join-Path (Split-Path -Parent $BotExePath) "config\gui.new.json"
+        if (Test-Path -LiteralPath $guiPath -PathType Leaf) {
+            $native = Get-Content -LiteralPath $guiPath -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+            $current = ([string]$native.Current).Trim()
+            if (-not $current) { $current = "Default" }
+            $gui = $native.Configurations.$current.Gui
+            $connection = ([string]$gui.ConnectSettings.Config).Trim()
+            $startPc = $gui.StartUpSettings.StartPcClient
+            if ($connection -eq "PC" -or ($startPc -is [bool] -and $startPc)) { return $true }
+            # Disabling automatic launch alone does not identify the connection.
+            if ($connection) { return $false }
+        }
+    } catch {}
+    $gameExe = ""
+    try {
+        $maaCfgPath = Join-Path $env:APPDATA "Halcyon\maa_config.json"
+        if (Test-Path -LiteralPath $maaCfgPath -PathType Leaf) {
+            $maaCfg = Get-Content -LiteralPath $maaCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+            $gameExe = ([string]$maaCfg.game_path).Trim()
+        }
+    } catch {}
+    if (-not $gameExe) { $gameExe = ([string]$HalcyonPaths.games.Arknights.game_exe).Trim() }
+    # Match bot_config::is_maa_pc_client_exe, including renamed PC clients.
+    $name = ($gameExe -split '[\\/]')[-1].Trim()
+    return $name.EndsWith(".exe", [StringComparison]::OrdinalIgnoreCase) -and $name -notin @(
+        "HD-Player.exe", "MuMuPlayer.exe", "MuMuNxMain.exe", "MuMuNxDevice.exe", "MuMuVMMHeadless.exe",
+        "NemuPlayer.exe", "NemuHeadless.exe", "dnplayer.exe", "Nox.exe", "LdVBoxHeadless.exe",
+        "MEmu.exe", "adb.exe", "BlueStacks.exe"
+    )
+}
+
+function Get-ArknightsCleanupProcs([string]$BotExePath) {
+    if (Test-MaaPcMode $BotExePath) {
+        return @("Arknights", "MAA")
+    }
+    return @("Arknights", "MAA", "HD-Player", "MuMuPlayer", "MuMuNxMain", "MuMuNxDevice", "dnplayer")
+}
+
+$maaBotExe = Get-BotPath "Arknights" "MAA\MAA.exe"
 $Games = [ordered]@{
     GenshinImpact = @{
         Enabled        = $true
@@ -780,11 +822,11 @@ $Games = [ordered]@{
     Arknights = @{
         Enabled        = $true
         DisplayName    = "Arknights"
-        BotExe         = Get-BotPath "Arknights" "MAA\MAA.exe"
+        BotExe         = $maaBotExe
         BotArgs        = @()
         TimeoutMinutes = 35
         PostWaitSec    = 5
-        CleanupProcs   = @("Arknights", "MAA", "HD-Player", "MuMuPlayer", "MuMuNxMain", "MuMuNxDevice", "dnplayer")
+        CleanupProcs   = Get-ArknightsCleanupProcs $maaBotExe
     }
     Endfield = @{
         Enabled        = $true
@@ -1100,19 +1142,24 @@ function New-BotLogTracker([string]$GameKey, [string]$BotExePath, [datetime]$Sta
         $offsets[$f.FullName.ToLowerInvariant()] = [long]$f.Length
     }
     return @{
-        GameKey        = $GameKey
-        Targets        = $targets
-        StartedAt      = $StartedAt
-        Offsets        = $offsets
-        RunText        = ""
-        AbortSignal    = $null
-        DoneSeen       = $false
-        NkasOneShot    = $false
-        DeferredErrors = [ordered]@{}
+        GameKey              = $GameKey
+        Targets              = $targets
+        StartedAt            = $StartedAt
+        Offsets              = $offsets
+        RunText              = ""
+        AbortSignal          = $null
+        DoneSeen             = $false
+        NkasOneShot          = $false
+        DeferredErrors       = [ordered]@{}
+        MaaFailedChains      = [ordered]@{}
+        MaaPendingLines      = @{}
+        MaaActiveChain       = $null
+        MaaThemeAttempt      = $null
+        LastGuiError         = $null
     }
 }
 
-function Inspect-BotLogChunk($Tracker, [string]$Text) {
+function Inspect-BotLogChunk($Tracker, [string]$Text, [string]$LogKey = "") {
     if ($null -eq $Tracker -or -not $Text) { return }
     switch ($Tracker.GameKey) {
         "GenshinImpact" {
@@ -1229,10 +1276,19 @@ function Inspect-BotLogChunk($Tracker, [string]$Text) {
             }
         }
         "Arknights" {
+            # gui.log and asst.log can both end mid-record on the same poll.
+            $Text = [string]$Tracker.MaaPendingLines[$LogKey] + $Text
+            $end = $Text.LastIndexOf("`n") + 1
+            if ($end -lt $Text.Length) {
+                $Tracker.MaaPendingLines[$LogKey] = $Text.Substring($end)
+                if ($end -eq 0) { return }
+                $Text = $Text.Substring(0, $end)
+            } else {
+                $Tracker.MaaPendingLines.Remove($LogKey)
+            }
             if ($null -eq $Tracker.AbortSignal) {
                 $abortHit = Find-LastLogMarker $Text @(
                     @{ Marker = "Post actions skipped, due to error tasks"; Reason = "MAA finished with task errors and skipped post-run actions." },
-                    @{ Marker = "Assistant::append_callback | TaskChainStopped"; Reason = "MAA task chain was stopped before completing." },
                     @{ Marker = "Assistant::append_callback | InitFailed"; Reason = "MAA core initialization failed." },
                     @{ Marker = "Assistant::append_callback | InternalError"; Reason = "MAA encountered an internal core error." },
                     @{ Marker = "Unhandled exception in task thread"; Reason = "MAA encountered an unhandled exception in its task thread." },
@@ -1246,17 +1302,104 @@ function Inspect-BotLogChunk($Tracker, [string]$Text) {
                     $Tracker.AbortSignal = @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = $abortHit.Reason }
                 }
             }
-            # MAA continues the queue after a failed chain. Keep the failure through
-            # AllTasksCompleted without starting the shutdown timer mid-queue.
-            if ($Text -match '\bTaskChainError\b') {
-                $Tracker.DeferredErrors["task_chain"] = "MAA reported TaskChainError"
+            foreach ($line in ($Text -split "\r?\n")) {
+                # gui.log is polled first. Its post actions can arrive before we read
+                # the corresponding final chain callback from asst.log.
+                if ($line.Contains("Post actions: ")) {
+                    $Tracker.DoneSeen = $true
+                    $Tracker.LastGuiError = $null
+                    continue
+                }
+                if ($line.Contains("Assistant::append_callback | AllTasksCompleted")) {
+                    $Tracker.DoneSeen = $true
+                    $Tracker.MaaThemeAttempt = $null
+                    $Tracker.MaaActiveChain = $null
+                    $Tracker.LastGuiError = $null
+                    continue
+                }
+                if ($line.Contains("LinkStart Enter")) {
+                    $Tracker.LastGuiError = $null
+                    continue
+                }
+                if ($line -match '\[INF\]\[TaskQueueViewModel\]\s*(?:<\d+>\s*)?(?:Start task:|Running)' -or
+                    $line -match '\[INF\]\[AsstProxy\]\s*(?:<\d+>\s*)?Start Task Chain:') {
+                    $Tracker.LastGuiError = $null
+                    continue
+                }
+                if ($line -match '\[ERR\]\[TaskQueueViewModel\]\s*(?:<\d+>\s*)?(.+)$') {
+                    $guiErr = $Matches[1].Trim()
+                    if ($guiErr -and
+                        $guiErr -notmatch '^(?:Arknights PC Connection\b|Task error:|Error occurred,\s*Has returned\b|The task has finished,\s*but errors occurred\b)') {
+                        $Tracker.LastGuiError = $guiErr
+                    }
+                    continue
+                }
+                if ($null -eq $Tracker.AbortSignal -and -not $Tracker.DoneSeen -and $Tracker.LastGuiError -and
+                    ($line.Contains("LinkStart Exit") -or $line.Contains("Idle: false to true (called from SetStopped)"))) {
+                    $Tracker.AbortSignal = @{
+                        Kind     = "error"
+                        Status   = "error"
+                        ExitCode = 7
+                        Reason   = "MAA failed: $($Tracker.LastGuiError)"
+                    }
+                    continue
+                }
+                if ($line -match 'Assistant::append_callback\s*\|\s*TaskChain(Start|Completed|Stopped|Error)\b\s*(.*)$') {
+                    $eventName = $Matches[1]
+                    $payload = $Matches[2]
+                    $chain = $null
+                    if ($payload.StartsWith("{")) {
+                        # Older or malformed records still carry a usable event type.
+                        try { $chain = ConvertFrom-Json -InputObject $payload -ErrorAction Stop } catch {}
+                    }
+                    $chainName = ([string]$chain.taskchain).Trim()
+                    if ($eventName -eq "Stopped" -and $null -eq $Tracker.AbortSignal -and -not $Tracker.DoneSeen -and $chainName -ne "CloseDown") {
+                        $Tracker.AbortSignal = @{ Kind = "aborted"; Status = "bot_aborted"; ExitCode = 6; Reason = "MAA task chain was stopped before completing." }
+                    }
+                    # Defer real chain errors until the queue finishes. A later chain's
+                    # successful switch must never clear an already committed diagnosis.
+                    if ($eventName -eq "Error") {
+                        if ($chainName) {
+                            $Tracker.MaaFailedChains[$chainName] = $true
+                            $Tracker.DeferredErrors["task_chain"] = "MAA task errors: " + (@($Tracker.MaaFailedChains.Keys) -join ", ")
+                        } elseif (-not $Tracker.DeferredErrors.Contains("task_chain")) {
+                            $Tracker.DeferredErrors["task_chain"] = "MAA reported TaskChainError"
+                        }
+                        $attempt = $Tracker.MaaThemeAttempt
+                        $active = $Tracker.MaaActiveChain
+                        $sameChain = (-not $active.taskchain -or -not $chainName -or $active.taskchain -eq $chainName) -and
+                                     ($null -eq $active.taskid -or $null -eq $chain.taskid -or $active.taskid -eq $chain.taskid)
+                        if ($sameChain -and $attempt -and $attempt.Misses -gt 0 -and ($attempt.Misses -ge 2 -or $attempt.EntryFailed)) {
+                            $Tracker.DeferredErrors["theme_switch"] = "MAA could not switch your custom Arknights Home UI theme to default -- switch to the Default Light theme in-game or re-sync MAA"
+                        }
+                    }
+                    $Tracker.MaaThemeAttempt = $null
+                    $Tracker.MaaActiveChain = if ($eventName -eq "Start") { $chain } else { $null }
+                    continue
+                }
+                if (($line -match 'SwitchTheme@ToggleSettingsMenu' -and $line -match 'MatchTemplate|SubTaskStart|SubTaskCompleted|cur_task') -or
+                    ($line -match '"task"\s*:\s*"ToggleSettingsMenu"' -and $line -match 'SubTaskStart|SubTaskCompleted')) {
+                    $Tracker.MaaThemeAttempt = @{ Misses = 0; EntryFailed = $false }
+                }
+                if (-not $Tracker.MaaThemeAttempt) { continue }
+                if ($line -match 'match_templ\s*\|\s*SwitchTheme@ChangeTheme[^\r\n]*score:\s*([0-9]+(?:\.[0-9]+)?)') {
+                    $sc = 0.0
+                    if ([double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$sc)) {
+                        if ($sc -lt 0.8) {
+                            $Tracker.MaaThemeAttempt.Misses++
+                        } else {
+                            $Tracker.MaaThemeAttempt = $null
+                        }
+                    }
+                } elseif ($line -match 'SwitchTheme@(?:SelectLightTheme|ReturnTheme)' -and $line -match 'MatchTemplate|SubTaskStart|SubTaskCompleted') {
+                    $Tracker.MaaThemeAttempt = $null
+                } elseif ($line -match 'Sub error and not ignored\s+\S+-Entry\b') {
+                    $Tracker.MaaThemeAttempt.EntryFailed = $true
+                }
             }
             if ($Text -match '\bfatal task (?:error|failure|failed)\b|\btask (?:chain )?failed fatally\b|\[(?:FTL|FATAL)\][^\r\n]*\btask\b[^\r\n]*\bfail(?:ed|ure)\b' -or
                 $Text.Contains("StartUpTask failed, start_game is not enabled, don't restart game and just fail")) {
                 $Tracker.DeferredErrors["fatal_task"] = "MAA reported a fatal task failure"
-            }
-            if ($Text.Contains("Assistant::append_callback | AllTasksCompleted") -or $Text.Contains("Post actions: ")) {
-                $Tracker.DoneSeen = $true
             }
         }
         { $_ -in @("Endfield", "FateGrandOrder") } {
@@ -1317,10 +1460,14 @@ function Update-BotLogTracker($Tracker) {
             )
             try {
                 $len = $fs.Length
-                if ($len -lt $offset) { $offset = [long]0 }
+                if ($len -lt $offset) {
+                    $Tracker.MaaPendingLines.Remove($key)
+                    $offset = [long]0
+                }
                 if ($len -gt $offset) {
                     $avail = $len - $offset
                     if ($avail -gt 524288) {
+                        $Tracker.MaaPendingLines.Remove($key)
                         $offset = $len - 524288
                         $avail = 524288
                     }
@@ -1346,16 +1493,21 @@ function Update-BotLogTracker($Tracker) {
                         }
                         if ($validLen -gt 0) {
                             $chunk = [System.Text.Encoding]::UTF8.GetString($buf, 0, $validLen)
-                            $prevTail = if ($Tracker.RunText.Length -gt 512) {
-                                $Tracker.RunText.Substring($Tracker.RunText.Length - 512)
+                            if ($Tracker.GameKey -eq "Arknights") {
+                                # Each callback and recognition score must be consumed only once.
+                                Inspect-BotLogChunk $Tracker $chunk $key
                             } else {
-                                $Tracker.RunText
+                                $prevTail = if ($Tracker.RunText.Length -gt 512) {
+                                    $Tracker.RunText.Substring($Tracker.RunText.Length - 512)
+                                } else {
+                                    $Tracker.RunText
+                                }
+                                $Tracker.RunText = $Tracker.RunText + $chunk
+                                if ($Tracker.RunText.Length -gt $maxKeep) {
+                                    $Tracker.RunText = $Tracker.RunText.Substring($Tracker.RunText.Length - $maxKeep)
+                                }
+                                Inspect-BotLogChunk $Tracker ($prevTail + $chunk)
                             }
-                            $Tracker.RunText = $Tracker.RunText + $chunk
-                            if ($Tracker.RunText.Length -gt $maxKeep) {
-                                $Tracker.RunText = $Tracker.RunText.Substring($Tracker.RunText.Length - $maxKeep)
-                            }
-                            Inspect-BotLogChunk $Tracker ($prevTail + $chunk)
                             $offset += $validLen
                         }
                     }
@@ -1381,8 +1533,14 @@ function Find-LastLogMarker([string]$Text, [object[]]$Entries) {
     return @{ Index = $bestIdx; Reason = $bestReason }
 }
 
-function Test-BotLogSignal($Tracker, [bool]$ProcessExited = $false) {
+function Test-BotLogSignal($Tracker, [bool]$ProcessExited = $false, [switch]$Final) {
     if ($null -eq $Tracker) { return $null }
+    if ($Tracker.GameKey -eq "Arknights" -and ($ProcessExited -or $Final)) {
+        # A final callback can reach disk without a terminating newline.
+        foreach ($key in @($Tracker.MaaPendingLines.Keys)) {
+            Inspect-BotLogChunk $Tracker "`n" $key
+        }
+    }
     if ($null -ne $Tracker.AbortSignal) {
         return $Tracker.AbortSignal
     }
@@ -2140,7 +2298,7 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                     "StarRail" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254", "GraphicsSettings_PCResolution_h431323223", "LanguageSettings_LocalTextLanguage_h2764291023") }
                     "ZenlessZoneZero" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Resolution Width Default_h680557497", "Screenmanager Resolution Height Default_h1380706816", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Fullscreen mode Default_h401710285", "Screenmanager Resolution Use Native_h1405027254", "Screenmanager Resolution Use Native Default_h1405981789", "GraphicsSettings_PCResolution_h431323223") }
                     "Endfield" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254", "video_resolution_width_h583690364", "video_resolution_height_h2517654917", "video_full_screen_h1998742411", "language_text_change_h1448997164") }
-                    "Arknights" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254") }
+                    "Arknights" { @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Resolution Window Width_h2524650974", "Screenmanager Resolution Window Height_h1684712807", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254") }
                     "Nikke" { @("Screenmanager Fullscreen mode_h3630240806") }
                     default { @() }
                 }
@@ -2174,6 +2332,11 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                                 $entry["arknights_resolution_setting"] = [ordered]@{ existed = $true; value = $csObj.resolutionSetting }
                             } else {
                                 $entry["arknights_resolution_setting"] = [ordered]@{ existed = $false; value = $null }
+                            }
+                            if ($csObj.PSObject.Properties.Name -contains "uiScaler") {
+                                $entry["arknights_ui_scaler"] = [ordered]@{ existed = $true; value = $csObj.uiScaler }
+                            } else {
+                                $entry["arknights_ui_scaler"] = [ordered]@{ existed = $false; value = $null }
                             }
                         } catch {}
                     }
@@ -2242,6 +2405,50 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                         }
                     }
                 }
+                if ($GameKey -eq "Arknights" -and $null -ne $reg -and $null -ne $existingEntry) {
+                    $akKeys = @("Screenmanager Resolution Width_h182942802", "Screenmanager Resolution Height_h2627697771", "Screenmanager Resolution Window Width_h2524650974", "Screenmanager Resolution Window Height_h1684712807", "Screenmanager Fullscreen mode_h3630240806", "Screenmanager Resolution Use Native_h1405027254")
+                    $existingVals = if ($existingEntry -is [System.Collections.IDictionary]) { $existingEntry["values"] } else { $existingEntry.values }
+                    if ($null -ne $existingVals) {
+                        foreach ($k in $akKeys) {
+                            if ($existingVals -is [System.Collections.IDictionary]) {
+                                if (-not $existingVals.Contains($k)) {
+                                    $existingVals[$k] = Snapshot-HalcyonRegValue $reg $k
+                                    $updatedExisting = $true
+                                }
+                            } elseif (-not ($existingVals.PSObject.Properties.Name -contains $k)) {
+                                $existingVals | Add-Member -MemberType NoteProperty -Name $k -Value (Snapshot-HalcyonRegValue $reg $k)
+                                $updatedExisting = $true
+                            }
+                        }
+                    }
+                    $hasUiScalerSnap = $false
+                    if ($existingEntry -is [System.Collections.IDictionary]) {
+                        $hasUiScalerSnap = $existingEntry.Contains("arknights_ui_scaler") -and $null -ne $existingEntry["arknights_ui_scaler"]
+                    } else {
+                        $hasUiScalerSnap = ($existingEntry.PSObject.Properties.Name -contains "arknights_ui_scaler") -and $null -ne $existingEntry.arknights_ui_scaler
+                    }
+                    if (-not $hasUiScalerSnap) {
+                        $csStr = Read-HalcyonRegBinUtf8 $reg "common_setting_h2012961537"
+                        if ($csStr) {
+                            try {
+                                $csObj = $csStr | ConvertFrom-Json
+                                $uiSnap = if ($csObj.PSObject.Properties.Name -contains "uiScaler") {
+                                    [ordered]@{ existed = $true; value = $csObj.uiScaler }
+                                } else {
+                                    [ordered]@{ existed = $false; value = $null }
+                                }
+                                if ($existingEntry -is [System.Collections.IDictionary]) {
+                                    $existingEntry["arknights_ui_scaler"] = $uiSnap
+                                } elseif ($existingEntry.PSObject.Properties.Name -contains "arknights_ui_scaler") {
+                                    $existingEntry.arknights_ui_scaler = $uiSnap
+                                } else {
+                                    $existingEntry | Add-Member -MemberType NoteProperty -Name "arknights_ui_scaler" -Value $uiSnap
+                                }
+                                $updatedExisting = $true
+                            } catch {}
+                        }
+                    }
+                }
                 if ($updatedExisting) {
                     Save-HalcyonEnvBackup $backup
                 }
@@ -2292,19 +2499,28 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                         $reg.SetValue("language_text_change_h1448997164", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
                     }
                     "Arknights" {
-                        $reg.SetValue("Screenmanager Resolution Width_h182942802", 1920, [Microsoft.Win32.RegistryValueKind]::DWord)
-                        $reg.SetValue("Screenmanager Resolution Height_h2627697771", 1080, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Width_h182942802", 1280, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Height_h2627697771", 720, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Window Width_h2524650974", 1280, [Microsoft.Win32.RegistryValueKind]::DWord)
+                        $reg.SetValue("Screenmanager Resolution Window Height_h1684712807", 720, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Fullscreen mode_h3630240806", 3, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $reg.SetValue("Screenmanager Resolution Use Native_h1405027254", 0, [Microsoft.Win32.RegistryValueKind]::DWord)
                         $csStr = Read-HalcyonRegBinUtf8 $reg "common_setting_h2012961537"
                         if ($csStr) {
                             try {
                                 $csObj = $csStr | ConvertFrom-Json
-                                $rs = [ordered]@{ width = 1920; height = 1080; isFullScreen = 0; isBorderless = 0 }
+                                $rs = [ordered]@{ width = 1280; height = 720; isFullScreen = 0; isBorderless = 0 }
                                 if ($csObj.PSObject.Properties.Name -contains "resolutionSetting") {
                                     $csObj.resolutionSetting = $rs
                                 } else {
                                     $csObj | Add-Member -MemberType NoteProperty -Name "resolutionSetting" -Value $rs
+                                }
+                                # Preserve the decimal scale in PowerShell 5.1's JSON writer.
+                                $uiScaler = [decimal]'0.0'
+                                if ($csObj.PSObject.Properties.Name -contains "uiScaler") {
+                                    $csObj.uiScaler = $uiScaler
+                                } else {
+                                    $csObj | Add-Member -MemberType NoteProperty -Name "uiScaler" -Value $uiScaler
                                 }
                                 Write-HalcyonRegBinUtf8 $reg "common_setting_h2012961537" ($csObj | ConvertTo-Json -Depth 10 -Compress)
                             } catch {}
@@ -2356,20 +2572,34 @@ function Exit-HalcyonGameEnv([string]$GameKey) {
                             Write-HalcyonRegBinUtf8 $reg "GENERAL_DATA_h2389025596" $restoredGen
                         }
                     }
-                    if ($entry.PSObject.Properties.Name -contains "arknights_resolution_setting" -and $entry.arknights_resolution_setting) {
-                        $ar = $entry.arknights_resolution_setting
+                    $ar = if ($entry.PSObject.Properties.Name -contains "arknights_resolution_setting") { $entry.arknights_resolution_setting } else { $null }
+                    $aus = if ($entry.PSObject.Properties.Name -contains "arknights_ui_scaler") { $entry.arknights_ui_scaler } else { $null }
+                    if ($ar -or $aus) {
                         $csStr = Read-HalcyonRegBinUtf8 $reg "common_setting_h2012961537"
                         if ($csStr) {
                             try {
                                 $csObj = $csStr | ConvertFrom-Json
-                                if ($ar.existed) {
-                                    if ($csObj.PSObject.Properties.Name -contains "resolutionSetting") {
-                                        $csObj.resolutionSetting = $ar.value
-                                    } else {
-                                        $csObj | Add-Member -MemberType NoteProperty -Name "resolutionSetting" -Value $ar.value
+                                if ($ar) {
+                                    if ($ar.existed) {
+                                        if ($csObj.PSObject.Properties.Name -contains "resolutionSetting") {
+                                            $csObj.resolutionSetting = $ar.value
+                                        } else {
+                                            $csObj | Add-Member -MemberType NoteProperty -Name "resolutionSetting" -Value $ar.value
+                                        }
+                                    } elseif ($csObj.PSObject.Properties.Name -contains "resolutionSetting") {
+                                        $csObj.PSObject.Properties.Remove("resolutionSetting")
                                     }
-                                } elseif ($csObj.PSObject.Properties.Name -contains "resolutionSetting") {
-                                    $csObj.PSObject.Properties.Remove("resolutionSetting")
+                                }
+                                if ($aus) {
+                                    if ($aus.existed) {
+                                        if ($csObj.PSObject.Properties.Name -contains "uiScaler") {
+                                            $csObj.uiScaler = $aus.value
+                                        } else {
+                                            $csObj | Add-Member -MemberType NoteProperty -Name "uiScaler" -Value $aus.value
+                                        }
+                                    } elseif ($csObj.PSObject.Properties.Name -contains "uiScaler") {
+                                        $csObj.PSObject.Properties.Remove("uiScaler")
+                                    }
                                 }
                                 Write-HalcyonRegBinUtf8 $reg "common_setting_h2012961537" ($csObj | ConvertTo-Json -Depth 10 -Compress)
                             } catch {}
@@ -2549,7 +2779,7 @@ foreach ($key in $targets) {
             # allow a short grace period for natural shutdown before cleanly closing the bot process.
             if ($null -ne $logSignal -and -not $exited) {
                 $exited = Wait-BotGraceAfterSignal -Tracker $logTracker -PrimaryProc $proc -BotProcNames $botProcNames -HandoffMode $handoffMode -CanHide $canHide -ExtraBotExes $extraBotExes -GameExes $gameExes -GraceMs 7000
-                $rechecked = Test-BotLogSignal $logTracker
+                $rechecked = Test-BotLogSignal $logTracker -Final
                 if ($null -ne $rechecked) { $logSignal = $rechecked }
                 if (-not $exited) {
                     Stop-BotProcessGracefully -PrimaryProc $proc -BotProcNames $botProcNames -CleanCloseWaitMs 2500
@@ -2558,7 +2788,7 @@ foreach ($key in $targets) {
                 }
             } elseif ($null -ne $logTracker) {
                 Update-BotLogTracker $logTracker
-                if ($null -eq $logSignal) { $logSignal = Test-BotLogSignal $logTracker -ProcessExited $exited }
+                if ($null -eq $logSignal) { $logSignal = Test-BotLogSignal $logTracker -ProcessExited $exited -Final }
             }
 
             if ($null -ne $logSignal) {
@@ -5113,14 +5343,14 @@ mod tests {
 
     #[test]
     fn runner_script_upgrade_respects_version_and_custom_opt_out() {
-        assert_eq!(STARTER_RUNNER_VERSION, 15);
+        assert_eq!(STARTER_RUNNER_VERSION, 19);
         let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
         assert!(should_upgrade_runner_script(legacy_starter));
         let legacy_hermes = "<#\n.SYNOPSIS\n    Modular headless gacha daily automation runner for Hermes Agent.\n#>\nWrite-Host 'old-hermes'";
         assert!(should_upgrade_runner_script(legacy_hermes));
         let custom_hermes = format!("# HALCYON-CUSTOM\n{legacy_hermes}");
         assert!(!should_upgrade_runner_script(&custom_hermes));
-        for v in 3..=14 {
+        for v in 3..STARTER_RUNNER_VERSION {
             let old_starter = format!(
                 "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\n# HALCYON-RUNNER-VERSION: {v}\nWrite-Host 'v{v}'"
             );
@@ -5498,10 +5728,10 @@ mod tests {
             Update-BotLogTracker $tChain\n\
             $out.maaChain = Test-BotLogSignal $tChain\n\
             $tFatal = New-BotLogTracker 'Arknights' $maaExe (Get-Date)\n\
-            Inspect-BotLogChunk $tFatal \"Fatal task failure: Fight`r`nPost actions: ExitSelf\"\n\
+            Inspect-BotLogChunk $tFatal \"Fatal task failure: Fight`r`nPost actions: ExitSelf`r`n\"\n\
             $out.maaFatalStatus = (Test-BotLogSignal $tFatal).Status\n\
             $tRetry = New-BotLogTracker 'Arknights' $maaExe (Get-Date)\n\
-            Inspect-BotLogChunk $tRetry \"Assistant::append_callback | SubTaskError`r`nAssistant::append_callback | AllTasksCompleted\"\n\
+            Inspect-BotLogChunk $tRetry \"Assistant::append_callback | SubTaskError`r`nAssistant::append_callback | AllTasksCompleted`r`n\"\n\
             $out.maaRetryStatus = (Test-BotLogSignal $tRetry).Status\n\
             \n\
             # 5. MXU (MaaEnd / MaaFgo): newly created daily log file after launch\n\
@@ -5667,6 +5897,528 @@ mod tests {
         assert!(broken_reason.contains("Craft Condensed Resin failed"), "reason={broken_reason}");
         assert!(broken_reason.contains("missing ScriptGroup file"), "reason={broken_reason}");
         assert!(broken_reason.contains("Daily commission rewards were not claimed"), "reason={broken_reason}");
+    }
+
+    #[cfg(windows)]
+    fn run_arknights_ps51_cases(tag: &str, cases: &str) -> serde_json::Value {
+        let paths_start = STARTER_RUNNER_SCRIPT.find("# Load custom paths").unwrap();
+        let paths_end = STARTER_RUNNER_SCRIPT
+            .find("$GlobalCleanupProcs = @(")
+            .unwrap();
+        let paths_block = &STARTER_RUNNER_SCRIPT[paths_start..paths_end];
+
+        let log_start = STARTER_RUNNER_SCRIPT.find("function New-U16").unwrap();
+        let log_end = STARTER_RUNNER_SCRIPT
+            .find("function Wait-BotGraceAfterSignal")
+            .unwrap();
+        let log_block = &STARTER_RUNNER_SCRIPT[log_start..log_end];
+
+        let env_start = STARTER_RUNNER_SCRIPT
+            .find("function Read-HalcyonRegBinUtf8")
+            .unwrap();
+        let env_end = STARTER_RUNNER_SCRIPT.find("$results = @()").unwrap();
+        let env_block = &STARTER_RUNNER_SCRIPT[env_start..env_end];
+
+        let root =
+            std::env::temp_dir().join(format!("halcyon_ps51_ak_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let maa_dir = root.join("custom MAA");
+        fs::create_dir_all(maa_dir.join("debug")).unwrap();
+        fs::create_dir_all(maa_dir.join("config")).unwrap();
+        fs::create_dir_all(root.join("Halcyon")).unwrap();
+        let paths = serde_json::json!({"games": {"Arknights": {
+            "bot_exe": maa_dir.join("MAA.exe"), "game_exe": "MuMuNxMain.exe"
+        }}});
+        fs::write(
+            root.join("Halcyon/paths.json"),
+            serde_json::to_vec(&paths).unwrap(),
+        )
+        .unwrap();
+        let harness = format!(
+            r#"
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$env:APPDATA = $PSScriptRoot
+$BotsRoot = Join-Path $PSScriptRoot 'bots'
+function Ensure-Directory([string]$Path) {{ [void](New-Item -ItemType Directory -Path $Path -Force) }}
+$HalcyonEnvBackupPath = Join-Path $PSScriptRoot 'active_game_env_backup.json'
+$HalcyonDirectXPrefsSubkey = "Software\HalcyonTest\AkHdr_$PID"
+$akSubkey = "Software\HalcyonTest\AkUiScaler_$PID"
+$HalcyonRegSubkeys = @{{ Arknights = $akSubkey }}
+{paths_block}
+{log_block}
+{env_block}
+$out = [ordered]@{{}}
+$maaExe = $Games.Arknights.BotExe
+$maaDir = Split-Path -Parent $maaExe
+{cases}
+$out | ConvertTo-Json -Depth 8 -Compress
+"#
+        );
+        let tmp = root.join("harness_ak.ps1");
+        fs::write(&tmp, &harness).unwrap();
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&tmp)
+            .output()
+            .expect("powershell.exe available");
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            out.status.success(),
+            "PowerShell Arknights harness failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "Invalid JSON from PS harness ({e}):\nstdout={}\nstderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn starter_runner_script_arknights_cleanup_uses_effective_maa_mode_in_ps51() {
+        let emulator_exes = crate::bot_config::MAA_EMULATOR_EXES.join("','");
+        let cases = r#"
+$gui = Join-Path $maaDir 'config\gui.new.json'
+$cfg = Join-Path $env:APPDATA 'Halcyon\maa_config.json'
+$out.emuCleanup = $Games.Arknights.CleanupProcs
+$paths = $HalcyonPaths.games.Arknights
+$paths.game_exe = ''
+$out.emptyCleanup = @(Get-ArknightsCleanupProcs $maaExe)
+$paths.game_exe = 'D:\YostarGames\Arknights_EN\Arknights.exe'
+$out.pcCleanup = @(Get-ArknightsCleanupProcs $maaExe)
+$paths.game_exe = '  D:/Games/CustomClient.EXE  '
+$out.renamedCleanup = @(Get-ArknightsCleanupProcs $maaExe)
+$paths.game_exe = 'D:\Games\Arknights'
+$out.nonExeCleanup = @(Get-ArknightsCleanupProcs $maaExe)
+$out.misclassified = @(foreach ($exe in @('__EMULATORS__')) {
+    $paths.game_exe = "D:\Emulator\$exe"
+    if (Test-MaaPcMode $maaExe) { $exe }
+})
+
+# Both native indicators independently override conflicting emulator paths.
+Set-Content -LiteralPath $cfg -Value '{"game_path":"HD-Player.exe"}'
+Set-Content -LiteralPath $gui -Value '{"Current":"My Profile","Configurations":{"Default":{"Gui":{"ConnectSettings":{"Config":"General"}}},"My Profile":{"Gui":{"ConnectSettings":{"Config":"PC"},"StartUpSettings":{"StartPcClient":false}}}}}'
+$out.activePc = @(Get-ArknightsCleanupProcs $maaExe)
+Set-Content -LiteralPath $gui -Value '{"Configurations":{"Default":{"Gui":{"ConnectSettings":{"Config":"General"},"StartUpSettings":{"StartPcClient":true}}}}}'
+$out.startPc = @(Get-ArknightsCleanupProcs $maaExe)
+
+# With no usable native profile, prefer maa_config.json over paths.json in both directions.
+Set-Content -LiteralPath $gui -Value '{broken'
+$paths.game_exe = 'Arknights.exe'
+$out.cfgEmulator = @(Get-ArknightsCleanupProcs $maaExe)
+$paths.game_exe = 'MuMuNxMain.exe'
+Set-Content -LiteralPath $cfg -Value '{"game_path":"D:/Games/Renamed.exe"}'
+$out.cfgPc = @(Get-ArknightsCleanupProcs $maaExe)
+Set-Content -LiteralPath $gui -Value '{"Configurations":{"Default":{"Gui":{"StartUpSettings":{"StartPcClient":false}}}}}'
+$out.manualPc = @(Get-ArknightsCleanupProcs $maaExe)
+$paths.game_exe = 'Arknights.exe'
+Set-Content -LiteralPath $gui -Value '{"Current":"Emu","Configurations":{"Emu":{"Gui":{"ConnectSettings":{"Config":"General"},"StartUpSettings":{"StartPcClient":false}}}}}'
+$out.activeEmulator = @(Get-ArknightsCleanupProcs $maaExe)
+"#;
+        let res =
+            run_arknights_ps51_cases("cleanup", &cases.replace("__EMULATORS__", &emulator_exes));
+        let pc = serde_json::json!(["Arknights", "MAA"]);
+        let emu = serde_json::json!([
+            "Arknights",
+            "MAA",
+            "HD-Player",
+            "MuMuPlayer",
+            "MuMuNxMain",
+            "MuMuNxDevice",
+            "dnplayer"
+        ]);
+        for field in [
+            "pcCleanup",
+            "renamedCleanup",
+            "activePc",
+            "startPc",
+            "cfgPc",
+            "manualPc",
+        ] {
+            assert_eq!(res[field], pc, "{field}");
+        }
+        for field in [
+            "emuCleanup",
+            "emptyCleanup",
+            "nonExeCleanup",
+            "cfgEmulator",
+            "activeEmulator",
+        ] {
+            assert_eq!(res[field], emu, "{field}");
+        }
+        assert_eq!(res["misclassified"], serde_json::json!([]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn starter_runner_script_arknights_buffers_callbacks_and_decodes_chains_in_ps51() {
+        let res = run_arknights_ps51_cases(
+            "callbacks",
+            r#"
+$callback = '[2026-12-16 15:15:38.750][INF] Assistant::append_callback | '
+$done = $callback + 'AllTasksCompleted {"finished_tasks":[1,2]}' + "`r`n"
+$closed = $callback + 'TaskChainStopped {"taskchain":"CloseDown","taskid":9}' + "`r`n"
+$fight = $callback + 'TaskChainError {"taskchain":"Fight","taskid":2}' + "`r`n"
+$base = $callback + 'TaskChainError {"taskchain":"Infrast","taskid":3}' + "`r`n"
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+Inspect-BotLogChunk $t ($done + $closed)
+$out.closeDownSameChunk = Test-BotLogSignal $t
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+Inspect-BotLogChunk $t $done
+Inspect-BotLogChunk $t $closed
+$out.closeDownSplitChunk = Test-BotLogSignal $t
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+Inspect-BotLogChunk $t ($fight + $base + $fight + $done + $closed)
+$out.chainErrorsCloseDown = Test-BotLogSignal $t
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+Inspect-BotLogChunk $t ($callback + 'TaskChainStopped {"taskchain":"Fight","taskid":2}' + "`n" + $done)
+$out.fightStoppedBeforeDone = Test-BotLogSignal $t
+
+# Poll both files with the stop split inside an escaped CloseDown name, before completion.
+$asst = Join-Path $maaDir 'debug\asst.log'
+$gui = Join-Path $maaDir 'debug\gui.log'
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+[IO.File]::AppendAllText($asst, $callback + 'TaskChainStopped {"taskchain":"Close\u00')
+[IO.File]::AppendAllText($gui, 'GUI partial')
+Update-BotLogTracker $t
+$out.pendingStop = $null -eq (Test-BotLogSignal $t)
+[IO.File]::AppendAllText($gui, " record`n")
+[IO.File]::AppendAllText($asst, '44own","taskid":9}' + "`r")
+Update-BotLogTracker $t
+$out.pendingCr = $null -eq (Test-BotLogSignal $t)
+[IO.File]::AppendAllText($asst, "`n" + $done)
+Update-BotLogTracker $t
+$out.escapedCloseDown = Test-BotLogSignal $t
+
+# No LF at process exit. Ensure a partial name is never committed or replayed.
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+[IO.File]::AppendAllText($asst, $callback + 'TaskChainError {"taskchain":"F\u0069ght \"')
+Update-BotLogTracker $t
+$out.pendingError = $t.DeferredErrors.Count
+[IO.File]::AppendAllText($asst, 'A\"\\B","taskid":5}')
+Update-BotLogTracker $t
+$out.beforeExit = $t.DeferredErrors.Count
+$out.exitError = Test-BotLogSignal $t -ProcessExited $true
+$out.pendingAfterExit = $t.MaaPendingLines.Count
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+Inspect-BotLogChunk $t ($done + $callback + 'TaskChainError {broken')
+$out.beforeFinal = Test-BotLogSignal $t
+$out.afterFinal = Test-BotLogSignal $t -Final
+
+# A rotated file must not finish the previous file's unterminated callback.
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+[IO.File]::AppendAllText($asst, $callback + 'TaskChainStopped {')
+Update-BotLogTracker $t
+[IO.File]::WriteAllText($asst, "new log`n" + $done)
+Update-BotLogTracker $t
+$out.rotated = Test-BotLogSignal $t
+"#,
+        );
+        for field in [
+            "closeDownSameChunk",
+            "closeDownSplitChunk",
+            "escapedCloseDown",
+            "rotated",
+        ] {
+            assert_eq!(res[field]["Status"], "success", "{field}");
+            assert_eq!(res[field]["ExitCode"], 0, "{field}");
+        }
+        assert_eq!(res["chainErrorsCloseDown"]["Status"], "error");
+        assert_eq!(res["chainErrorsCloseDown"]["ExitCode"], 7);
+        assert_eq!(
+            res["chainErrorsCloseDown"]["Reason"],
+            "MAA finished with errors: MAA task errors: Fight, Infrast."
+        );
+        assert_eq!(res["fightStoppedBeforeDone"]["Status"], "bot_aborted");
+        assert_eq!(res["fightStoppedBeforeDone"]["ExitCode"], 6);
+        assert_eq!(res["pendingStop"], true);
+        assert_eq!(res["pendingCr"], true);
+        assert_eq!(res["pendingError"], 0);
+        assert_eq!(res["beforeExit"], 0);
+        assert_eq!(res["exitError"]["ExitCode"], 7);
+        assert_eq!(
+            res["exitError"]["Reason"],
+            r#"MAA finished with errors: MAA task errors: Fight "A"\B."#
+        );
+        assert_eq!(res["pendingAfterExit"], 0);
+        assert_eq!(res["beforeFinal"]["Status"], "success");
+        assert_eq!(res["afterFinal"]["ExitCode"], 7);
+        assert!(
+            res["afterFinal"]["Reason"]
+                .as_str()
+                .unwrap()
+                .contains("TaskChainError")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn starter_runner_script_arknights_theme_hint_requires_a_failed_attempt_in_ps51() {
+        let res = run_arknights_ps51_cases(
+            "theme",
+            r#"
+$callback = '[INF] Assistant::append_callback | '
+$start = $callback + 'TaskChainStart {"taskchain":"Fight","taskid":2}' + "`n"
+$toggle = "[2026-12-16 15:10:49.741][TRC] asst::PipelineAnalyzer::analyze | MatchTemplate Terminal-Entry@SwitchTheme@ToggleSettingsMenu`n"
+$low = "match_templ | SwitchTheme@ChangeTheme.png [opencv] score: 0.66591 rect: [ 630, 633, 26, 24 ]`n"
+$misses = $toggle + '[2026-12-16 15:10:51.469][TRC] ' + $low + '[2026-12-16 15:10:52.020][TRC] ' + $low
+$entryError = "[ERR] Sub error and not ignored Terminal-Entry`n"
+$success = "match_templ | SwitchTheme@ChangeTheme.png [opencv] score: 0.90`nMatchTemplate SwitchTheme@SelectLightTheme`n"
+$failed = $callback + 'TaskChainError {"taskchain":"Fight","taskid":2}' + "`n"
+$completed = $callback + 'TaskChainCompleted {"taskchain":"Fight","taskid":2}' + "`n"
+$other = $callback + 'TaskChainError {"taskchain":"Infrast","taskid":3}' + "`n"
+$done = $callback + "AllTasksCompleted`n"
+
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+Inspect-BotLogChunk $t ($start + $misses + $entryError + "debug: ignoring TaskChainError in a message`n")
+$out.tentative = $t.DeferredErrors.Count
+Inspect-BotLogChunk $t ($completed + $done)
+$out.recovered = Test-BotLogSignal $t
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+Inspect-BotLogChunk $t ($start + $misses + $entryError + $failed)
+$out.stillRunning = $null -eq (Test-BotLogSignal $t)
+Inspect-BotLogChunk $t ($callback + 'TaskChainStart {"taskchain":"Infrast","taskid":3}' + "`n" + $toggle + $success + $done)
+$out.themeFailure = Test-BotLogSignal $t
+$out.committed = $t.DeferredErrors.Contains('theme_switch')
+
+# A successful retry, a fresh chain/attempt, or no actual miss cannot explain a later error.
+$out.unrelated = @(foreach ($events in @(
+    ($misses + $success + $failed),
+    ($misses + "SubTaskStart SwitchTheme@ReturnTheme`n" + $failed),
+    ($misses + $completed + $other),
+    ($misses + $start + $failed),
+    ($misses + $toggle + $failed),
+    ($start + $misses + $other),
+    ($toggle + $entryError + $failed)
+)) {
+    $t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+    Inspect-BotLogChunk $t ($events + $done)
+    (Test-BotLogSignal $t).Reason
+})
+
+# File polling must count equal untimestamped misses once each, never replay a previous tail.
+$asst = Join-Path $maaDir 'debug\asst.log'
+$out.polls = @(foreach ($count in 1,2) {
+    $t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+    [IO.File]::AppendAllText($asst, $toggle)
+    Update-BotLogTracker $t
+    for ($i = 0; $i -lt $count; $i++) {
+        [IO.File]::AppendAllText($asst, $low)
+        Update-BotLogTracker $t
+    }
+    [IO.File]::AppendAllText((Join-Path $maaDir 'debug\gui.log'), "Post actions: ExitSelf`n")
+    [IO.File]::AppendAllText($asst, $failed + $done)
+    Update-BotLogTracker $t
+    (Test-BotLogSignal $t).Reason
+})
+"#,
+        );
+        assert_eq!(res["tentative"], 0);
+        assert_eq!(res["recovered"]["Status"], "success");
+        assert_eq!(res["stillRunning"], true);
+        assert_eq!(res["committed"], true);
+        assert_eq!(res["themeFailure"]["Status"], "error");
+        assert_eq!(res["themeFailure"]["ExitCode"], 7);
+        let reason = res["themeFailure"]["Reason"].as_str().unwrap();
+        assert!(
+            reason.contains("Home UI theme") && reason.contains("Fight"),
+            "{reason}"
+        );
+        let unrelated = res["unrelated"].as_array().unwrap();
+        assert_eq!(unrelated.len(), 7);
+        for reason in unrelated.iter().chain([&res["polls"][0]]) {
+            let reason = reason.as_str().unwrap();
+            assert!(
+                reason.contains("MAA task errors:") && !reason.contains("Home UI theme"),
+                "{reason}"
+            );
+        }
+        assert!(res["polls"][1].as_str().unwrap().contains("Home UI theme"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn starter_runner_script_arknights_linkstart_gui_error_fails_fast_in_ps51() {
+        let res = run_arknights_ps51_cases(
+            "gui_linkstart",
+            r#"
+$gui = Join-Path $maaDir 'debug\gui.log'
+$asst = Join-Path $maaDir 'debug\asst.log'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
+# 1. Exact 18:43:43 live gui.log failure sequence: PC disclaimer -> resolution error -> Has stopped -> SetStopped -> LinkStart Exit
+[IO.File]::WriteAllText($gui, "", $utf8)
+[IO.File]::WriteAllText($asst, "", $utf8)
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+$failSeq = @"
+[2026-12-16 18:43:43.611][INF][TaskQueueViewModel]     <2> LinkStart Enter
+[2026-12-16 18:43:43.668][INF][RunningState]           <2> BeginRun: owner="TaskQueue" (called from LinkStartWithTasks)
+[2026-12-16 18:43:43.668][INF][RunningState]           <2> Idle: true to false (called from BeginRun)
+[2026-12-16 18:43:43.686][ERR][TaskQueueViewModel]     <2> Arknights PC Connection (Community-maintained)
+[2026-12-16 18:43:43.792][ERR][TaskQueueViewModel]     <2> Emulator resolution not supported, please set a resolution of at least 1280x720 with a 16:9 aspect ratio; 1280x720 or 1920x1080 is recommended (Current resolution: 1918x1058)
+[2026-12-16 18:43:44.794][ERR][TaskQueueViewModel]     <2> Emulator resolution not supported, please set a resolution of at least 1280x720 with a 16:9 aspect ratio; 1280x720 or 1920x1080 is recommended (Current resolution: 1918x1058)
+[2026-12-16 18:43:44.795][INF][TaskQueueViewModel]     <2> Has stopped
+[2026-12-16 18:43:44.795][INF][RunningState]           <2> Stopping: false to false (called from SetStopped)
+[2026-12-16 18:43:44.795][INF][RunningState]           <2> Idle: false to true (called from SetStopped)
+[2026-12-16 18:43:44.798][INF][TaskQueueViewModel]     <2> LinkStart Exit, 1,187 ms
+"@ + "`r`n"
+[IO.File]::AppendAllText($gui, $failSeq, $utf8)
+Update-BotLogTracker $t
+$out.resFail = Test-BotLogSignal $t
+
+# 2. Failed to connect followed only by LinkStart Exit (without SetStopped)
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+$connSeq = @"
+[2026-12-16 18:45:01.001][INF][TaskQueueViewModel]     <2> LinkStart Enter
+[2026-12-16 18:45:02.100][ERR][TaskQueueViewModel]     <2> Failed to connect to emulator: 127.0.0.1:16384
+[2026-12-16 18:45:02.105][INF][TaskQueueViewModel]     <2> LinkStart Exit, 1,104 ms
+"@ + "`r`n"
+[IO.File]::AppendAllText($gui, $connSeq, $utf8)
+Update-BotLogTracker $t
+$out.connFail = Test-BotLogSignal $t
+
+# 3. Healthy PC client run: PC connection disclaimer + LinkStart Exit must NOT abort; AllTasksCompleted succeeds
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+$okStart = @"
+[2026-12-16 15:10:07.803][INF][TaskQueueViewModel]     <2> LinkStart Enter
+[2026-12-16 15:10:07.863][INF][RunningState]           <2> Idle: true to false (called from BeginRun)
+[2026-12-16 15:10:07.881][ERR][TaskQueueViewModel]     <2> Arknights PC Connection (Community-maintained)
+[2026-12-16 15:10:08.154][INF][TaskQueueViewModel]     <2> Running...
+[2026-12-16 15:10:08.184][INF][TaskQueueViewModel]     <2> Start task: Login
+[2026-12-16 15:10:08.185][INF][AsstProxy]              <2> Start Task Chain: StartUp, Task ID: 1
+[2026-12-16 15:10:08.190][INF][TaskQueueViewModel]     <2> LinkStart Exit, 386 ms
+"@ + "`r`n"
+[IO.File]::AppendAllText($gui, $okStart, $utf8)
+Update-BotLogTracker $t
+$out.okMidRun = $null -eq (Test-BotLogSignal $t)
+[IO.File]::AppendAllText($asst, "[2026-12-16 15:15:38.750][INF] Assistant::append_callback | AllTasksCompleted`r`n", $utf8)
+[IO.File]::AppendAllText($gui, "[2026-12-16 15:15:38.790][INF][RunningState]           <2> Idle: false to true (called from ProcTaskChainMsg)`r`n", $utf8)
+[IO.File]::AppendAllText($gui, "[2026-12-16 15:15:38.806][INF][TaskQueueViewModel]     <2> Post actions: Exit PC Client -> Exit MAA`r`n", $utf8)
+Update-BotLogTracker $t
+$out.okDone = Test-BotLogSignal $t
+
+# 4. Normal AllTasksCompleted run followed by Idle: false to true (called from SetStopped) must NEVER falsely trip
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+Inspect-BotLogChunk $t "[2026-12-16 15:15:38.750][INF] Assistant::append_callback | AllTasksCompleted`r`n"
+Inspect-BotLogChunk $t "[2026-12-16 15:15:38.800][ERR][TaskQueueViewModel] <2> Transient teardown notice`r`n[2026-12-16 15:15:38.801][INF][RunningState] <2> Idle: false to true (called from SetStopped)`r`n"
+$out.doneNotTripped = Test-BotLogSignal $t
+
+# 5. Transient LinkStart error that recovers and starts tasks must NOT trip on LinkStart Exit
+$t = New-BotLogTracker 'Arknights' $maaExe (Get-Date)
+$recovered = @"
+[2026-12-16 15:10:07.803][INF][TaskQueueViewModel]     <2> LinkStart Enter
+[2026-12-16 15:10:07.900][ERR][TaskQueueViewModel]     <2> Failed to connect, retrying
+[2026-12-16 15:10:08.184][INF][TaskQueueViewModel]     <2> Start task: Login
+[2026-12-16 15:10:08.190][INF][TaskQueueViewModel]     <2> LinkStart Exit, 387 ms
+"@ + "`r`n"
+Inspect-BotLogChunk $t $recovered
+$out.recoveredMidRun = $null -eq (Test-BotLogSignal $t)
+"#,
+        );
+        assert_eq!(res["resFail"]["Status"], "error");
+        assert_eq!(res["resFail"]["ExitCode"], 7);
+        let res_reason = res["resFail"]["Reason"].as_str().unwrap();
+        assert!(
+            res_reason.contains("Emulator resolution not supported")
+                && res_reason.contains("1918x1058"),
+            "{res_reason}"
+        );
+        assert_eq!(res["connFail"]["Status"], "error");
+        assert_eq!(res["connFail"]["ExitCode"], 7);
+        assert!(
+            res["connFail"]["Reason"]
+                .as_str()
+                .unwrap()
+                .contains("Failed to connect to emulator: 127.0.0.1:16384")
+        );
+        assert_eq!(res["okMidRun"], true);
+        assert_eq!(res["okDone"]["Status"], "success");
+        assert_eq!(res["okDone"]["ExitCode"], 0);
+        assert_eq!(res["doneNotTripped"]["Status"], "success");
+        assert_eq!(res["doneNotTripped"]["ExitCode"], 0);
+        assert_eq!(res["recoveredMidRun"], true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn starter_runner_script_arknights_ui_scaler_serialization_and_restore_in_ps51() {
+        let res = run_arknights_ps51_cases(
+            "ui",
+            r#"
+$key = 'common_setting_h2012961537'
+try {
+    $reg = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($akSubkey)
+    try {
+        $reg.SetValue('Screenmanager Resolution Width_h182942802', 2560, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $reg.SetValue('Screenmanager Resolution Height_h2627697771', 1440, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $reg.SetValue('Screenmanager Resolution Window Width_h2524650974', 1918, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $reg.SetValue('Screenmanager Resolution Window Height_h1684712807', 1058, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $reg.SetValue('Screenmanager Fullscreen mode_h3630240806', 1, [Microsoft.Win32.RegistryValueKind]::DWord)
+        Write-HalcyonRegBinUtf8 $reg $key '{"musicVolume":0.5,"uiScaler":0.25,"resolutionSetting":{"width":0,"height":0,"isFullScreen":1,"isBorderless":1}}'
+        Enter-HalcyonGameEnv -GameKey 'Arknights' -BotExePath $maaExe
+        $out.akMid = Read-HalcyonRegBinUtf8 $reg $key
+        $out.akMidW = $reg.GetValue('Screenmanager Resolution Width_h182942802')
+        $out.akMidH = $reg.GetValue('Screenmanager Resolution Height_h2627697771')
+        $out.akMidWinW = $reg.GetValue('Screenmanager Resolution Window Width_h2524650974')
+        $out.akMidWinH = $reg.GetValue('Screenmanager Resolution Window Height_h1684712807')
+        $out.akMidFs = $reg.GetValue('Screenmanager Fullscreen mode_h3630240806')
+        # A second Enter after a crash must preserve the original backup.
+        Enter-HalcyonGameEnv -GameKey 'Arknights' -BotExePath $maaExe
+        Exit-HalcyonGameEnv -GameKey 'Arknights'
+        $out.akRestored = (Read-HalcyonRegBinUtf8 $reg $key) | ConvertFrom-Json
+        $out.akRestoredW = $reg.GetValue('Screenmanager Resolution Width_h182942802')
+        $out.akRestoredH = $reg.GetValue('Screenmanager Resolution Height_h2627697771')
+        $out.akRestoredWinW = $reg.GetValue('Screenmanager Resolution Window Width_h2524650974')
+        $out.akRestoredWinH = $reg.GetValue('Screenmanager Resolution Window Height_h1684712807')
+        $out.akRestoredFs = $reg.GetValue('Screenmanager Fullscreen mode_h3630240806')
+
+        $reg.DeleteValue('Screenmanager Resolution Window Width_h2524650974', $false)
+        $reg.DeleteValue('Screenmanager Resolution Window Height_h1684712807', $false)
+        Write-HalcyonRegBinUtf8 $reg $key '{"musicVolume":0.5,"resolutionSetting":{"width":0,"height":0,"isFullScreen":1,"isBorderless":1}}'
+        Enter-HalcyonGameEnv -GameKey 'Arknights' -BotExePath $maaExe
+        $out.akAbsentMid = Read-HalcyonRegBinUtf8 $reg $key
+        Exit-HalcyonGameEnv -GameKey 'Arknights'
+        $restored = (Read-HalcyonRegBinUtf8 $reg $key) | ConvertFrom-Json
+        $out.akAbsentUiScalerRemoved = -not ($restored.PSObject.Properties.Name -contains 'uiScaler')
+        $out.akAbsentWinWRemoved = $null -eq $reg.GetValue('Screenmanager Resolution Window Width_h2524650974')
+        $out.akAbsentWinHRemoved = $null -eq $reg.GetValue('Screenmanager Resolution Window Height_h1684712807')
+    } finally { $reg.Dispose() }
+} finally {
+    [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($akSubkey, $false)
+    [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($HalcyonDirectXPrefsSubkey, $false)
+}
+"#,
+        );
+        for field in ["akMid", "akAbsentMid"] {
+            let raw = res[field].as_str().unwrap();
+            let mid: serde_json::Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(mid["resolutionSetting"]["width"], 1280);
+            assert_eq!(mid["resolutionSetting"]["height"], 720);
+            assert_eq!(mid["resolutionSetting"]["isFullScreen"], 0);
+            assert_eq!(mid["resolutionSetting"]["isBorderless"], 0);
+            assert_eq!(mid["uiScaler"].as_f64(), Some(0.0));
+            let after_key = raw.split_once(r#""uiScaler":"#).unwrap().1;
+            assert_eq!(after_key.split([',', '}']).next(), Some("0.0"), "{raw}");
+        }
+        assert_eq!(res["akMidW"], 1280);
+        assert_eq!(res["akMidH"], 720);
+        assert_eq!(res["akMidWinW"], 1280);
+        assert_eq!(res["akMidWinH"], 720);
+        assert_eq!(res["akMidFs"], 3);
+        assert_eq!(res["akRestoredW"], 2560);
+        assert_eq!(res["akRestoredH"], 1440);
+        assert_eq!(res["akRestoredWinW"], 1918);
+        assert_eq!(res["akRestoredWinH"], 1058);
+        assert_eq!(res["akRestoredFs"], 1);
+        assert_eq!(res["akRestored"]["uiScaler"].as_f64(), Some(0.25));
+        assert_eq!(res["akRestored"]["resolutionSetting"]["isBorderless"], 1);
+        assert_eq!(res["akAbsentUiScalerRemoved"], true);
+        assert_eq!(res["akAbsentWinWRemoved"], true);
+        assert_eq!(res["akAbsentWinHRemoved"], true);
     }
 
     #[cfg(windows)]
