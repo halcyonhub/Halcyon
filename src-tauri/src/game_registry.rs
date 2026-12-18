@@ -2625,7 +2625,7 @@ pub fn save_game_display_lang_sync(settings: GameDisplayLangSettings) -> Result<
    | StarRail        | March7thAssistant  | HKCU\Software\Cognosphere\Star Rail      | 1920x1080 Windowed       | Simplified Chinese (cn) + Auto-HDR off — required by M7A OCR       |
    | ZenlessZoneZero | OneDragon          | HKCU\Software\miHoYo\ZenlessZoneZero     | 1920x1080 Windowed       | Simplified Chinese (cn) + Auto-HDR off — required by OneDragon OCR |
    | Endfield        | MaaEnd             | HKCU\Software\Gryphline\Endfield         | 1920x1080 Windowed       | Simplified Chinese (cn) + Auto-HDR off — required by MaaEnd OCR    |
-   | Arknights       | MAA                | HKCU\Software\Yostar\Arknights_EN        | 1280x720 Windowed (PC)   | UI scale 100% (uiScaler 0.0); text language unchanged (ADB skips)  |
+   | Arknights       | MAA                | HKCU\Software\Yostar\Arknights_EN        | 1280x720 Windowed (PC)   | UI scale 100% (uiScaler 1.0); text language unchanged (ADB skips)  |
    | Nikke           | NIKKEAutoScript    | HKCU\Software\com_proximabeta\NIKKE      | Windowed only (no res)   | Unchanged (NKAS manages 720x1280 portrait via VDD/rotation; lang   |
    |                 |                    |                                          |                          | is stored inside NIKKE's client profile, not Windows Registry)     |
    | FateGrandOrder  | MaaFgo             | None (Android emulator / ADB)            | Emulator-managed (skip)  | Emulator-managed (skip cleanly without error)                      |
@@ -2640,6 +2640,9 @@ const DIRECTX_GPU_PREFS_SUBKEY: &str = r"Software\Microsoft\DirectX\UserGpuPrefe
 const GENSHIN_BOT_GAMMA_VALUE: f64 = 2.200000047683716;
 const GENSHIN_BOT_MINIMAP_LOCK: i64 = 1;
 const GENSHIN_BOT_MOUSE_SENSE_INDEX: i64 = 2;
+/// Arknights PC client's `common_setting.uiScaler` slider is normalized from `0.0`
+/// (far left = ~90% PC default) to `1.0` (far right = 100% full mobile scale required by MAA).
+const ARKNIGHTS_BOT_UI_SCALER: f64 = 1.0;
 const GENSHIN_INPUT_SENSE_KEYS: [&str; 4] = [
     "mouseSenseIndex",
     "mouseSenseIndexY",
@@ -3553,7 +3556,8 @@ fn apply_bot_env_values<K: RegistryKeyOps>(
                                 "isBorderless": 0
                             }),
                         );
-                        obj.insert("uiScaler".to_string(), json!(0.0));
+                        // Enforce 100% UI scale (slider far right = 1.0) so stock MAA templates match natively.
+                        obj.insert("uiScaler".to_string(), json!(ARKNIGHTS_BOT_UI_SCALER));
                         let serialized = serde_json::to_string(&cs).map_err(|e| {
                             format!("Failed to serialize Arknights common_setting: {e}")
                         })?;
@@ -4808,8 +4812,8 @@ mod tests {
         assert!(!backup_path.exists());
 
         // Arknights PC client subkey present -> updates Screenmanager Width/Height + Window Width/Height,
-        // resolutionSetting (1280x720 windowed) + uiScaler (0.0), preserves original across double-crash,
-        // and restores cleanly (both existing & absent uiScaler / Window Width/Height).
+        // resolutionSetting (1280x720 windowed) + uiScaler (1.0 = 100% max UI scale), preserves original
+        // across double-crash, and restores cleanly (both existing & absent uiScaler / Window Width/Height).
         let ak_key = subkey_for_game("Arknights").unwrap();
         store.insert_subkey(ak_key);
         store.set_dword(ak_key, "Screenmanager Resolution Width_h182942802", 2560);
@@ -4820,7 +4824,7 @@ mod tests {
         store.set_bin_utf8(
             ak_key,
             "common_setting_h2012961537",
-            r#"{"musicVolume":0.5,"uiScaler":0.25,"resolutionSetting":{"width":0,"height":0,"isFullScreen":1,"isBorderless":1}}"#,
+            r#"{"musicVolume":0.5,"uiScaler":0.0,"resolutionSetting":{"width":0,"height":0,"isFullScreen":1,"isBorderless":1}}"#,
         );
         assert!(enter_bot_env_with_store(&ak_profile, None, None, &backup_path, &store).unwrap());
         assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Width_h182942802"), Some(1280));
@@ -4833,19 +4837,19 @@ mod tests {
             serde_json::from_str(&store.get_bin_utf8(ak_key, "common_setting_h2012961537").unwrap())
                 .unwrap();
         assert_eq!(ak_mid["musicVolume"], 0.5);
-        assert_eq!(ak_mid["uiScaler"], 0.0);
+        assert_eq!(ak_mid["uiScaler"], 1.0);
         assert_eq!(ak_mid["resolutionSetting"]["width"], 1280);
         assert_eq!(ak_mid["resolutionSetting"]["height"], 720);
         assert_eq!(ak_mid["resolutionSetting"]["isFullScreen"], 0);
         assert_eq!(ak_mid["resolutionSetting"]["isBorderless"], 0);
-        // Double-crash guard: second enter must NOT overwrite the backed-up 0.25 uiScaler or original window size
+        // Double-crash guard: second enter must NOT overwrite the backed-up 0.0 uiScaler or original window size
         assert!(enter_bot_env_with_store(&ak_profile, None, None, &backup_path, &store).unwrap());
         assert!(restore_bot_env_for_game_with_store("Arknights", &backup_path, &store).unwrap());
         let ak_restored: Value =
             serde_json::from_str(&store.get_bin_utf8(ak_key, "common_setting_h2012961537").unwrap())
                 .unwrap();
         assert_eq!(ak_restored["musicVolume"], 0.5);
-        assert_eq!(ak_restored["uiScaler"], 0.25);
+        assert_eq!(ak_restored["uiScaler"], 0.0);
         assert_eq!(ak_restored["resolutionSetting"]["isBorderless"], 1);
         assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Width_h182942802"), Some(2560));
         assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Height_h2627697771"), Some(1440));
@@ -4853,7 +4857,7 @@ mod tests {
         assert_eq!(store.get_dword(ak_key, "Screenmanager Resolution Window Height_h1684712807"), Some(1058));
         assert_eq!(store.get_dword(ak_key, "Screenmanager Fullscreen mode_h3630240806"), Some(1));
 
-        // Absent uiScaler -> forced to 0.0 during bot run, then removed on restore
+        // Absent uiScaler -> forced to 1.0 during bot run, then removed on restore
         store.set_bin_utf8(
             ak_key,
             "common_setting_h2012961537",
@@ -4863,7 +4867,7 @@ mod tests {
         let ak_absent_mid: Value =
             serde_json::from_str(&store.get_bin_utf8(ak_key, "common_setting_h2012961537").unwrap())
                 .unwrap();
-        assert_eq!(ak_absent_mid["uiScaler"], 0.0);
+        assert_eq!(ak_absent_mid["uiScaler"], 1.0);
         assert!(restore_bot_env_for_game_with_store("Arknights", &backup_path, &store).unwrap());
         let ak_absent_restored: Value =
             serde_json::from_str(&store.get_bin_utf8(ak_key, "common_setting_h2012961537").unwrap())

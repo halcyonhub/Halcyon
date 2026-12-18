@@ -473,7 +473,7 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 19;
+pub const STARTER_RUNNER_VERSION: u32 = 20;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
@@ -482,7 +482,7 @@ pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 19
+# HALCYON-RUNNER-VERSION: 20
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -2515,8 +2515,8 @@ function Enter-HalcyonGameEnv([string]$GameKey, [string]$BotExePath) {
                                 } else {
                                     $csObj | Add-Member -MemberType NoteProperty -Name "resolutionSetting" -Value $rs
                                 }
-                                # Preserve the decimal scale in PowerShell 5.1's JSON writer.
-                                $uiScaler = [decimal]'0.0'
+                                # Enforce 100% UI scale (slider far right = 1.0) and preserve decimal scale in PS 5.1 JSON.
+                                $uiScaler = [decimal]'1.0'
                                 if ($csObj.PSObject.Properties.Name -contains "uiScaler") {
                                     $csObj.uiScaler = $uiScaler
                                 } else {
@@ -5343,7 +5343,7 @@ mod tests {
 
     #[test]
     fn runner_script_upgrade_respects_version_and_custom_opt_out() {
-        assert_eq!(STARTER_RUNNER_VERSION, 19);
+        assert_eq!(STARTER_RUNNER_VERSION, 20);
         let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
         assert!(should_upgrade_runner_script(legacy_starter));
         let legacy_hermes = "<#\n.SYNOPSIS\n    Modular headless gacha daily automation runner for Hermes Agent.\n#>\nWrite-Host 'old-hermes'";
@@ -6358,7 +6358,7 @@ try {
         $reg.SetValue('Screenmanager Resolution Window Width_h2524650974', 1918, [Microsoft.Win32.RegistryValueKind]::DWord)
         $reg.SetValue('Screenmanager Resolution Window Height_h1684712807', 1058, [Microsoft.Win32.RegistryValueKind]::DWord)
         $reg.SetValue('Screenmanager Fullscreen mode_h3630240806', 1, [Microsoft.Win32.RegistryValueKind]::DWord)
-        Write-HalcyonRegBinUtf8 $reg $key '{"musicVolume":0.5,"uiScaler":0.25,"resolutionSetting":{"width":0,"height":0,"isFullScreen":1,"isBorderless":1}}'
+        Write-HalcyonRegBinUtf8 $reg $key '{"musicVolume":0.5,"uiScaler":0.0,"resolutionSetting":{"width":0,"height":0,"isFullScreen":1,"isBorderless":1}}'
         Enter-HalcyonGameEnv -GameKey 'Arknights' -BotExePath $maaExe
         $out.akMid = Read-HalcyonRegBinUtf8 $reg $key
         $out.akMidW = $reg.GetValue('Screenmanager Resolution Width_h182942802')
@@ -6400,9 +6400,9 @@ try {
             assert_eq!(mid["resolutionSetting"]["height"], 720);
             assert_eq!(mid["resolutionSetting"]["isFullScreen"], 0);
             assert_eq!(mid["resolutionSetting"]["isBorderless"], 0);
-            assert_eq!(mid["uiScaler"].as_f64(), Some(0.0));
+            assert_eq!(mid["uiScaler"].as_f64(), Some(1.0));
             let after_key = raw.split_once(r#""uiScaler":"#).unwrap().1;
-            assert_eq!(after_key.split([',', '}']).next(), Some("0.0"), "{raw}");
+            assert_eq!(after_key.split([',', '}']).next(), Some("1.0"), "{raw}");
         }
         assert_eq!(res["akMidW"], 1280);
         assert_eq!(res["akMidH"], 720);
@@ -6414,7 +6414,7 @@ try {
         assert_eq!(res["akRestoredWinW"], 1918);
         assert_eq!(res["akRestoredWinH"], 1058);
         assert_eq!(res["akRestoredFs"], 1);
-        assert_eq!(res["akRestored"]["uiScaler"].as_f64(), Some(0.25));
+        assert_eq!(res["akRestored"]["uiScaler"].as_f64(), Some(0.0));
         assert_eq!(res["akRestored"]["resolutionSetting"]["isBorderless"], 1);
         assert_eq!(res["akAbsentUiScalerRemoved"], true);
         assert_eq!(res["akAbsentWinWRemoved"], true);
