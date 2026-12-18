@@ -7072,12 +7072,12 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.4";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.5";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **HoYoPlay `ldiff` Delta Patching:** Genshin Impact, Honkai: Star Rail, and Zenless Zone Zero updates and pre-downloads now use HoYoPlay’s `getPatchBuild` binary delta packs (`ldiff` + pure-Rust streaming HDiffPatch), shrinking typical patch downloads by 2–5× and cutting CDN requests by ~200× (with automatic chunk fallback when needed).
-- **HTTP/2 Pooled Game Updater:** Upgraded the built-in game updater transport from HTTP/1.1 to pooled HTTP/2 over TLS 1.3 with Range-resume, inline MD5 verification, and instant cancel responsiveness — speeding up HoYo games, Wuthering Waves, and Endfield alike.
-- **Faster Chunk Installs & Repairs:** Fixed `getBuild` chunk downloads to skip guaranteed-miss local disk reads, separate local reuse from network workers, accurately report network download sizes, cache read handles, and use NTFS sparse staging on Windows to eliminate zero-fill stalls."#;
+- **Arknights PC Native 100% UI Scale:** Enforces `uiScaler: 1.0` (the in-game `100%` max UI Scaling slider required by MAA) during Arknights PC bot runs and automatically restores your personal UI scale afterward (runner v20).
+- **Clean MAA Resource Directory:** Removed Halcyon's temporary 90%-scaled PC template overlays now that stock MAA templates match natively at `100%` scale, and automatically removes legacy `v0.7.3` overlay files on upgrade without touching stock MAA files.
+- **FGO (MaaFgo v2.0.54–55):** Synced the **Stop at Bond 9** option (`#7`)."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
