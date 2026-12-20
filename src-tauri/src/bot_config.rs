@@ -5842,14 +5842,24 @@ pub(crate) fn sync_mxu_maafgo_config_at(
         );
         battle_opts.insert("Chaldea编队方式".to_string(), mxu_select("手动"));
     }
-    battle_opts.insert(
-        "原生自动战斗助战方式".to_string(),
-        mxu_select(if has_plan && s.support_mode == "plan" {
-            "使用Chaldea配置"
-        } else {
-            "首个助战"
-        }),
-    );
+    let support_case = if has_plan && s.support_mode == "plan" {
+        "使用Chaldea配置"
+    } else {
+        "首个助战"
+    };
+    if has_plan {
+        battle_opts.insert(
+            "原生自动战斗-启用方案助战方式".to_string(),
+            mxu_select(support_case),
+        );
+    } else {
+        battle_opts.insert(
+            "原生自动战斗-未启用方案助战方式".to_string(),
+            mxu_select("首个助战"),
+        );
+    }
+    // Keep legacy top-level key for backward compatibility with MaaFgo < v2.0.57.
+    battle_opts.insert("原生自动战斗助战方式".to_string(), mxu_select(support_case));
     if has_plan {
         battle_opts.insert("原生自动战斗高级策略".to_string(), mxu_select("editor"));
     } else {
@@ -5955,7 +5965,12 @@ pub(crate) fn sync_mxu_maafgo_config_at(
             "id": "halcyon-box",
             "taskName": "整理礼物盒",
             "enabled": s.claim_present_box,
-            "optionValues": {},
+            "optionValues": {
+                "整理礼物盒-整理大类": mxu_switch(true),
+                "整理礼物盒-一键领取三星": mxu_switch(true),
+                "整理礼物盒-一键领取四星": mxu_switch(true),
+                "整理礼物盒-一键领取五星": mxu_switch(true),
+            },
             "expanded": false
         }),
         json!({
@@ -9535,6 +9550,118 @@ mod yaml_tests {
         );
         assert_eq!(
             task_bond9["optionValues"]["原生自动战斗羁绊9停止"],
+            json!({ "type": "switch", "value": true })
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maafgo_v2057_support_selection_key_split_and_legacy_compat() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maafgo_v2057_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let read_battle_opts = |root: &Path| -> Value {
+            let raw = fs::read_to_string(root.join("config").join("mxu-MaaFgo.json")).unwrap();
+            let doc: Value = serde_json::from_str(&raw).unwrap();
+            doc["instances"][0]["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == "halcyon-battle")
+                .unwrap()["optionValues"]
+                .clone()
+        };
+
+        // 1. has_plan = true, support_mode = "first"
+        let mut s = MaaFgoSettings::default();
+        s.battle_plan = "https://chaldea.center/laplace/example".to_string();
+        s.support_mode = "first".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts_plan_first = read_battle_opts(&dir);
+        assert_eq!(
+            opts_plan_first["原生自动战斗-启用方案助战方式"],
+            json!({ "type": "select", "caseName": "首个助战" })
+        );
+        assert_eq!(
+            opts_plan_first["原生自动战斗助战方式"],
+            json!({ "type": "select", "caseName": "首个助战" })
+        );
+        assert!(opts_plan_first.get("原生自动战斗-未启用方案助战方式").is_none());
+
+        // 2. has_plan = true, support_mode = "plan"
+        s.support_mode = "plan".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts_plan_chaldea = read_battle_opts(&dir);
+        assert_eq!(
+            opts_plan_chaldea["原生自动战斗-启用方案助战方式"],
+            json!({ "type": "select", "caseName": "使用Chaldea配置" })
+        );
+        assert_eq!(
+            opts_plan_chaldea["原生自动战斗助战方式"],
+            json!({ "type": "select", "caseName": "使用Chaldea配置" })
+        );
+        assert!(opts_plan_chaldea.get("原生自动战斗-未启用方案助战方式").is_none());
+
+        // 3. has_plan = false (even if support_mode is "plan", falls back to 首个助战)
+        s.battle_plan = "   ".to_string();
+        s.support_mode = "plan".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts_no_plan = read_battle_opts(&dir);
+        assert_eq!(
+            opts_no_plan["原生自动战斗-未启用方案助战方式"],
+            json!({ "type": "select", "caseName": "首个助战" })
+        );
+        assert_eq!(
+            opts_no_plan["原生自动战斗助战方式"],
+            json!({ "type": "select", "caseName": "首个助战" })
+        );
+        assert!(opts_no_plan.get("原生自动战斗-启用方案助战方式").is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maafgo_v2058_present_box_explicitly_enables_collection_switches() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maafgo_v2058_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let s = MaaFgoSettings::default();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+
+        let raw = fs::read_to_string(dir.join("config").join("mxu-MaaFgo.json")).unwrap();
+        let doc: Value = serde_json::from_str(&raw).unwrap();
+        let box_task = doc["instances"][0]["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == "halcyon-box")
+            .unwrap();
+
+        assert_eq!(box_task["taskName"], "整理礼物盒");
+        let opts = &box_task["optionValues"];
+        assert_eq!(
+            opts["整理礼物盒-整理大类"],
+            json!({ "type": "switch", "value": true })
+        );
+        assert_eq!(
+            opts["整理礼物盒-一键领取三星"],
+            json!({ "type": "switch", "value": true })
+        );
+        assert_eq!(
+            opts["整理礼物盒-一键领取四星"],
+            json!({ "type": "switch", "value": true })
+        );
+        assert_eq!(
+            opts["整理礼物盒-一键领取五星"],
             json!({ "type": "switch", "value": true })
         );
 

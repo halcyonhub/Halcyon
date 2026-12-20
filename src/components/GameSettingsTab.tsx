@@ -1284,7 +1284,7 @@ const MAAFGO_DAILY_AND_ENGINE_CARDS: SettingCardSpec<MaaFgoSettings>[] = [
       toggle("auto_login", "Auto login", "Launches Fate/Grand Order inside the emulator and claims daily login bonuses."),
       toggle("free_fp_summon", "Daily free Friend Point 10-pull", "Performs the free daily 10x Friend Point Summon automatically."),
       toggle("craft_blue_apples", "Craft Cobalt Fruit (Blue Apples)", "Converts spare AP into Cobalt Fruit using Bronze Saplings when not farming."),
-      toggle("claim_present_box", "Organize Present Box", "Collects EXP Embers and configured reward stacks from the Present Box."),
+      toggle("claim_present_box", "Organize Present Box", "Collects 3★–5★ EXP Embers and reward stacks from the Present Box."),
     ],
   },
   {
