@@ -909,6 +909,59 @@ export const FGO_SUPPORT_MODES: SelectOption[] = [
   },
 ];
 
+export const FGO_PARTY_SLOTS: SelectOption[] = [
+  { value: "slot1", label: "Slot 1", sublabel: "Starting party position 1 (Front Left)" },
+  { value: "slot2", label: "Slot 2", sublabel: "Starting party position 2 (Front Center)" },
+  { value: "slot3", label: "Slot 3", sublabel: "Starting party position 3 (Front Right)" },
+  { value: "slot4", label: "Slot 4", sublabel: "Starting party position 4 (Back 1)" },
+  { value: "slot5", label: "Slot 5", sublabel: "Starting party position 5 (Back 2)" },
+  { value: "slot6", label: "Slot 6", sublabel: "Starting party position 6 (Back 3)" },
+];
+
+export const FGO_BOND_ROTATION_MODES: SelectOption[] = [
+  {
+    value: "inherit",
+    label: "Inherit from Battle Plan",
+    sublabel: "Follow the active Battle Plan's bond rotation settings (no-op if none)",
+  },
+  {
+    value: "custom",
+    label: "Custom (Task-level)",
+    sublabel: "Configure bond triggers, eligible slots, and replacement candidates here",
+  },
+  {
+    value: "off",
+    label: "Off (Disable for task)",
+    sublabel: "Disable auto-swap for this run without altering your Battle Plan",
+  },
+];
+
+export const FGO_BOND_ROTATION_TRIGGERS: SelectOption[] = [
+  {
+    value: "max",
+    label: "Max Bond",
+    sublabel: "Swap out a Servant when they hit their Bond cap",
+  },
+  {
+    value: "nine",
+    label: "Bond 9",
+    sublabel: "Swap out a Servant upon reaching Bond 9",
+  },
+];
+
+export const FGO_BOND_ROTATION_SOURCES: SelectOption[] = [
+  {
+    value: "manual",
+    label: "Manual candidate list",
+    sublabel: "Supply ordered Servant IDs, Collection Nos., or exact names below",
+  },
+  {
+    value: "plan",
+    label: "Reuse Battle Plan list",
+    sublabel: "Reuse the active Battle Plan's candidate list with custom triggers & slots",
+  },
+];
+
 export const FGO_MYSTIC_CODES: Array<{
   id: number;
   label: string;
