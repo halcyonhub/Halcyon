@@ -7072,12 +7072,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.5";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.6";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Arknights PC Native 100% UI Scale:** Enforces `uiScaler: 1.0` (the in-game `100%` max UI Scaling slider required by MAA) during Arknights PC bot runs and automatically restores your personal UI scale afterward (runner v20).
-- **Clean MAA Resource Directory:** Removed Halcyon's temporary 90%-scaled PC template overlays now that stock MAA templates match natively at `100%` scale, and automatically removes legacy `v0.7.3` overlay files on upgrade without touching stock MAA files.
-- **FGO (MaaFgo v2.0.54–55):** Synced the **Stop at Bond 9** option (`#7`)."#;
+- **FGO Support Selection Fix (MaaFgo v2.0.57):** Synced MaaFgo's split support selection keys (`原生自动战斗-启用方案助战方式` / `原生自动战斗-未启用方案助战方式`) so Battle Plans with **First available Support** no longer silently fall back to plan Support, while keeping legacy key compatibility for MaaFgo `< v2.0.57` (`#8`).
+- **FGO Present Box Collection Fix (MaaFgo v2.0.58):** Explicitly enables Present Box category and 3★–5★ one-click claim switches on `整理礼物盒` so **Organize Present Box** continues collecting Embers and rewards after MaaFgo v2.0.58 flipped those defaults to `No` (`#8`)."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
