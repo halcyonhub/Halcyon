@@ -5615,6 +5615,13 @@ pub struct MaaFgoSettings {
     pub claim_present_box: bool,
     pub stop_at_max_bond: bool,
     pub stop_at_bond_9: bool,
+    pub auto_bond_flame: bool,
+    pub auto_bond_flame_slots: Vec<String>,
+    pub bond_rotation_mode: String,
+    pub bond_rotation_triggers: Vec<String>,
+    pub bond_rotation_slots: Vec<String>,
+    pub bond_rotation_source: String,
+    pub bond_rotation_candidates: String,
     pub skip_story: bool,
     pub connect_method: String,
     pub adb_address: String,
@@ -5649,6 +5656,20 @@ impl Default for MaaFgoSettings {
             claim_present_box: false,
             stop_at_max_bond: true,
             stop_at_bond_9: false,
+            auto_bond_flame: false,
+            auto_bond_flame_slots: Vec::new(),
+            bond_rotation_mode: "inherit".to_string(),
+            bond_rotation_triggers: vec!["max".to_string()],
+            bond_rotation_slots: vec![
+                "slot1".to_string(),
+                "slot2".to_string(),
+                "slot3".to_string(),
+                "slot4".to_string(),
+                "slot5".to_string(),
+                "slot6".to_string(),
+            ],
+            bond_rotation_source: "manual".to_string(),
+            bond_rotation_candidates: String::new(),
             skip_story: true,
             connect_method: "MuMu".to_string(),
             adb_address: "127.0.0.1:16384".to_string(),
@@ -5721,10 +5742,66 @@ fn mxu_switch(val: bool) -> Value {
     json!({ "type": "switch", "value": val })
 }
 
+fn mxu_checkbox(case_names: &[&str]) -> Value {
+    json!({ "type": "checkbox", "caseNames": case_names })
+}
+
 fn mxu_input(key: &str, val: &str) -> Value {
     let mut map = serde_json::Map::new();
     map.insert(key.to_string(), Value::String(val.to_string()));
     json!({ "type": "input", "values": Value::Object(map) })
+}
+
+fn normalize_fgo_party_slots(slots: &[String]) -> Vec<&'static str> {
+    let mut present = [false; 6];
+    for raw in slots {
+        let trimmed = raw.trim();
+        let idx = if trimmed.eq_ignore_ascii_case("slot1") || trimmed == "1" {
+            Some(0)
+        } else if trimmed.eq_ignore_ascii_case("slot2") || trimmed == "2" {
+            Some(1)
+        } else if trimmed.eq_ignore_ascii_case("slot3") || trimmed == "3" {
+            Some(2)
+        } else if trimmed.eq_ignore_ascii_case("slot4") || trimmed == "4" {
+            Some(3)
+        } else if trimmed.eq_ignore_ascii_case("slot5") || trimmed == "5" {
+            Some(4)
+        } else if trimmed.eq_ignore_ascii_case("slot6") || trimmed == "6" {
+            Some(5)
+        } else {
+            None
+        };
+        if let Some(i) = idx {
+            present[i] = true;
+        }
+    }
+    const CANONICAL: [&str; 6] = ["slot1", "slot2", "slot3", "slot4", "slot5", "slot6"];
+    CANONICAL
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &name)| if present[i] { Some(name) } else { None })
+        .collect()
+}
+
+fn normalize_fgo_bond_triggers(triggers: &[String]) -> Vec<&'static str> {
+    let mut has_max = false;
+    let mut has_nine = false;
+    for raw in triggers {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("max") {
+            has_max = true;
+        } else if trimmed.eq_ignore_ascii_case("nine") {
+            has_nine = true;
+        }
+    }
+    let mut out = Vec::with_capacity(2);
+    if has_max {
+        out.push("max");
+    }
+    if has_nine {
+        out.push("nine");
+    }
+    out
 }
 
 /// Sync Halcyon's English MaaFgoSettings into MXU's real `config/mxu-MaaFgo.json`
@@ -5834,6 +5911,51 @@ pub(crate) fn sync_mxu_maafgo_config_at(
     battle_opts.insert("原生自动战斗跳过剧情".to_string(), mxu_switch(s.skip_story));
     battle_opts.insert("原生自动战斗羁绊满停止".to_string(), mxu_switch(s.stop_at_max_bond));
     battle_opts.insert("原生自动战斗羁绊9停止".to_string(), mxu_switch(s.stop_at_bond_9));
+    // MaaFgo v2.0.59: Auto-use Bond Grail / Visionary Flame (满羁绊自动喂梦火)
+    // MaaFgo raises ValueError if enabled with zero valid slots; guard here so MXU never crashes.
+    let flame_slots = normalize_fgo_party_slots(&s.auto_bond_flame_slots);
+    if s.auto_bond_flame && !flame_slots.is_empty() {
+        battle_opts.insert("满羁绊自动喂梦火".to_string(), mxu_switch(true));
+        battle_opts.insert("喂梦火号位".to_string(), mxu_checkbox(&flame_slots));
+    } else {
+        battle_opts.insert("满羁绊自动喂梦火".to_string(), mxu_switch(false));
+    }
+    // MaaFgo v2.0.59: Max Bond Auto-Swap / Bond Rotation (满羁绊自动换人)
+    let rotation_mode = match s.bond_rotation_mode.trim() {
+        "custom" => "custom",
+        "off" => "off",
+        _ => "inherit",
+    };
+    if rotation_mode == "custom" {
+        let rotation_triggers = normalize_fgo_bond_triggers(&s.bond_rotation_triggers);
+        let rotation_slots = normalize_fgo_party_slots(&s.bond_rotation_slots);
+        let rotation_source = if s.bond_rotation_source.trim().eq_ignore_ascii_case("plan") {
+            "plan"
+        } else {
+            "manual"
+        };
+        let candidates_trimmed = s.bond_rotation_candidates.trim();
+        // Guard against invalid custom combos (zero triggers or zero slots causes MaaFgo ValueError).
+        if rotation_triggers.is_empty() || rotation_slots.is_empty() {
+            battle_opts.insert("满羁绊自动换人".to_string(), mxu_select("off"));
+        } else {
+            battle_opts.insert("满羁绊自动换人".to_string(), mxu_select("custom"));
+            battle_opts.insert("换人触发条件".to_string(), mxu_checkbox(&rotation_triggers));
+            battle_opts.insert("参与换人号位".to_string(), mxu_checkbox(&rotation_slots));
+            battle_opts.insert("换人候选来源".to_string(), mxu_select(rotation_source));
+            if rotation_source == "manual" {
+                battle_opts.insert("换人候选1".to_string(), mxu_select("none"));
+                battle_opts.insert("换人候选2".to_string(), mxu_select("none"));
+                battle_opts.insert("换人候选3".to_string(), mxu_select("none"));
+                battle_opts.insert(
+                    "换人追加名单".to_string(),
+                    mxu_input("bond_rotation_extra", candidates_trimmed),
+                );
+            }
+        }
+    } else {
+        battle_opts.insert("满羁绊自动换人".to_string(), mxu_select(rotation_mode));
+    }
     battle_opts.insert("原生自动战斗使用Chaldea队伍".to_string(), mxu_switch(has_plan));
     if has_plan {
         battle_opts.insert(
@@ -9664,6 +9786,195 @@ mod yaml_tests {
             opts["整理礼物盒-一键领取五星"],
             json!({ "type": "switch", "value": true })
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maafgo_v2059_bond_flame_and_rotation_defaults_sanitization_and_mxu_sync() {
+        // 1. Safe defaults & legacy deserialization
+        let defaults = MaaFgoSettings::default();
+        assert!(!defaults.auto_bond_flame);
+        assert!(defaults.auto_bond_flame_slots.is_empty());
+        assert_eq!(defaults.bond_rotation_mode, "inherit");
+        assert_eq!(defaults.bond_rotation_triggers, vec!["max"]);
+        assert_eq!(
+            defaults.bond_rotation_slots,
+            vec!["slot1", "slot2", "slot3", "slot4", "slot5", "slot6"]
+        );
+        assert_eq!(defaults.bond_rotation_source, "manual");
+        assert!(defaults.bond_rotation_candidates.is_empty());
+
+        let legacy_json = json!({
+            "preset": "DailyFull",
+            "stop_at_max_bond": true
+        });
+        let parsed: MaaFgoSettings = serde_json::from_value(legacy_json).unwrap();
+        assert!(!parsed.auto_bond_flame);
+        assert!(parsed.auto_bond_flame_slots.is_empty());
+        assert_eq!(parsed.bond_rotation_mode, "inherit");
+        assert_eq!(parsed.bond_rotation_triggers, vec!["max"]);
+        assert_eq!(parsed.bond_rotation_slots.len(), 6);
+        assert_eq!(parsed.bond_rotation_source, "manual");
+        assert!(parsed.bond_rotation_candidates.is_empty());
+
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maafgo_v2059_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let read_battle_opts = |root: &Path| -> Value {
+            let raw = fs::read_to_string(root.join("config").join("mxu-MaaFgo.json")).unwrap();
+            let doc: Value = serde_json::from_str(&raw).unwrap();
+            doc["instances"][0]["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == "halcyon-battle")
+                .unwrap()["optionValues"]
+                .clone()
+        };
+
+        // 2. Default sync: flame disabled, rotation inherit
+        let mut s = MaaFgoSettings::default();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts_default = read_battle_opts(&dir);
+        assert_eq!(
+            opts_default["满羁绊自动喂梦火"],
+            json!({ "type": "switch", "value": false })
+        );
+        assert!(opts_default.get("喂梦火号位").is_none());
+        assert_eq!(
+            opts_default["满羁绊自动换人"],
+            json!({ "type": "select", "caseName": "inherit" })
+        );
+
+        // 3. Flame enabled with empty or invalid slots safely disables switch
+        s.auto_bond_flame = true;
+        s.auto_bond_flame_slots = vec!["".to_string(), "slot9".to_string(), "invalid".to_string()];
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts_flame_empty = read_battle_opts(&dir);
+        assert_eq!(
+            opts_flame_empty["满羁绊自动喂梦火"],
+            json!({ "type": "switch", "value": false })
+        );
+        assert!(opts_flame_empty.get("喂梦火号位").is_none());
+
+        // 4. Flame enabled with mixed/duplicate slots sanitizes, deduplicates, and sorts
+        s.auto_bond_flame_slots = vec![
+            "6".to_string(),
+            "slot2".to_string(),
+            "SLOT2".to_string(),
+            "bad".to_string(),
+            "1".to_string(),
+        ];
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts_flame_valid = read_battle_opts(&dir);
+        assert_eq!(
+            opts_flame_valid["满羁绊自动喂梦火"],
+            json!({ "type": "switch", "value": true })
+        );
+        assert_eq!(
+            opts_flame_valid["喂梦火号位"],
+            json!({ "type": "checkbox", "caseNames": ["slot1", "slot2", "slot6"] })
+        );
+
+        // 5. Rotation mode: off
+        s.bond_rotation_mode = "off".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts_rot_off = read_battle_opts(&dir);
+        assert_eq!(
+            opts_rot_off["满羁绊自动换人"],
+            json!({ "type": "select", "caseName": "off" })
+        );
+        assert!(opts_rot_off.get("换人触发条件").is_none());
+
+        // 6. Rotation mode: custom + plan
+        s.bond_rotation_mode = "custom".to_string();
+        s.bond_rotation_source = "plan".to_string();
+        s.bond_rotation_triggers = vec!["nine".to_string(), "max".to_string(), "nine".to_string()];
+        s.bond_rotation_slots = vec!["slot5".to_string(), "slot4".to_string()];
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts_rot_plan = read_battle_opts(&dir);
+        assert_eq!(
+            opts_rot_plan["满羁绊自动换人"],
+            json!({ "type": "select", "caseName": "custom" })
+        );
+        assert_eq!(
+            opts_rot_plan["换人触发条件"],
+            json!({ "type": "checkbox", "caseNames": ["max", "nine"] })
+        );
+        assert_eq!(
+            opts_rot_plan["参与换人号位"],
+            json!({ "type": "checkbox", "caseNames": ["slot4", "slot5"] })
+        );
+        assert_eq!(
+            opts_rot_plan["换人候选来源"],
+            json!({ "type": "select", "caseName": "plan" })
+        );
+        assert!(opts_rot_plan.get("换人追加名单").is_none());
+
+        // 7. Rotation mode: custom + manual with candidates
+        s.bond_rotation_source = "manual".to_string();
+        s.bond_rotation_triggers = vec!["max".to_string()];
+        s.bond_rotation_slots = vec!["1".to_string(), "6".to_string()];
+        s.bond_rotation_candidates = "  284, 312\n377  ".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts_rot_manual = read_battle_opts(&dir);
+        assert_eq!(
+            opts_rot_manual["满羁绊自动换人"],
+            json!({ "type": "select", "caseName": "custom" })
+        );
+        assert_eq!(
+            opts_rot_manual["换人触发条件"],
+            json!({ "type": "checkbox", "caseNames": ["max"] })
+        );
+        assert_eq!(
+            opts_rot_manual["参与换人号位"],
+            json!({ "type": "checkbox", "caseNames": ["slot1", "slot6"] })
+        );
+        assert_eq!(
+            opts_rot_manual["换人候选来源"],
+            json!({ "type": "select", "caseName": "manual" })
+        );
+        assert_eq!(
+            opts_rot_manual["换人候选1"],
+            json!({ "type": "select", "caseName": "none" })
+        );
+        assert_eq!(
+            opts_rot_manual["换人候选2"],
+            json!({ "type": "select", "caseName": "none" })
+        );
+        assert_eq!(
+            opts_rot_manual["换人候选3"],
+            json!({ "type": "select", "caseName": "none" })
+        );
+        assert_eq!(
+            opts_rot_manual["换人追加名单"],
+            json!({ "type": "input", "values": { "bond_rotation_extra": "284, 312\n377" } })
+        );
+
+        // 8. Rotation mode: custom with empty triggers or empty slots safely falls back to off
+        s.bond_rotation_triggers = Vec::new();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts_rot_no_triggers = read_battle_opts(&dir);
+        assert_eq!(
+            opts_rot_no_triggers["满羁绊自动换人"],
+            json!({ "type": "select", "caseName": "off" })
+        );
+        assert!(opts_rot_no_triggers.get("换人触发条件").is_none());
+
+        s.bond_rotation_triggers = vec!["max".to_string()];
+        s.bond_rotation_slots = Vec::new();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+        let opts_rot_no_slots = read_battle_opts(&dir);
+        assert_eq!(
+            opts_rot_no_slots["满羁绊自动换人"],
+            json!({ "type": "select", "caseName": "off" })
+        );
+        assert!(opts_rot_no_slots.get("参与换人号位").is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

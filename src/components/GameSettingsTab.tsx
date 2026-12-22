@@ -25,6 +25,9 @@ import {
   FGO_AFTER_FINISH,
   FGO_APPLE_REFILLS,
   FGO_BATTLE_MODES,
+  FGO_BOND_ROTATION_MODES,
+  FGO_BOND_ROTATION_SOURCES,
+  FGO_BOND_ROTATION_TRIGGERS,
   FGO_CARD_STRATEGIES,
   FGO_CHALDEA_GATE_EMBER_LEVELS,
   FGO_CHALDEA_GATE_EMBER_SUBTYPES,
@@ -34,6 +37,7 @@ import {
   FGO_DPS_SLOTS,
   FGO_EVENT_ENTRY_INDICES,
   FGO_FILL_PRIORITIES,
+  FGO_PARTY_SLOTS,
   FGO_PRESETS,
   FGO_RESOURCE_PACKS,
   FGO_RUN_COUNTS,
@@ -300,6 +304,7 @@ function HubCard({
 type BoolKey<T> = { [K in keyof T]: T[K] extends boolean ? K : never }[keyof T];
 type StrKey<T> = { [K in keyof T]: T[K] extends string ? K : never }[keyof T];
 type NumKey<T> = { [K in keyof T]: T[K] extends number ? K : never }[keyof T];
+type StrArrayKey<T> = { [K in keyof T]: T[K] extends string[] ? K : never }[keyof T];
 
 type SelectField<T> = {
   kind: "select";
@@ -334,6 +339,16 @@ type TextField<T> = {
   when?: (s: T) => boolean;
 };
 
+type ChipsField<T> = {
+  kind: "chips";
+  key: StrArrayKey<T>;
+  title: string;
+  info?: string;
+  options: SelectOption[];
+  warningWhenEmpty?: string;
+  when?: (s: T) => boolean;
+};
+
 type DomainField<T> = {
   kind: "domain";
   id?: string;
@@ -361,6 +376,7 @@ type SettingFieldSpec<T> =
       parse: (raw: string) => number;
       when?: (s: T) => boolean;
     }
+  | ChipsField<T>
   | DomainField<T>;
 
 interface SettingCardSpec<T> {
@@ -416,6 +432,14 @@ const num = <T,>(
   mono: extra?.mono ?? true,
   when: extra?.when,
 });
+
+const chips = <T,>(
+  key: StrArrayKey<T>,
+  title: string,
+  info: string,
+  options: SelectOption[],
+  extra?: Partial<Pick<ChipsField<T>, "warningWhenEmpty" | "when">>
+): SettingFieldSpec<T> => ({ kind: "chips", key, title, info, options, ...extra });
 
 const domain = <T,>(spec: Omit<DomainField<T>, "kind">): SettingFieldSpec<T> => ({
   kind: "domain",
@@ -511,6 +535,57 @@ function renderFields<T>(
             />
           }
         />
+      );
+    }
+
+    if (field.kind === "chips") {
+      const current = Array.isArray(s[field.key]) ? (s[field.key] as unknown as string[]) : [];
+      const selectedSet = new Set(current);
+      const toggleChip = (val: string) => {
+        const nextSet = new Set(selectedSet);
+        if (nextSet.has(val)) {
+          nextSet.delete(val);
+        } else {
+          nextSet.add(val);
+        }
+        const ordered = field.options
+          .map((opt) => opt.value)
+          .filter((v) => nextSet.has(v));
+        patch({ [field.key]: ordered } as Partial<T>);
+      };
+      return (
+        <div key={String(field.key)} className="row-interactive px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <LabelWithInfo title={field.title} info={field.info} />
+            <div className="flex flex-wrap items-center gap-1.5">
+              {field.options.map((opt) => {
+                const active = selectedSet.has(opt.value);
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={active}
+                    title={opt.sublabel || opt.label}
+                    onClick={() => toggleChip(opt.value)}
+                    className={cn(
+                      "btn-press h-7 rounded-md border px-2.5 text-[11.5px] font-medium transition-colors duration-150 cursor-pointer",
+                      active
+                        ? "border-[var(--switch-on-bg)] bg-[var(--switch-on-bg)]/18 text-[var(--text-primary)]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-sidebar)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)]"
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          {current.length === 0 && field.warningWhenEmpty && (
+            <p className="m-0 mt-1.5 text-[11px] leading-relaxed text-[var(--tone-warning)]">
+              {field.warningWhenEmpty}
+            </p>
+          )}
+        </div>
       );
     }
 
@@ -1271,6 +1346,116 @@ function buildFgoFarmingCards(
         toggle("stop_at_max_bond", "Stop at max Bond", "Halts repeated farming automatically if a party Servant hits their Bond cap."),
         toggle("stop_at_bond_9", "Stop at Bond 9", "Takes a screenshot and halts repeated farming if any own Servant reaches Bond 9. Works independently of Stop at max Bond."),
         toggle("skip_story", "Skip story dialogues", "Automatically skips story cutscenes during automated quest clearing."),
+      ],
+    },
+    {
+      title: "Bond Grail & auto-swap",
+      subtitle: "Auto-use Visionary Flame (Bond 10–14) & max-Bond party rotation (MaaFgo v2.0.59+)",
+      spanFull: true,
+      getBadge: (s) => {
+        if (!s.daily_battle) return { text: "Farming Off", tone: "muted" };
+        const flameSlots = s.auto_bond_flame_slots ?? [];
+        const rotTriggers = s.bond_rotation_triggers ?? [];
+        const rotSlots = s.bond_rotation_slots ?? [];
+        if (s.auto_bond_flame && flameSlots.length === 0) {
+          return { text: "Select Flame slots", tone: "warning" };
+        }
+        if (
+          s.bond_rotation_mode === "custom" &&
+          (rotTriggers.length === 0 || rotSlots.length === 0)
+        ) {
+          return { text: "Swap needs trigger & slot", tone: "warning" };
+        }
+        const flameActive = s.auto_bond_flame && flameSlots.length > 0;
+        const rotMode = s.bond_rotation_mode || "inherit";
+        if (flameActive && rotMode === "custom") {
+          return { text: "Flame + Custom Swap", tone: "active" };
+        }
+        if (flameActive) {
+          return { text: `Flame (${flameSlots.length} slot${flameSlots.length === 1 ? "" : "s"})`, tone: "active" };
+        }
+        if (rotMode === "custom") {
+          return { text: "Custom Swap", tone: "active" };
+        }
+        if (rotMode === "off") {
+          return { text: "Swap Off", tone: "muted" };
+        }
+        return { text: "Inherit Plan", tone: "muted" };
+      },
+      fields: [
+        toggle(
+          "auto_bond_flame",
+          "Auto-use Visionary Flame (Bond Grail)",
+          "Consumes a Visionary Flame & QP on Bond 10–14 Servants hitting max Bond when another battle follows (skips support & empty slots). Disabled by default.",
+          whenBattle
+        ),
+        chips(
+          "auto_bond_flame_slots",
+          "Visionary Flame party slots",
+          "Slots 1–6 apply by starting party position (including swapped-in Servants). Select at least one slot to enable.",
+          FGO_PARTY_SLOTS,
+          {
+            when: (s) => s.daily_battle && s.auto_bond_flame,
+            warningWhenEmpty:
+              "No slots selected — Visionary Flame stays disabled on sync until at least one party slot is chosen.",
+          }
+        ),
+        select(
+          "bond_rotation_mode",
+          "Max Bond auto-swap",
+          "Controls whether MaaFgo swaps out max-Bond Servants between repeated battles.",
+          FGO_BOND_ROTATION_MODES,
+          {
+            fallback: "inherit",
+            when: whenBattle,
+          }
+        ),
+        chips(
+          "bond_rotation_triggers",
+          "Auto-swap triggers",
+          "Bond thresholds that trigger swapping out an eligible Servant.",
+          FGO_BOND_ROTATION_TRIGGERS,
+          {
+            when: (s) => s.daily_battle && s.bond_rotation_mode === "custom",
+            warningWhenEmpty:
+              "Select at least one trigger — otherwise custom auto-swap safely falls back to Off on sync.",
+          }
+        ),
+        chips(
+          "bond_rotation_slots",
+          "Auto-swap eligible slots",
+          "Starting party positions (1–6) eligible for automatic Bond rotation.",
+          FGO_PARTY_SLOTS,
+          {
+            when: (s) => s.daily_battle && s.bond_rotation_mode === "custom",
+            warningWhenEmpty:
+              "Select at least one party slot — otherwise custom auto-swap safely falls back to Off on sync.",
+          }
+        ),
+        select(
+          "bond_rotation_source",
+          "Replacement candidate source",
+          "Choose whether to supply a manual candidate list or reuse the active Battle Plan's servantIds.",
+          FGO_BOND_ROTATION_SOURCES,
+          {
+            fallback: "manual",
+            when: (s) => s.daily_battle && s.bond_rotation_mode === "custom",
+          }
+        ),
+        text(
+          "bond_rotation_candidates",
+          "Replacement Servant list",
+          "Comma-separated Servant IDs, Collection Nos., or exact names in priority order (leave empty to disable manual swap).",
+          {
+            placeholder: "e.g. 284, 312, 377",
+            mono: true,
+            fallback: "",
+            when: (s) =>
+              s.daily_battle &&
+              s.bond_rotation_mode === "custom" &&
+              (s.bond_rotation_source || "manual") === "manual",
+          }
+        ),
       ],
     },
   ];
