@@ -7072,11 +7072,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.6";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.7";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **FGO Support Selection Fix (MaaFgo v2.0.57):** Synced MaaFgo's split support selection keys (`原生自动战斗-启用方案助战方式` / `原生自动战斗-未启用方案助战方式`) so Battle Plans with **First available Support** no longer silently fall back to plan Support, while keeping legacy key compatibility for MaaFgo `< v2.0.57` (`#8`).
-- **FGO Present Box Collection Fix (MaaFgo v2.0.58):** Explicitly enables Present Box category and 3★–5★ one-click claim switches on `整理礼物盒` so **Organize Present Box** continues collecting Embers and rewards after MaaFgo v2.0.58 flipped those defaults to `No` (`#8`)."#;
+- **FGO (MaaFgo v2.0.59) — Visionary Flame auto-use:** Added Halcyon settings and MXU config sync to automatically feed Visionary Flames (Bond Grails) to selected party slots (`slot1`–`slot6`), with startup safety guards when no slots are selected.
+- **FGO (MaaFgo v2.0.59) — Max Bond auto-swap:** Added Bond rotation controls (`Inherit` / `Custom` / `Off`), trigger conditions (`Max Bond` / `Bond 9`), participating party slots, candidate source (`Manual` / `Plan`), and extra candidate list across all synced FGO battle tasks."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
