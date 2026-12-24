@@ -1303,15 +1303,15 @@ function computeEffectiveGameSummary(
         tone: "on",
       });
     }
+    const apple = overrides.apple_refill ?? cfg?.apple_refill ?? "None";
     if ("apple_refill" in overrides) {
-      const ap = String(overrides.apple_refill ?? "None");
       tasks.push({
-        label: ap === "None" ? "No Apples" : `${ap} Apple`,
+        label: apple === "None" ? "No Apples" : apple === "Custom" ? "Custom Apple Priority" : `${apple} Apple`,
         overridden: true,
-        tone: ap === "None" ? "off" : "on",
+        tone: apple === "None" ? "off" : "on",
       });
     }
-    if ("apple_refill_fallback" in overrides) {
+    if ("apple_refill_fallback" in overrides && apple !== "None" && apple !== "Custom") {
       const on = Boolean(overrides.apple_refill_fallback);
       tasks.push({
         label: on ? "Apple Fallback" : "No Apple Fallback",
@@ -1322,7 +1322,7 @@ function computeEffectiveGameSummary(
     if ("support_mode" in overrides) {
       const sm = String(overrides.support_mode ?? "first");
       tasks.push({
-        label: sm === "plan" ? "Plan Support" : "First Support",
+        label: sm === "plan" ? "Plan Support" : sm === "custom" ? "Custom Support" : "First Support",
         overridden: true,
         tone: "on",
       });
@@ -7583,7 +7583,7 @@ function RoutinesEditorInner({
                                   }
                                 />
                               </div>
-                              {effectiveApple !== "None" && (
+                              {effectiveApple !== "None" && effectiveApple !== "Custom" && (
                                 <div className="-mx-3 border-y border-[var(--border-subtle)]">
                                   <DirectToggleRow
                                     label="Fallback to other apples when empty"

@@ -5602,11 +5602,18 @@ pub struct MaaFgoSettings {
     pub run_count: String,
     pub apple_refill: String,
     pub apple_refill_fallback: bool,
+    pub apple_priority_1: String,
+    pub apple_priority_2: String,
+    pub apple_priority_3: String,
+    pub apple_priority_4: String,
+    pub bronze_apple_maximize: bool,
     pub battle_plan: String,
     pub card_strategy: String,
     pub fill_priority: String,
     pub preferred_dps_slot: String,
     pub support_mode: String,
+    pub support_refresh_enabled: bool,
+    pub support_refresh_interval: String,
     pub auto_cast_extra_skills: bool,
     pub auto_login: bool,
     pub free_fp_summon: bool,
@@ -5643,11 +5650,18 @@ impl Default for MaaFgoSettings {
             run_count: "3".to_string(),
             apple_refill: "None".to_string(),
             apple_refill_fallback: false,
+            apple_priority_1: "Bronze".to_string(),
+            apple_priority_2: "Cobalt".to_string(),
+            apple_priority_3: "Silver".to_string(),
+            apple_priority_4: "Gold".to_string(),
+            bronze_apple_maximize: true,
             battle_plan: String::new(),
             card_strategy: "balanced".to_string(),
             fill_priority: "chain".to_string(),
             preferred_dps_slot: "auto".to_string(),
             support_mode: "first".to_string(),
+            support_refresh_enabled: false,
+            support_refresh_interval: "5".to_string(),
             auto_cast_extra_skills: true,
             auto_login: true,
             free_fp_summon: true,
@@ -5804,6 +5818,16 @@ fn normalize_fgo_bond_triggers(triggers: &[String]) -> Vec<&'static str> {
     out
 }
 
+fn fgo_apple_case(apple: &str) -> &'static str {
+    match apple {
+        "Bronze" => "copper",
+        "Cobalt" => "blue",
+        "Silver" => "silver",
+        "Gold" => "gold",
+        _ => "none",
+    }
+}
+
 /// Sync Halcyon's English MaaFgoSettings into MXU's real `config/mxu-MaaFgo.json`
 /// under a dedicated `"Halcyon"` instance so `MaaFgo.exe --autostart --instance Halcyon --quit-after-run`
 /// runs hands-off without opening or configuring any Chinese GUI.
@@ -5857,14 +5881,6 @@ pub(crate) fn sync_mxu_maafgo_config_at(
         "日服"
     };
 
-    let apple_case = match s.apple_refill.as_str() {
-        "Bronze" => "copper",
-        "Silver" => "silver",
-        "Gold" => "gold",
-        "Cobalt" => "blue",
-        _ => "none",
-    };
-
     let battle_count = if s.run_count.eq_ignore_ascii_case("Unlimited") {
         "99".to_string()
     } else {
@@ -5901,12 +5917,26 @@ pub(crate) fn sync_mxu_maafgo_config_at(
         }),
     );
     battle_opts.insert("原生自动战斗次数".to_string(), mxu_input("battle_count", &battle_count));
-    battle_opts.insert("吃苹果".to_string(), mxu_select(apple_case));
-    if apple_case != "none" {
-        battle_opts.insert(
-            "消耗完后吃其他苹果".to_string(),
-            mxu_switch(s.apple_refill_fallback),
-        );
+    if s.apple_refill == "Custom" {
+        battle_opts.insert("吃苹果".to_string(), mxu_select("custom"));
+        for (key, apple) in [
+            ("苹果优先级1", &s.apple_priority_1),
+            ("苹果优先级2", &s.apple_priority_2),
+            ("苹果优先级3", &s.apple_priority_3),
+            ("苹果优先级4", &s.apple_priority_4),
+        ] {
+            battle_opts.insert(key.to_string(), mxu_select(fgo_apple_case(apple)));
+        }
+        battle_opts.insert("铜苹果一次拉满".to_string(), mxu_switch(s.bronze_apple_maximize));
+    } else {
+        let apple_case = fgo_apple_case(&s.apple_refill);
+        battle_opts.insert("吃苹果".to_string(), mxu_select(apple_case));
+        if apple_case != "none" {
+            battle_opts.insert(
+                "消耗完后吃其他苹果".to_string(),
+                mxu_switch(s.apple_refill_fallback),
+            );
+        }
     }
     battle_opts.insert("原生自动战斗跳过剧情".to_string(), mxu_switch(s.skip_story));
     battle_opts.insert("原生自动战斗羁绊满停止".to_string(), mxu_switch(s.stop_at_max_bond));
@@ -5964,24 +5994,35 @@ pub(crate) fn sync_mxu_maafgo_config_at(
         );
         battle_opts.insert("Chaldea编队方式".to_string(), mxu_select("手动"));
     }
-    let support_case = if has_plan && s.support_mode == "plan" {
-        "使用Chaldea配置"
-    } else {
-        "首个助战"
+    let support_case = match s.support_mode.as_str() {
+        "custom" => "自定义助战",
+        "plan" if has_plan => "使用Chaldea配置",
+        _ => "首个助战",
     };
-    if has_plan {
-        battle_opts.insert(
-            "原生自动战斗-启用方案助战方式".to_string(),
-            mxu_select(support_case),
-        );
+    let support_key = if has_plan {
+        "原生自动战斗-启用方案助战方式"
     } else {
-        battle_opts.insert(
-            "原生自动战斗-未启用方案助战方式".to_string(),
-            mxu_select("首个助战"),
-        );
-    }
+        "原生自动战斗-未启用方案助战方式"
+    };
+    battle_opts.insert(support_key.to_string(), mxu_select(support_case));
     // Keep legacy top-level key for backward compatibility with MaaFgo < v2.0.57.
     battle_opts.insert("原生自动战斗助战方式".to_string(), mxu_select(support_case));
+    battle_opts.insert(
+        "连续X场战斗后刷新助战".to_string(),
+        mxu_switch(s.support_refresh_enabled),
+    );
+    if s.support_refresh_enabled {
+        let interval = s
+            .support_refresh_interval
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(5)
+            .clamp(1, 999);
+        battle_opts.insert(
+            "连续出击刷新助战场次数".to_string(),
+            mxu_input("support_refresh_interval", &interval.to_string()),
+        );
+    }
     if has_plan {
         battle_opts.insert("原生自动战斗高级策略".to_string(), mxu_select("editor"));
     } else {
@@ -9175,7 +9216,7 @@ mod yaml_tests {
     }
 
     #[test]
-    fn maafgo_legacy_config_defaults_new_v2048_fields() {
+    fn maafgo_legacy_config_preserves_settings_and_defaults_new_fields() {
         let legacy_json = json!({
             "preset": "EventFarming",
             "resource_pack": "JP",
@@ -9183,91 +9224,121 @@ mod yaml_tests {
             "chaldea_gate_type": "Ember",
             "run_count": "5",
             "apple_refill": "Gold",
+            "support_mode": "plan",
             "daily_battle": true
         });
         let parsed: MaaFgoSettings = serde_json::from_value(legacy_json).unwrap();
         assert_eq!(parsed.preset, "EventFarming");
+        assert_eq!(parsed.run_count, "5");
         assert_eq!(parsed.apple_refill, "Gold");
+        assert_eq!(parsed.support_mode, "plan");
         assert!(!parsed.apple_refill_fallback);
         assert_eq!(parsed.event_entry_index, "1");
+        assert_eq!(parsed.apple_priority_1, "Bronze");
+        assert_eq!(parsed.apple_priority_2, "Cobalt");
+        assert_eq!(parsed.apple_priority_3, "Silver");
+        assert_eq!(parsed.apple_priority_4, "Gold");
+        assert!(parsed.bronze_apple_maximize);
+        assert!(!parsed.support_refresh_enabled);
+        assert_eq!(parsed.support_refresh_interval, "5");
     }
 
-    #[test]
-    fn maafgo_mxu_sync_apple_fallback_and_event_entry_index() {
+    fn maafgo_test_dir(case: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "halcyon_test_maafgo_v2048_{}",
+            "halcyon_test_maafgo_{case}_{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
-        let read_battle_task = |root: &Path| -> Value {
-            let raw = fs::read_to_string(root.join("config").join("mxu-MaaFgo.json")).unwrap();
-            let doc: Value = serde_json::from_str(&raw).unwrap();
-            doc["instances"][0]["tasks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["id"] == "halcyon-battle")
-                .unwrap()
-                .clone()
+    fn sync_maafgo_battle(dir: &Path, s: &MaaFgoSettings) -> Value {
+        let path = sync_mxu_maafgo_config_at(dir, s).unwrap();
+        let mut doc: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        doc["instances"][0]["tasks"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|t| t["id"] == "halcyon-battle")
+            .unwrap()
+            .take()
+    }
+
+    #[test]
+    fn maafgo_mxu_sync_apple_priorities_and_fallback() {
+        let dir = maafgo_test_dir("apples");
+        let tiers = ["苹果优先级1", "苹果优先级2", "苹果优先级3", "苹果优先级4"];
+        let assert_custom = |s: &MaaFgoSettings, cases: [&str; 4], maximize: bool| {
+            let opts = &sync_maafgo_battle(&dir, s)["optionValues"];
+            assert_eq!(opts["吃苹果"], json!({ "type": "select", "caseName": "custom" }));
+            assert!(opts.get("消耗完后吃其他苹果").is_none());
+            for (key, case) in tiers.into_iter().zip(cases) {
+                assert_eq!(opts[key], json!({ "type": "select", "caseName": case }), "{key}");
+            }
+            assert_eq!(
+                opts["铜苹果一次拉满"],
+                json!({ "type": "switch", "value": maximize })
+            );
         };
 
-        // 1. apple_refill == "None" omits fallback even if true; non-EventFarming omits event banner index
+        let mut s = MaaFgoSettings {
+            apple_refill: "Custom".to_string(),
+            apple_refill_fallback: true,
+            ..Default::default()
+        };
+        assert_custom(&s, ["copper", "blue", "silver", "gold"], true);
+        s.apple_priority_1 = "Gold".to_string();
+        s.apple_priority_2 = "Silver".to_string();
+        s.apple_priority_3 = "Bronze".to_string();
+        s.apple_priority_4 = "None".to_string();
+        s.bronze_apple_maximize = false;
+        assert_custom(&s, ["gold", "silver", "copper", "none"], false);
+
+        for (apple, case, fallback) in [
+            ("Bronze", "copper", true),
+            ("Cobalt", "blue", false),
+            ("Silver", "silver", false),
+            ("Gold", "gold", true),
+            ("None", "none", true),
+        ] {
+            s.apple_refill = apple.to_string();
+            s.apple_refill_fallback = fallback;
+            let opts = &sync_maafgo_battle(&dir, &s)["optionValues"];
+            assert_eq!(opts["吃苹果"], json!({ "type": "select", "caseName": case }));
+            for key in tiers.into_iter().chain(["铜苹果一次拉满"]) {
+                assert!(opts.get(key).is_none(), "{apple}: unexpected {key}");
+            }
+            if apple == "None" {
+                assert!(opts.get("消耗完后吃其他苹果").is_none());
+            } else {
+                assert_eq!(
+                    opts["消耗完后吃其他苹果"],
+                    json!({ "type": "switch", "value": fallback })
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maafgo_mxu_sync_event_entry_index() {
+        let dir = maafgo_test_dir("event_entry");
         let mut s = MaaFgoSettings::default();
-        s.preset = "DailyFull".to_string();
-        s.apple_refill = "None".to_string();
-        s.apple_refill_fallback = true;
         s.event_entry_index = "4".to_string();
-        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
-        let task = read_battle_task(&dir);
-        assert_eq!(task["optionValues"]["吃苹果"], json!({ "type": "select", "caseName": "none" }));
-        assert!(task["optionValues"].get("消耗完后吃其他苹果").is_none());
+        let task = sync_maafgo_battle(&dir, &s);
         assert!(task["optionValues"].get("活动处于主界面第几个").is_none());
 
-        // 2. EventFarming + Gold apple + fallback=true + banner index "3"
         s.preset = "EventFarming".to_string();
-        s.apple_refill = "Gold".to_string();
-        s.apple_refill_fallback = true;
-        s.event_entry_index = " 3 ".to_string();
-        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
-        let task = read_battle_task(&dir);
-        assert_eq!(task["taskName"], "通用大活动");
-        assert_eq!(task["enabled"], true);
-        assert_eq!(task["optionValues"]["吃苹果"], json!({ "type": "select", "caseName": "gold" }));
-        assert_eq!(
-            task["optionValues"]["消耗完后吃其他苹果"],
-            json!({ "type": "switch", "value": true })
-        );
-        assert_eq!(
-            task["optionValues"]["活动处于主界面第几个"],
-            json!({ "type": "input", "values": { "event_entry_index": "3" } })
-        );
-
-        // 3. Invalid or zero event_entry_index falls back to "1"; fallback=false still written when apple != None
-        s.apple_refill = "Cobalt".to_string();
-        s.apple_refill_fallback = false;
-        s.event_entry_index = "0".to_string();
-        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
-        let task = read_battle_task(&dir);
-        assert_eq!(task["optionValues"]["吃苹果"], json!({ "type": "select", "caseName": "blue" }));
-        assert_eq!(
-            task["optionValues"]["消耗完后吃其他苹果"],
-            json!({ "type": "switch", "value": false })
-        );
-        assert_eq!(
-            task["optionValues"]["活动处于主界面第几个"],
-            json!({ "type": "input", "values": { "event_entry_index": "1" } })
-        );
-
-        s.event_entry_index = "invalid".to_string();
-        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
-        let task = read_battle_task(&dir);
-        assert_eq!(
-            task["optionValues"]["活动处于主界面第几个"],
-            json!({ "type": "input", "values": { "event_entry_index": "1" } })
-        );
-
+        for (input, expected) in [(" 3 ", "3"), ("0", "1"), ("invalid", "1")] {
+            s.event_entry_index = input.to_string();
+            let task = sync_maafgo_battle(&dir, &s);
+            assert_eq!(task["taskName"], "通用大活动");
+            assert_eq!(task["enabled"], true);
+            assert_eq!(
+                task["optionValues"]["活动处于主界面第几个"],
+                json!({ "type": "input", "values": { "event_entry_index": expected } })
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -9679,71 +9750,64 @@ mod yaml_tests {
     }
 
     #[test]
-    fn maafgo_v2057_support_selection_key_split_and_legacy_compat() {
-        let dir = std::env::temp_dir().join(format!(
-            "halcyon_test_maafgo_v2057_{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-
-        let read_battle_opts = |root: &Path| -> Value {
-            let raw = fs::read_to_string(root.join("config").join("mxu-MaaFgo.json")).unwrap();
-            let doc: Value = serde_json::from_str(&raw).unwrap();
-            doc["instances"][0]["tasks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["id"] == "halcyon-battle")
-                .unwrap()["optionValues"]
-                .clone()
+    fn maafgo_mxu_support_selection_key_split_and_legacy_compat() {
+        let dir = maafgo_test_dir("support");
+        let with_plan = "原生自动战斗-启用方案助战方式";
+        let without_plan = "原生自动战斗-未启用方案助战方式";
+        let mut s = MaaFgoSettings {
+            support_refresh_enabled: true,
+            ..Default::default()
         };
+        for (plan, active, inactive, plan_case) in [
+            ("https://chaldea.center/laplace/example", with_plan, without_plan, "使用Chaldea配置"),
+            ("   ", without_plan, with_plan, "首个助战"),
+        ] {
+            s.battle_plan = plan.to_string();
+            for (mode, case) in [("first", "首个助战"), ("plan", plan_case), ("custom", "自定义助战")] {
+                s.support_mode = mode.to_string();
+                let opts = &sync_maafgo_battle(&dir, &s)["optionValues"];
+                let expected = json!({ "type": "select", "caseName": case });
+                assert_eq!(opts[active], expected, "{active}: {mode}");
+                assert_eq!(opts["原生自动战斗助战方式"], expected);
+                assert!(opts.get(inactive).is_none());
+                assert_eq!(opts["连续X场战斗后刷新助战"], json!({ "type": "switch", "value": true }));
+                assert_eq!(
+                    opts["连续出击刷新助战场次数"],
+                    json!({ "type": "input", "values": { "support_refresh_interval": "5" } })
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 
-        // 1. has_plan = true, support_mode = "first"
-        let mut s = MaaFgoSettings::default();
-        s.battle_plan = "https://chaldea.center/laplace/example".to_string();
-        s.support_mode = "first".to_string();
-        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
-        let opts_plan_first = read_battle_opts(&dir);
-        assert_eq!(
-            opts_plan_first["原生自动战斗-启用方案助战方式"],
-            json!({ "type": "select", "caseName": "首个助战" })
-        );
-        assert_eq!(
-            opts_plan_first["原生自动战斗助战方式"],
-            json!({ "type": "select", "caseName": "首个助战" })
-        );
-        assert!(opts_plan_first.get("原生自动战斗-未启用方案助战方式").is_none());
-
-        // 2. has_plan = true, support_mode = "plan"
-        s.support_mode = "plan".to_string();
-        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
-        let opts_plan_chaldea = read_battle_opts(&dir);
-        assert_eq!(
-            opts_plan_chaldea["原生自动战斗-启用方案助战方式"],
-            json!({ "type": "select", "caseName": "使用Chaldea配置" })
-        );
-        assert_eq!(
-            opts_plan_chaldea["原生自动战斗助战方式"],
-            json!({ "type": "select", "caseName": "使用Chaldea配置" })
-        );
-        assert!(opts_plan_chaldea.get("原生自动战斗-未启用方案助战方式").is_none());
-
-        // 3. has_plan = false (even if support_mode is "plan", falls back to 首个助战)
-        s.battle_plan = "   ".to_string();
-        s.support_mode = "plan".to_string();
-        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
-        let opts_no_plan = read_battle_opts(&dir);
-        assert_eq!(
-            opts_no_plan["原生自动战斗-未启用方案助战方式"],
-            json!({ "type": "select", "caseName": "首个助战" })
-        );
-        assert_eq!(
-            opts_no_plan["原生自动战斗助战方式"],
-            json!({ "type": "select", "caseName": "首个助战" })
-        );
-        assert!(opts_no_plan.get("原生自动战斗-启用方案助战方式").is_none());
-
+    #[test]
+    fn maafgo_mxu_support_refresh_interval_clamps_and_clears_when_disabled() {
+        let dir = maafgo_test_dir("refresh");
+        let mut s = MaaFgoSettings {
+            support_refresh_enabled: true,
+            ..Default::default()
+        };
+        for (input, expected) in [
+            ("0", "1"),
+            ("1", "1"),
+            (" 42 ", "42"),
+            ("999", "999"),
+            ("1000", "999"),
+            ("invalid", "5"),
+        ] {
+            s.support_refresh_interval = input.to_string();
+            let opts = &sync_maafgo_battle(&dir, &s)["optionValues"];
+            assert_eq!(
+                opts["连续出击刷新助战场次数"],
+                json!({ "type": "input", "values": { "support_refresh_interval": expected } }),
+                "interval {input}"
+            );
+        }
+        s.support_refresh_enabled = false;
+        s.support_refresh_interval = "42".to_string();
+        let opts = &sync_maafgo_battle(&dir, &s)["optionValues"];
+        assert_eq!(opts["连续X场战斗后刷新助战"], json!({ "type": "switch", "value": false }));
+        assert!(opts.get("连续出击刷新助战场次数").is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
