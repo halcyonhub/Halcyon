@@ -7072,11 +7072,12 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.7";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.8";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **FGO (MaaFgo v2.0.59) — Visionary Flame auto-use:** Added Halcyon settings and MXU config sync to automatically feed Visionary Flames (Bond Grails) to selected party slots (`slot1`–`slot6`), with startup safety guards when no slots are selected.
-- **FGO (MaaFgo v2.0.59) — Max Bond auto-swap:** Added Bond rotation controls (`Inherit` / `Custom` / `Off`), trigger conditions (`Max Bond` / `Bond 9`), participating party slots, candidate source (`Manual` / `Plan`), and extra candidate list across all synced FGO battle tasks."#;
+- **Fate/Grand Order – AP refills:** Choose up to four apple types in priority order. Use one Bronze Apple per refill or the maximum the game allows.
+- **Friend Support:** Refresh the support list automatically every 1–999 battles in any support mode. Refresh is off by default.
+- **MaaFgo v2.0.66:** Existing farming settings and single-apple fallback preferences carry over."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
