@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1572,26 +1572,71 @@ fn strip_bettergi_boss_suffix(file_name: &str) -> Option<String> {
     None
 }
 
-fn list_bettergi_bosses_from_root(root: &Path) -> Result<Vec<String>, String> {
-    let pathing_dir = root
-        .join("GameTask")
-        .join("AutoBoss")
-        .join("Assets")
-        .join("Pathing");
-    if !pathing_dir.is_dir() {
-        return Ok(Vec::new());
-    }
-    let entries = fs::read_dir(&pathing_dir)
-        .map_err(|e| format!("Failed to read BetterGI AutoBoss Pathing dir: {e}"))?;
-    let mut bosses = std::collections::BTreeSet::new();
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if !p.is_file() {
-            continue;
+fn collect_bettergi_boss_routes(pathing: &Path, bosses: &mut BTreeSet<String>) -> Result<(), String> {
+    // Only approach routes identify bosses. Skip after_fight and unrelated assets.
+    for subdir in ["", "normal", "force_tp", "km"] {
+        let dir = pathing.join(subdir);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Failed to read {}: {e}", dir.display())),
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let file = entry.file_name();
+            if subdir.is_empty() {
+                // BetterGI <= 0.68 stores flat files such as 纯水精灵前往.json.
+                if let Some(name) = file.to_str().and_then(strip_bettergi_boss_suffix) {
+                    bosses.insert(name);
+                }
+                continue;
+            }
+            let path = Path::new(&file);
+            if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                && let Some(name) = path.file_stem().and_then(|s| s.to_str()).map(str::trim)
+                && !name.is_empty()
+            {
+                bosses.insert(name.to_owned());
+            }
         }
-        if let Some(fname) = p.file_name().and_then(|n| n.to_str()) {
-            if let Some(boss) = strip_bettergi_boss_suffix(fname) {
-                bosses.insert(boss);
+    }
+    Ok(())
+}
+
+fn list_bettergi_bosses_from_root(root: &Path) -> Result<Vec<String>, String> {
+    let assets = root.join("GameTask").join("AutoBoss").join("Assets");
+    let mut bosses = BTreeSet::new();
+    // The 0.69 manifest can list bosses without a normal route. Missing or invalid
+    // manifests must not prevent discovery from the installed route files.
+    if let Ok(Some(manifest)) = read_bot_json_object(&assets.join("AutoBossRoutes.json"))
+        && let Some(routes) = manifest.get("bosses").and_then(Value::as_array)
+    {
+        for route in routes {
+            if let Some(name) = route.get("name").and_then(Value::as_str).map(str::trim)
+                && !name.is_empty()
+            {
+                bosses.insert(name.to_owned());
+            }
+        }
+    }
+
+    // Enumerate once so Windows doesn't scan the same Pathing/pathing tree twice.
+    if assets.is_dir() {
+        let entries = fs::read_dir(&assets)
+            .map_err(|e| format!("Failed to read {}: {e}", assets.display()))?;
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("pathing"))
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+            {
+                collect_bettergi_boss_routes(&entry.path(), &mut bosses)?;
             }
         }
     }
@@ -8935,6 +8980,70 @@ mod yaml_tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bettergi_bosses_from_manifest_and_mixed_route_layouts() {
+        let root = std::env::temp_dir().join(format!("halcyon_bgi_manifest_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let assets = root.join("GameTask/AutoBoss/Assets");
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(
+            assets.join("AutoBossRoutes.json"),
+            concat!(
+                "\u{feff}",
+                r#"{"bosses":[
+                    {"name":"  纯水精灵  "}, {"name":"嵌合海盘兽","country":"至冬","approach":[]},
+                    {"name":"纯水精灵"}, {"name":"  "}, {"name":null}, {"name":42}, {}
+                ]}"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            list_bettergi_bosses_from_root(&root).unwrap(),
+            ["嵌合海盘兽", "纯水精灵"]
+        );
+
+        let pathing = assets.join("Pathing");
+        fs::create_dir_all(pathing.join("normal")).unwrap();
+        fs::write(pathing.join("normal/嵌合海盘兽.json"), "{}").unwrap();
+        fs::write(pathing.join("normal/无相之雷.json"), "{}").unwrap();
+        fs::write(pathing.join("纯水精灵前往.json"), "{}").unwrap();
+        fs::write(pathing.join("急冻树前往.json"), "{}").unwrap();
+        assert_eq!(
+            list_bettergi_bosses_from_root(&root).unwrap(),
+            ["嵌合海盘兽", "急冻树", "无相之雷", "纯水精灵"]
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bettergi_bosses_from_approach_routes_without_a_valid_manifest() {
+        let root = std::env::temp_dir().join(format!("halcyon_bgi_routes_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let assets = root.join("GameTask/AutoBoss/Assets");
+        let pathing = assets.join("pathing");
+        for file in [
+            "normal/嵌合海盘兽.json",
+            "normal/无相之雷.txt",
+            "normal/  .json",
+            "force_tp/纯水精灵.json",
+            "km/纯水精灵.json",
+            "km/蕴光月守宫.json",
+            "after_fight/急冻树.json",
+        ] {
+            let path = pathing.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "{}").unwrap();
+        }
+        fs::create_dir_all(pathing.join("normal/爆炎树.json")).unwrap();
+        let expected = ["嵌合海盘兽", "纯水精灵", "蕴光月守宫"];
+        assert_eq!(list_bettergi_bosses_from_root(&root).unwrap(), expected);
+        for invalid in ["{", r#"{"bosses":{}}"#] {
+            fs::write(assets.join("AutoBossRoutes.json"), invalid).unwrap();
+            assert_eq!(list_bettergi_bosses_from_root(&root).unwrap(), expected);
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
