@@ -23,6 +23,7 @@ import {
   ENDFIELD_PRESETS,
   ENDFIELD_PROTOCOL_RUNS,
   FGO_AFTER_FINISH,
+  FGO_APPLE_PRIORITY_TIERS,
   FGO_APPLE_REFILLS,
   FGO_BATTLE_MODES,
   FGO_BOND_ROTATION_MODES,
@@ -1261,6 +1262,7 @@ function buildFgoFarmingCards(
   planSelectOptions: SelectOption[]
 ): SettingCardSpec<MaaFgoSettings>[] {
   const whenBattle = (s: MaaFgoSettings) => s.daily_battle;
+  const whenCustomApples = (s: MaaFgoSettings) => s.daily_battle && s.apple_refill === "Custom";
   const whenAutoBattle = (s: MaaFgoSettings) => s.daily_battle && !s.battle_plan;
   return [
     {
@@ -1314,11 +1316,43 @@ function buildFgoFarmingCards(
           "apple_refill_fallback",
           "Fallback to other apples when empty",
           "When the chosen Fruit runs out, automatically falls back through Golden → Silver → Bronze → Cobalt Fruit (never Saint Quartz).",
-          (s) => s.daily_battle && s.apple_refill !== "None"
+          (s) => s.daily_battle && s.apple_refill !== "None" && s.apple_refill !== "Custom"
+        ),
+        select("apple_priority_1", "Apple priority 1", "First Fruit to try when AP runs out. MaaFgo skips empty tiers and duplicate choices.", FGO_APPLE_PRIORITY_TIERS, {
+          fallback: "Bronze",
+          when: whenCustomApples,
+        }),
+        select("apple_priority_2", "Apple priority 2", "Second choice if the first Fruit is unavailable.", FGO_APPLE_PRIORITY_TIERS, {
+          fallback: "Cobalt",
+          when: whenCustomApples,
+        }),
+        select("apple_priority_3", "Apple priority 3", "Third choice if the earlier Fruits are unavailable.", FGO_APPLE_PRIORITY_TIERS, {
+          fallback: "Silver",
+          when: whenCustomApples,
+        }),
+        select("apple_priority_4", "Apple priority 4", "Last Fruit to try before stopping for lack of AP.", FGO_APPLE_PRIORITY_TIERS, {
+          fallback: "Gold",
+          when: whenCustomApples,
+        }),
+        toggle(
+          "bronze_apple_maximize",
+          "Maximize Bronze Apple use",
+          "Uses the maximum number of Bronze Apples at once, which may exceed the AP cap. Turn off to use one at a time.",
+          whenCustomApples
         ),
         select("support_mode", "Support selection", "How MaaFgo picks a friend Support before entering battle.", FGO_SUPPORT_MODES, {
           fallback: "first",
           when: whenBattle,
+        }),
+        toggle(
+          "support_refresh_enabled",
+          "Refresh Support list periodically",
+          "Refreshes the Support list after a set number of consecutive battles in any Support mode.",
+          whenBattle
+        ),
+        text("support_refresh_interval", "Battles between refreshes", "Enter 1–999 consecutive battles. The default is 5.", {
+          placeholder: "5",
+          when: (s) => s.daily_battle && s.support_refresh_enabled,
         }),
       ],
     },

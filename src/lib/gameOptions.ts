@@ -826,6 +826,19 @@ export const FGO_APPLE_REFILLS: SelectOption[] = [
   { value: "Bronze", label: "Bronze Fruit" },
   { value: "Silver", label: "Silver Fruit" },
   { value: "Gold", label: "Golden Fruit" },
+  {
+    value: "Custom",
+    label: "Custom priority",
+    sublabel: "Try up to four apple types in order, skipping duplicates",
+  },
+];
+
+export const FGO_APPLE_PRIORITY_TIERS: SelectOption[] = [
+  { value: "Bronze", label: "Bronze Fruit" },
+  { value: "Cobalt", label: "Cobalt Fruit (Blue Apple)" },
+  { value: "Silver", label: "Silver Fruit" },
+  { value: "Gold", label: "Golden Fruit" },
+  { value: "None", label: "None (Skip this tier)" },
 ];
 
 export const FGO_EVENT_ENTRY_INDICES: SelectOption[] = [
@@ -906,6 +919,11 @@ export const FGO_SUPPORT_MODES: SelectOption[] = [
     value: "plan",
     label: "Match Battle Plan Support",
     sublabel: "Matches the Support Servant configured in your active Battle Plan",
+  },
+  {
+    value: "custom",
+    label: "Custom Support",
+    sublabel: "Uses MaaFgo's custom Support defaults with or without a Battle Plan",
   },
 ];
 
