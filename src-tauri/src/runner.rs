@@ -7072,12 +7072,12 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.8";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.9";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **Fate/Grand Order – AP refills:** Choose up to four apple types in priority order. Use one Bronze Apple per refill or the maximum the game allows.
-- **Friend Support:** Refresh the support list automatically every 1–999 battles in any support mode. Refresh is off by default.
-- **MaaFgo v2.0.66:** Existing farming settings and single-apple fallback preferences carry over."#;
+- **BetterGI 0.69.0 – AutoBoss & Genshin 7.3:** AutoBoss discovery supports both new manifest-based approach routes and legacy flat files, plus the new Genshin 7.3 artifact domain (Scars of the Eclipse) and world boss (Chimeric Sea Beast).
+- **March7thAssistant v2026.12.25 – Smart Discard:** Opt-in five-star relic Smart Discard can now be configured separately for full bags and weekly salvage.
+- **Divergent Universe:** Added automatic Divergent Universe guides with an option to keep your current team."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
