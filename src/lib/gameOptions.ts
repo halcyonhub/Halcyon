@@ -317,6 +317,29 @@ export const HSR_DIVERGENT_TYPES: SelectOption[] = [
   },
 ];
 
+export const HSR_SMART_DISCARD_MODES: SelectOption[] = [
+  { value: "recommended", label: "Official rules", sublabel: "Clear the current filters and apply the rules below" },
+  { value: "custom_plan", label: "Custom plan", sublabel: "Keep the filters selected in-game" },
+];
+
+export const HSR_SMART_DISCARD_MATCH_RULES: SelectOption[] = [
+  { value: "no_recommended", label: "No recommended match", sublabel: "Doesn’t match any recommended character" },
+  { value: "not_owned", label: "No owned match", sublabel: "Doesn’t match any character you own" },
+  { value: "none", label: "No character rule" },
+];
+
+export const HSR_SMART_DISCARD_SUBSTAT_RULES: SelectOption[] = [
+  { value: "0", label: "0 effective substats" },
+  { value: "1", label: "1 effective substat" },
+  { value: "2", label: "2 effective substats" },
+  { value: "none", label: "No limit" },
+];
+
+export const HSR_RELIC_SALVAGE_MATERIALS: SelectOption[] = [
+  { value: "remains", label: "Relic Remains" },
+  { value: "exp", label: "Relic EXP" },
+];
+
 export const HSR_CURRENCYWARS_TYPES: SelectOption[] = [
   {
     value: "normal",

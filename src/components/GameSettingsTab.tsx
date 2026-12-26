@@ -55,6 +55,10 @@ import {
   HSR_DIVERGENT_TYPES,
   HSR_ECHO_OF_WAR_BOSSES,
   HSR_INSTANCE_TYPES,
+  HSR_RELIC_SALVAGE_MATERIALS,
+  HSR_SMART_DISCARD_MATCH_RULES,
+  HSR_SMART_DISCARD_MODES,
+  HSR_SMART_DISCARD_SUBSTAT_RULES,
   HSR_STAGES_BY_TYPE,
   NIKKE_SERVERS,
   NKAS_INTERCEPTION_BOSSES,
@@ -923,6 +927,10 @@ const MARCH7TH_DAILY_CARDS: SettingCardSpec<March7thSettings>[] = [
   },
 ];
 
+const whenSmartDiscard = (s: March7thSettings) =>
+  (s.relic_bag_cleanup_enable && s.relic_bag_cleanup_smart_discard_enable) ||
+  (s.break_down_level_four_relicset && s.weekly_relic_smart_discard_enable);
+
 const MARCH7TH_WEEKLY_CARDS: SettingCardSpec<March7thSettings>[] = [
   {
     title: "Echo of War & Divergent Universe",
@@ -947,6 +955,8 @@ const MARCH7TH_WEEKLY_CARDS: SettingCardSpec<March7thSettings>[] = [
       numSelect("weekly_divergent_level", "Divergent Universe difficulty", "Target difficulty tier (I–VI) for weekly Divergent Universe clears.", HSR_DIVERGENT_LEVELS, {
         fallback: 5,
       }),
+      toggle("divergent_guide_enable", "Auto-apply a Divergent Universe guide", "At the first Equation choice of a new run, applies the most bookmarked of the top four in-game guides."),
+      toggle("divergent_guide_use_team", "Use the guide’s recommended team", "Uses the guide’s first recommended team. Turn off to keep your current team.", (s) => s.divergent_guide_enable),
       toggle("currencywars_enable", "Currency Wars weekly points", "Automates the seasonal Currency Wars mode for weekly point milestones."),
       select("currencywars_type", "Currency Wars mode", "Choose Standard or Overclock mode for weekly Currency Wars runs.", HSR_CURRENCYWARS_TYPES, {
         fallback: "normal",
@@ -969,7 +979,25 @@ const MARCH7TH_WEEKLY_CARDS: SettingCardSpec<March7thSettings>[] = [
       toggle("purefiction_enable", "Pure Fiction", "Attempts Pure Fiction wave-clear stages automatically on cycle reset."),
       toggle("apocalyptic_enable", "Apocalyptic Shadow", "Attempts Apocalyptic Shadow boss-rush stages automatically on cycle reset."),
       toggle("relic_bag_cleanup_enable", "Auto-salvage when relic bag is full", "Salvages 1–4★ relics mid-farm if your relic inventory hits cap."),
+      toggle("relic_bag_cleanup_smart_discard_enable", "Smart Discard when full", "Runs Smart Discard and salvages discarded 5★ relics when the bag fills up during farming.", (s) => s.relic_bag_cleanup_enable),
       toggle("break_down_level_four_relicset", "Weekly 4-star relic salvage", "Once a week, salvages all 4★ and lower relics into Relic EXP."),
+      toggle("weekly_relic_smart_discard_enable", "Weekly Smart Discard", "Runs Smart Discard and salvages discarded 5★ relics during weekly cleanup.", (s) => s.break_down_level_four_relicset),
+      select("relic_salvage_five_star_material", "5-star salvage output", "Choose what you receive for salvaging discarded 5★ relics.", HSR_RELIC_SALVAGE_MATERIALS, {
+        fallback: "remains",
+        when: whenSmartDiscard,
+      }),
+      select("weekly_relic_smart_discard_mode", "Smart Discard mode", "Apply the official rules below or keep your current in-game filters.", HSR_SMART_DISCARD_MODES, {
+        fallback: "recommended",
+        when: whenSmartDiscard,
+      }),
+      select("weekly_relic_smart_discard_match_rule", "Character match rule", "Filter relics by which characters they match.", HSR_SMART_DISCARD_MATCH_RULES, {
+        fallback: "no_recommended",
+        when: (s) => whenSmartDiscard(s) && s.weekly_relic_smart_discard_mode === "recommended",
+      }),
+      select("weekly_relic_smart_discard_substat_rule", "Effective substats", "Filter relics by the number of effective substats.", HSR_SMART_DISCARD_SUBSTAT_RULES, {
+        fallback: "0",
+        when: (s) => whenSmartDiscard(s) && s.weekly_relic_smart_discard_mode === "recommended",
+      }),
     ],
   },
 ];

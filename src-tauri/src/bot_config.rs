@@ -2158,6 +2158,32 @@ fn default_m7a_currencywars_type() -> String {
     "overclock".to_string()
 }
 
+// The first choice is the upstream default for missing or unknown values.
+const M7A_DISCARD_MODES: &[&str] = &["recommended", "custom_plan"];
+const M7A_MATCH_RULES: &[&str] = &["no_recommended", "not_owned", "none"];
+const M7A_SUBSTAT_RULES: &[&str] = &["0", "1", "2", "none"];
+const M7A_SALVAGE_MATERIALS: &[&str] = &["remains", "exp"];
+
+fn m7a_choice<'a>(value: &str, choices: &'a [&str]) -> &'a str {
+    choices.iter().copied().find(|&choice| choice == value).unwrap_or(choices[0])
+}
+
+fn default_m7a_discard_mode() -> String {
+    M7A_DISCARD_MODES[0].to_string()
+}
+
+fn default_m7a_match_rule() -> String {
+    M7A_MATCH_RULES[0].to_string()
+}
+
+fn default_m7a_substat_rule() -> String {
+    M7A_SUBSTAT_RULES[0].to_string()
+}
+
+fn default_m7a_salvage_material() -> String {
+    M7A_SALVAGE_MATERIALS[0].to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct March7thSettings {
@@ -2188,6 +2214,10 @@ pub struct March7thSettings {
     #[serde(default = "default_m7a_divergent_level")]
     #[cfg_attr(test, ts(type = "number"))]
     pub weekly_divergent_level: i64,
+    #[serde(default)]
+    pub divergent_guide_enable: bool,
+    #[serde(default = "default_true")]
+    pub divergent_guide_use_team: bool,
     pub currencywars_enable: bool,
     #[serde(default = "default_m7a_currencywars_type")]
     pub currencywars_type: String,
@@ -2195,7 +2225,19 @@ pub struct March7thSettings {
     pub purefiction_enable: bool,
     pub apocalyptic_enable: bool,
     pub relic_bag_cleanup_enable: bool,
+    #[serde(default)]
+    pub relic_bag_cleanup_smart_discard_enable: bool,
     pub break_down_level_four_relicset: bool,
+    #[serde(default)]
+    pub weekly_relic_smart_discard_enable: bool,
+    #[serde(default = "default_m7a_discard_mode")]
+    pub weekly_relic_smart_discard_mode: String,
+    #[serde(default = "default_m7a_match_rule")]
+    pub weekly_relic_smart_discard_match_rule: String,
+    #[serde(default = "default_m7a_substat_rule")]
+    pub weekly_relic_smart_discard_substat_rule: String,
+    #[serde(default = "default_m7a_salvage_material")]
+    pub relic_salvage_five_star_material: String,
     pub after_finish: String,
     pub log_overlay_enable: bool,
     pub exit_after_failure: bool,
@@ -2366,6 +2408,9 @@ fn read_march7th_from(
         &yaml_get_nested_map_val(&raw, "instance_names", "历战余响").unwrap_or_default(),
     );
 
+    let choice = |key: &str, choices: &[&str]| {
+        m7a_choice(yaml_map.get(key).map_or("", String::as_str), choices).to_string()
+    };
     let s = March7thSettings {
         power_enable: yaml_map_bool(&yaml_map, "power_enable", true),
         instance_type,
@@ -2390,13 +2435,21 @@ fn read_march7th_from(
         weekly_divergent_enable: yaml_map_bool(&yaml_map, "weekly_divergent_enable", false),
         weekly_divergent_type: yaml_map_str(&yaml_map, "weekly_divergent_type", "cycle"),
         weekly_divergent_level: yaml_map_i64(&yaml_map, "weekly_divergent_level", 5).clamp(1, 6),
+        divergent_guide_enable: yaml_map_bool(&yaml_map, "divergent_guide_enable", false),
+        divergent_guide_use_team: yaml_map_bool(&yaml_map, "divergent_guide_use_team", true),
         currencywars_enable: yaml_map_bool(&yaml_map, "currencywars_enable", false),
         currencywars_type: yaml_map_str(&yaml_map, "currencywars_type", "overclock"),
         forgottenhall_enable: yaml_map_bool(&yaml_map, "forgottenhall_enable", false),
         purefiction_enable: yaml_map_bool(&yaml_map, "purefiction_enable", false),
         apocalyptic_enable: yaml_map_bool(&yaml_map, "apocalyptic_enable", false),
         relic_bag_cleanup_enable: yaml_map_bool(&yaml_map, "relic_bag_cleanup_enable", false),
+        relic_bag_cleanup_smart_discard_enable: yaml_map_bool(&yaml_map, "relic_bag_cleanup_smart_discard_enable", false),
         break_down_level_four_relicset: yaml_map_bool(&yaml_map, "break_down_level_four_relicset", false),
+        weekly_relic_smart_discard_enable: yaml_map_bool(&yaml_map, "weekly_relic_smart_discard_enable", false),
+        weekly_relic_smart_discard_mode: choice("weekly_relic_smart_discard_mode", M7A_DISCARD_MODES),
+        weekly_relic_smart_discard_match_rule: choice("weekly_relic_smart_discard_match_rule", M7A_MATCH_RULES),
+        weekly_relic_smart_discard_substat_rule: choice("weekly_relic_smart_discard_substat_rule", M7A_SUBSTAT_RULES),
+        relic_salvage_five_star_material: choice("relic_salvage_five_star_material", M7A_SALVAGE_MATERIALS),
         after_finish: yaml_map_str(&yaml_map, "after_finish", "None"),
         log_overlay_enable: yaml_map_bool(&yaml_map, "log_overlay_enable", true),
         exit_after_failure: yaml_map_bool(&yaml_map, "exit_after_failure", true),
@@ -2454,6 +2507,8 @@ fn save_march7th_to(
     } else {
         s.currencywars_type.trim()
     };
+    // Quote even numeric-looking rules: March7thAssistant expects strings, not YAML integers.
+    let quoted_choice = |value: &str, choices: &[&str]| format!("\"{}\"", m7a_choice(value, choices));
     let updates: Vec<(&str, String)> = vec![
         ("power_enable", b(s.power_enable)),
         ("instance_type", format_yaml_scalar(&s.instance_type, false)),
@@ -2476,13 +2531,21 @@ fn save_march7th_to(
         ("weekly_divergent_enable", b(s.weekly_divergent_enable)),
         ("weekly_divergent_type", format_yaml_scalar(divergent_type, false)),
         ("weekly_divergent_level", s.weekly_divergent_level.clamp(1, 6).to_string()),
+        ("divergent_guide_enable", b(s.divergent_guide_enable)),
+        ("divergent_guide_use_team", b(s.divergent_guide_use_team)),
         ("currencywars_enable", b(s.currencywars_enable)),
         ("currencywars_type", format_yaml_scalar(currencywars_type, false)),
         ("forgottenhall_enable", b(s.forgottenhall_enable)),
         ("purefiction_enable", b(s.purefiction_enable)),
         ("apocalyptic_enable", b(s.apocalyptic_enable)),
         ("relic_bag_cleanup_enable", b(s.relic_bag_cleanup_enable)),
+        ("relic_bag_cleanup_smart_discard_enable", b(s.relic_bag_cleanup_smart_discard_enable)),
         ("break_down_level_four_relicset", b(s.break_down_level_four_relicset)),
+        ("weekly_relic_smart_discard_enable", b(s.weekly_relic_smart_discard_enable)),
+        ("weekly_relic_smart_discard_mode", quoted_choice(&s.weekly_relic_smart_discard_mode, M7A_DISCARD_MODES)),
+        ("weekly_relic_smart_discard_match_rule", quoted_choice(&s.weekly_relic_smart_discard_match_rule, M7A_MATCH_RULES)),
+        ("weekly_relic_smart_discard_substat_rule", quoted_choice(&s.weekly_relic_smart_discard_substat_rule, M7A_SUBSTAT_RULES)),
+        ("relic_salvage_five_star_material", quoted_choice(&s.relic_salvage_five_star_material, M7A_SALVAGE_MATERIALS)),
         ("after_finish", format_yaml_scalar(&s.after_finish, false)),
         ("log_overlay_enable", b(s.log_overlay_enable)),
         ("exit_after_failure", b(s.exit_after_failure)),
@@ -10150,6 +10213,90 @@ mod yaml_tests {
         assert!(opts_rot_no_slots.get("参与换人号位").is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn march7th_test_config(case: &str, yaml: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("halcyon_m7a_{case}_{}", std::process::id()));
+        let root = dir.join("March7thAssistant").join("March7thAssistant_full");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.yaml");
+        fs::write(&path, yaml).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn march7th_legacy_yaml_and_ipc_use_smart_discard_and_guide_defaults() {
+        let (dir, _) = march7th_test_config("legacy", "relic_bag_cleanup_enable: true\nbreak_down_level_four_relicset: true\n");
+        let mut legacy = read_march7th_from(None, &dir, None).unwrap()["settings"].take();
+        let defaults = json!({
+            "relic_bag_cleanup_smart_discard_enable": false,
+            "weekly_relic_smart_discard_enable": false,
+            "weekly_relic_smart_discard_mode": "recommended",
+            "weekly_relic_smart_discard_match_rule": "no_recommended",
+            "weekly_relic_smart_discard_substat_rule": "0",
+            "relic_salvage_five_star_material": "remains",
+            "divergent_guide_enable": false,
+            "divergent_guide_use_team": true,
+        });
+        for (key, expected) in defaults.as_object().unwrap() {
+            assert_eq!(&legacy.as_object_mut().unwrap().remove(key).unwrap(), expected, "{key}");
+        }
+        save_march7th_to(None, &dir, legacy).unwrap();
+        let saved = read_march7th_from(None, &dir, None).unwrap();
+        for (key, expected) in defaults.as_object().unwrap() {
+            assert_eq!(&saved["settings"][key], expected, "{key}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn march7th_smart_discard_and_guide_round_trip_with_quoted_substats() {
+        let (dir, path) = march7th_test_config("round_trip", "weekly_relic_smart_discard_substat_rule: 0 # rule\n");
+        let mut settings = read_march7th_from(None, &dir, None).unwrap()["settings"].take();
+        settings["divergent_guide_enable"] = json!(true);
+        settings["divergent_guide_use_team"] = json!(false);
+        settings["relic_bag_cleanup_smart_discard_enable"] = json!(true);
+        settings["weekly_relic_smart_discard_enable"] = json!(true);
+        settings["relic_salvage_five_star_material"] = json!("exp");
+        for (mode, match_rule, substats) in [
+            ("recommended", "no_recommended", "0"),
+            ("recommended", "not_owned", "1"),
+            ("recommended", "none", "2"),
+            ("custom_plan", "none", "none"),
+        ] {
+            settings["weekly_relic_smart_discard_mode"] = json!(mode);
+            settings["weekly_relic_smart_discard_match_rule"] = json!(match_rule);
+            settings["weekly_relic_smart_discard_substat_rule"] = json!(substats);
+            save_march7th_to(None, &dir, settings.clone()).unwrap();
+            let raw = fs::read_to_string(&path).unwrap();
+            assert!(raw.contains(&format!("weekly_relic_smart_discard_substat_rule: \"{substats}\" # rule")));
+            assert_eq!(read_march7th_from(None, &dir, None).unwrap()["settings"], settings);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn march7th_invalid_relic_choices_fall_back_on_read_and_write() {
+        let choices = [
+            ("weekly_relic_smart_discard_mode", "recommended"),
+            ("weekly_relic_smart_discard_match_rule", "no_recommended"),
+            ("weekly_relic_smart_discard_substat_rule", "0"),
+            ("relic_salvage_five_star_material", "remains"),
+        ];
+        let yaml: String = choices.iter().map(|(key, _)| format!("{key}: invalid\n")).collect();
+        let (dir, path) = march7th_test_config("invalid", &yaml);
+        let mut settings = read_march7th_from(None, &dir, None).unwrap()["settings"].take();
+        for (key, default) in choices {
+            assert_eq!(settings[key], default, "{key}");
+            settings[key] = json!("invalid");
+        }
+        save_march7th_to(None, &dir, settings).unwrap();
+        let raw = fs::read_to_string(path).unwrap();
+        let saved = parse_yaml_top_level(&raw);
+        for (key, default) in choices {
+            assert_eq!(saved[key], default, "{key}");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
