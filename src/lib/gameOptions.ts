@@ -6,6 +6,7 @@ import type { DomainOption, SelectOption } from "../components/HalcyonSelect";
 
 export const GENSHIN_DOMAINS: DomainOption[] = [
   // Artifact Domains (BlessDomain) — newest first
+  { value: "影蚀的遗伤", label: "Scars of the Eclipse", drops: "Snezhnaya Artifact Domain (影蚀的遗伤) · 肇史之遗 · 遥天奉翠华引", category: "Artifacts" },
   { value: "逆悬的冰河", label: "Inverted Glacier", drops: "Snezhnaya Artifact Domain (逆悬的冰河)", category: "Artifacts" },
   { value: "山风的荆冕", label: "Crown of Mountain Winds", drops: "Mondstadt Artifact Domain (山风的荆冕)", category: "Artifacts" },
   { value: "月童的库藏", label: "Moonchild's Treasury", drops: "Nod-Krai Artifact Domain (月童的库藏)", category: "Artifacts" },
@@ -95,6 +96,7 @@ export const GENSHIN_STYGIAN_BATTLEFIELDS: SelectOption[] = [
 
 export const GENSHIN_WORLD_BOSSES: SelectOption[] = [
   // Nod-Krai / Snezhnaya
+  { value: "嵌合海盘兽", label: "Chimeric Sea Beast", sublabel: "嵌合海盘兽", group: "Nod-Krai & Snezhnaya" },
   { value: "不灭衍生造物", label: "Immortal Derivative Construct", sublabel: "不灭衍生造物", group: "Nod-Krai & Snezhnaya" },
   { value: "守望者·堕天", label: "Watcher: Fallen Sky", sublabel: "守望者·堕天", group: "Nod-Krai & Snezhnaya" },
   { value: "嵌合翼骏狮", label: "Chimeric Winged Lion", sublabel: "嵌合翼骏狮", group: "Nod-Krai & Snezhnaya" },
