@@ -7072,12 +7072,11 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.9";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.10";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **BetterGI 0.69.0 – AutoBoss & Genshin 7.3:** AutoBoss discovery supports both new manifest-based approach routes and legacy flat files, plus the new Genshin 7.3 artifact domain (Scars of the Eclipse) and world boss (Chimeric Sea Beast).
-- **March7thAssistant v2026.12.25 – Smart Discard:** Opt-in five-star relic Smart Discard can now be configured separately for full bags and weekly salvage.
-- **Divergent Universe:** Added automatic Divergent Universe guides with an option to keep your current team."#;
+- **FGO (MaaFgo v2.0.68) â€“ Event Shop Exchange:** Added the standalone **Event Shop Exchange** preset across Game Settings and Routines to spend event currency on affordable limited items separately from daily tasks, while preserving your farming preferences when switching presets.
+- **ZZZ (OneDragon v2.6.2) â€“ New Charge-Plan Stages:** Added **Retainers & Private Soldiers** (Routine Cleanup), **Replica: Usurper** (Expert Challenge), and **Newborn Knot: Nameless Vessel** (Notorious Hunt), expanding stage pickers to 79 stages and preserving multi-reward charge plans and progress resets cleanly."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
