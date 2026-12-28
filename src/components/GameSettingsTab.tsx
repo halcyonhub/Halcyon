@@ -37,6 +37,7 @@ import {
   FGO_CONNECT_METHODS,
   FGO_DPS_SLOTS,
   FGO_EVENT_ENTRY_INDICES,
+  FGO_EVENT_SHOP_NOTICE,
   FGO_FILL_PRIORITIES,
   FGO_PARTY_SLOTS,
   FGO_PRESETS,
@@ -385,10 +386,12 @@ type SettingFieldSpec<T> =
   | DomainField<T>;
 
 interface SettingCardSpec<T> {
-  title: string;
-  subtitle?: string;
-  spanFull?: boolean;
+  id?: string;
+  title: string | ((s: T) => string);
+  subtitle?: string | ((s: T) => string | undefined);
+  spanFull?: boolean | ((s: T) => boolean);
   getBadge?: (s: T) => { text: string; tone?: "active" | "muted" | "warning" } | null;
+  when?: (s: T) => boolean;
   fields: SettingFieldSpec<T>[];
 }
 
@@ -642,21 +645,28 @@ function SchemaCardGrid<T>({
 }) {
   return (
     <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2 items-start">
-      {cards.map((card) => {
-        const badgeInfo = card.getBadge ? card.getBadge(s) : null;
-        return (
-          <HubCard
-            key={card.title}
-            title={card.title}
-            subtitle={card.subtitle}
-            badge={badgeInfo?.text}
-            badgeTone={badgeInfo?.tone}
-            spanFull={card.spanFull}
-          >
-            {renderFields(card.fields, s, accent, patch)}
-          </HubCard>
-        );
-      })}
+      {cards
+        .filter((card) => !card.when || card.when(s))
+        .map((card) => {
+          const badgeInfo = card.getBadge ? card.getBadge(s) : null;
+          const title = typeof card.title === "function" ? card.title(s) : card.title;
+          const subtitle =
+            typeof card.subtitle === "function" ? card.subtitle(s) : card.subtitle;
+          const spanFull =
+            typeof card.spanFull === "function" ? card.spanFull(s) : card.spanFull;
+          return (
+            <HubCard
+              key={card.id ?? title}
+              title={title}
+              subtitle={subtitle}
+              badge={badgeInfo?.text}
+              badgeTone={badgeInfo?.tone}
+              spanFull={spanFull}
+            >
+              {renderFields(card.fields, s, accent, patch)}
+            </HubCard>
+          );
+        })}
     </div>
   );
 }
@@ -1289,20 +1299,33 @@ const NKAS_SYSTEM_CARDS: SettingCardSpec<NkasSettings>[] = [
 function buildFgoFarmingCards(
   planSelectOptions: SelectOption[]
 ): SettingCardSpec<MaaFgoSettings>[] {
-  const whenBattle = (s: MaaFgoSettings) => s.daily_battle;
-  const whenCustomApples = (s: MaaFgoSettings) => s.daily_battle && s.apple_refill === "Custom";
-  const whenAutoBattle = (s: MaaFgoSettings) => s.daily_battle && !s.battle_plan;
+  const whenFarming = (s: MaaFgoSettings) => s.preset !== "EventShopExchange";
+  const whenBattle = (s: MaaFgoSettings) => whenFarming(s) && s.daily_battle;
+  const whenCustomApples = (s: MaaFgoSettings) =>
+    whenBattle(s) && s.apple_refill === "Custom";
+  const whenAutoBattle = (s: MaaFgoSettings) => whenBattle(s) && !s.battle_plan;
   return [
     {
-      title: "Quest & farming loop",
-      subtitle: "Preset, Chaldea Gate target, AP apples & support",
-      getBadge: (s) => ({
-        text: s.daily_battle ? s.preset || "Active" : "Farming Off",
-        tone: s.daily_battle ? "active" : "muted",
-      }),
+      id: "fgo-quest-farming-loop",
+      title: (s) =>
+        s.preset === "EventShopExchange"
+          ? "Event shop exchange"
+          : "Quest & farming loop",
+      subtitle: (s) =>
+        s.preset === "EventShopExchange"
+          ? undefined
+          : "Preset, Chaldea Gate target, AP apples & support",
+      spanFull: (s) => s.preset === "EventShopExchange",
+      getBadge: (s) => {
+        if (s.preset === "EventShopExchange") return null;
+        return {
+          text: s.daily_battle ? s.preset || "Active" : "Farming Off",
+          tone: s.daily_battle ? "active" : "muted",
+        };
+      },
       fields: [
         select("preset", "Active MaaFgo preset", "MaaFgo routine preset run headlessly via --autostart --instance Halcyon.", FGO_PRESETS),
-        toggle("daily_battle", "Daily battle / quest farming", "Runs Chaldea Gate, Bleached Earth (Ordeal Call), Free Quests, or Event nodes."),
+        toggle("daily_battle", "Daily battle / quest farming", "Runs Chaldea Gate, Bleached Earth (Ordeal Call), Free Quests, or Event nodes.", whenFarming),
         select("battle_plan", "Active battle plan", "Choose a scripted Turn 1/2/3 plan built in Battle Plan Builder, or Card Priority Auto-Battle.", planSelectOptions, {
           fallback: "",
           when: whenBattle,
@@ -1313,6 +1336,7 @@ function buildFgoFarmingCards(
         select("chaldea_gate_ember_subtype", "Ember Gathering class", "Class pairing for Chaldea Gate Ember Gathering.", FGO_CHALDEA_GATE_EMBER_SUBTYPES, {
           fallback: "剑骑60",
           when: (s) =>
+            whenFarming(s) &&
             s.daily_battle &&
             s.chaldea_gate_type === "Ember" &&
             s.preset !== "EventFarming" &&
@@ -1323,6 +1347,7 @@ function buildFgoFarmingCards(
         select("chaldea_gate_ember_level", "Ember Gathering difficulty", "Difficulty tier for Chaldea Gate Ember Gathering (Lv.5 to Lv.60).", FGO_CHALDEA_GATE_EMBER_LEVELS, {
           fallback: "60",
           when: (s) =>
+            whenFarming(s) &&
             s.daily_battle &&
             s.chaldea_gate_type === "Ember" &&
             s.preset !== "EventFarming" &&
@@ -1332,7 +1357,7 @@ function buildFgoFarmingCards(
         }),
         select("event_entry_index", "Home screen event banner position", "Position of the active event banner on the FGO home screen when Event Farming is selected.", FGO_EVENT_ENTRY_INDICES, {
           fallback: "1",
-          when: (s) => s.daily_battle && s.preset === "EventFarming",
+          when: (s) => whenFarming(s) && s.daily_battle && s.preset === "EventFarming",
         }),
         select("run_count", "Battle run limit", "Maximum quest clears per run before stopping.", FGO_RUN_COUNTS, {
           when: whenBattle,
@@ -1344,7 +1369,11 @@ function buildFgoFarmingCards(
           "apple_refill_fallback",
           "Fallback to other apples when empty",
           "When the chosen Fruit runs out, automatically falls back through Golden → Silver → Bronze → Cobalt Fruit (never Saint Quartz).",
-          (s) => s.daily_battle && s.apple_refill !== "None" && s.apple_refill !== "Custom"
+          (s) =>
+            whenFarming(s) &&
+            s.daily_battle &&
+            s.apple_refill !== "None" &&
+            s.apple_refill !== "Custom"
         ),
         select("apple_priority_1", "Apple priority 1", "First Fruit to try when AP runs out. MaaFgo skips empty tiers and duplicate choices.", FGO_APPLE_PRIORITY_TIERS, {
           fallback: "Bronze",
@@ -1380,13 +1409,14 @@ function buildFgoFarmingCards(
         ),
         text("support_refresh_interval", "Battles between refreshes", "Enter 1–999 consecutive battles. The default is 5.", {
           placeholder: "5",
-          when: (s) => s.daily_battle && s.support_refresh_enabled,
+          when: (s) => whenFarming(s) && s.daily_battle && s.support_refresh_enabled,
         }),
       ],
     },
     {
       title: "Auto-battle & safety rules",
       subtitle: "Card priority, extra skills, Bond cap & story skip",
+      when: whenFarming,
       getBadge: (s) => ({
         text: s.battle_plan ? "Scripted Plan" : "Card Priority",
         tone: s.battle_plan ? "active" : "muted",
@@ -1414,6 +1444,7 @@ function buildFgoFarmingCards(
       title: "Bond Grail & auto-swap",
       subtitle: "Auto-use Visionary Flame (Bond 10–14) & max-Bond party rotation (MaaFgo v2.0.59+)",
       spanFull: true,
+      when: whenFarming,
       getBadge: (s) => {
         if (!s.daily_battle) return { text: "Farming Off", tone: "muted" };
         const flameSlots = s.auto_bond_flame_slots ?? [];
@@ -1523,6 +1554,61 @@ function buildFgoFarmingCards(
   ];
 }
 
+function FgoEventShopNotice() {
+  return (
+    <div className="flex items-start gap-2.5 rounded-xl border border-[var(--tone-warning)]/35 bg-[var(--tone-warning)]/10 px-3.5 py-2.5 text-[12px] text-[var(--text-primary)]">
+      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--tone-warning)]" />
+      <p className="m-0 leading-relaxed">{FGO_EVENT_SHOP_NOTICE}</p>
+    </div>
+  );
+}
+
+const FGO_RESOURCE_PACK_FIELD: SettingFieldSpec<MaaFgoSettings> = select(
+  "resource_pack",
+  "MaaFgo resource pack",
+  "Server asset pack used by MaaFgo (JP or CN resources).",
+  FGO_RESOURCE_PACKS
+);
+
+const FGO_CN_CHANNEL_FIELD: SettingFieldSpec<MaaFgoSettings> = select(
+  "cn_channel",
+  "CN server channel / package",
+  "Android package channel used by MaaFgo for Login & Close Game on CN.",
+  FGO_CN_CHANNELS,
+  {
+    fallback: "B服",
+    when: (s) => s.resource_pack === "CN",
+  }
+);
+
+const FGO_CONNECT_METHOD_FIELD: SettingFieldSpec<MaaFgoSettings> = select(
+  "connect_method",
+  "Emulator ADB connection",
+  "How MaaFgo connects to your Android emulator (1280×720 16:9 recommended).",
+  FGO_CONNECT_METHODS
+);
+
+const FGO_ADB_ADDRESS_FIELD: SettingFieldSpec<MaaFgoSettings> = text(
+  "adb_address",
+  "ADB address",
+  "Host and port of your emulator's ADB endpoint (e.g. 127.0.0.1:16384 for MuMu 12).",
+  { mono: true }
+);
+
+const FGO_AFTER_FINISH_FIELD: SettingFieldSpec<MaaFgoSettings> = select(
+  "after_finish",
+  "After finish",
+  "Action MaaFgo takes once the run completes.",
+  FGO_AFTER_FINISH
+);
+
+const FGO_EMULATOR_PATH_FIELD: SettingFieldSpec<MaaFgoSettings> = text(
+  "emulator_path",
+  "Emulator executable path",
+  "Optional path to MuMuPlayer.exe, dnplayer.exe, or HD-Player.exe.",
+  { mono: true }
+);
+
 const MAAFGO_DAILY_AND_ENGINE_CARDS: SettingCardSpec<MaaFgoSettings>[] = [
   {
     title: "Daily routines & Chaldea tasks",
@@ -1542,16 +1628,29 @@ const MAAFGO_DAILY_AND_ENGINE_CARDS: SettingCardSpec<MaaFgoSettings>[] = [
         mono: true,
         fallback: "",
       }),
-      select("resource_pack", "MaaFgo resource pack", "Server asset pack used by MaaFgo (JP or CN resources).", FGO_RESOURCE_PACKS),
-      select("cn_channel", "CN server channel / package", "Android package channel used by MaaFgo for Login & Close Game on CN.", FGO_CN_CHANNELS, {
-        fallback: "B服",
-        when: (s) => s.resource_pack === "CN",
-      }),
+      FGO_RESOURCE_PACK_FIELD,
+      FGO_CN_CHANNEL_FIELD,
       select("battle_mode", "Auto-battle engine", "Native MaaFramework auto-battle or external BBchannel.", FGO_BATTLE_MODES),
-      select("connect_method", "Emulator ADB connection", "How MaaFgo connects to your Android emulator (1280×720 16:9 recommended).", FGO_CONNECT_METHODS),
-      text("adb_address", "ADB address", "Host and port of your emulator's ADB endpoint (e.g. 127.0.0.1:16384 for MuMu 12).", { mono: true }),
-      select("after_finish", "After finish", "Action MaaFgo takes once all daily modules complete.", FGO_AFTER_FINISH),
-      text("emulator_path", "Emulator executable path", "Optional path to MuMuPlayer.exe, dnplayer.exe, or HD-Player.exe.", { mono: true }),
+      FGO_CONNECT_METHOD_FIELD,
+      FGO_ADB_ADDRESS_FIELD,
+      FGO_AFTER_FINISH_FIELD,
+      FGO_EMULATOR_PATH_FIELD,
+    ],
+  },
+];
+
+const MAAFGO_EVENT_SHOP_CARDS: SettingCardSpec<MaaFgoSettings>[] = [
+  {
+    title: "Resource, connection & post-run",
+    subtitle: "Server, emulator connection & what happens after exchange",
+    spanFull: true,
+    fields: [
+      FGO_RESOURCE_PACK_FIELD,
+      FGO_CN_CHANNEL_FIELD,
+      FGO_CONNECT_METHOD_FIELD,
+      FGO_ADB_ADDRESS_FIELD,
+      FGO_EMULATOR_PATH_FIELD,
+      FGO_AFTER_FINISH_FIELD,
     ],
   },
 ];
@@ -2803,6 +2902,7 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
         (() => {
           const s = draft as MaaFgoSettings;
           const patch = (p: Partial<MaaFgoSettings>) => setDraft({ ...s, ...p });
+          const isEventShop = s.preset === "EventShopExchange";
           const planSelectOptions: SelectOption[] = [
             {
               value: "",
@@ -2839,33 +2939,42 @@ export function GameSettingsTab({ gameId }: { gameId: GameId }) {
 
           if (currentTab === "planner") {
             return (
-              <FgoBattlePlanEditor
-                activePlanFile={s.battle_plan || ""}
-                resourcePack={s.resource_pack || "JP"}
-                onActivatePlan={handleActivateBattlePlan}
-                onPlansChanged={setFgoPlans}
-              />
+              <div className="space-y-3.5">
+                {isEventShop && <FgoEventShopNotice />}
+                <FgoBattlePlanEditor
+                  activePlanFile={s.battle_plan || ""}
+                  resourcePack={s.resource_pack || "JP"}
+                  onActivatePlan={handleActivateBattlePlan}
+                  onPlansChanged={setFgoPlans}
+                />
+              </div>
             );
           }
 
           if (currentTab === "daily") {
             return (
-              <SchemaCardGrid
-                cards={MAAFGO_DAILY_AND_ENGINE_CARDS}
-                value={s}
-                accent={meta.accent}
-                onPatch={patch}
-              />
+              <div className="space-y-3.5">
+                {isEventShop && <FgoEventShopNotice />}
+                <SchemaCardGrid
+                  cards={isEventShop ? MAAFGO_EVENT_SHOP_CARDS : MAAFGO_DAILY_AND_ENGINE_CARDS}
+                  value={s}
+                  accent={meta.accent}
+                  onPatch={patch}
+                />
+              </div>
             );
           }
 
           return (
-            <SchemaCardGrid
-              cards={buildFgoFarmingCards(planSelectOptions)}
-              value={s}
-              accent={meta.accent}
-              onPatch={patch}
-            />
+            <div className="space-y-3.5">
+              {isEventShop && <FgoEventShopNotice />}
+              <SchemaCardGrid
+                cards={buildFgoFarmingCards(planSelectOptions)}
+                value={s}
+                accent={meta.accent}
+                onPatch={patch}
+              />
+            </div>
           );
         })()}
 

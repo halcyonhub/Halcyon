@@ -2143,7 +2143,9 @@ export const GameDetailView = memo(function GameDetailView({
           const presetLabel =
             FGO_PRESETS.find((p) => p.value === s.preset)?.label ?? s.preset;
           const gateLabel =
-            s.daily_battle && s.chaldea_gate_type !== "None"
+            s.preset !== "EventShopExchange" &&
+            s.daily_battle &&
+            s.chaldea_gate_type !== "None"
               ? FGO_CHALDEA_GATE_TYPES.find((g) => g.value === s.chaldea_gate_type)?.label
               : null;
           setActiveTarget(

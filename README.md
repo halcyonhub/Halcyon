@@ -77,7 +77,7 @@ Chain multi-game daily and weekly schedules on an interactive node canvas withou
 
 - **4 node types:** Wire **Trigger** (Manual, Schedule by time/weekdays, or At Windows sign-in), **Condition** (weekday, bot ready, or live Stamina/Sanity across Genshin, Star Rail, ZZZ, Endfield, and Arknights), **Game**, and **End Action** (Close all, Leave last open, Lock, Sleep, or Shut down with a 30s cancelable countdown that skips on failure).
 - **Per-node config overrides:** Temporarily swap a game's domain, stage, or weekly tasks (such as Divergent Universe on Sundays) with crash-safe config snapshots and automatic recovery on startup.
-- **Auto-layout, dry-run & stage pickers:** Organize graphs in one click, sync per-routine Windows Task Scheduler jobs (`HalcyonRoutine_<id>`), simulate which branch runs right now, and pick stages directly for BetterGI, March7thAssistant, all 76 OneDragon ZZZ stages, MaaEnd, MAA, NKAS, and MaaFgo (complete with an in-app **Battle Plan / Skill Maker** for 3-turn FGO farming scripts).
+- **Auto-layout, dry-run & stage pickers:** Organize graphs in one click, sync per-routine Windows Task Scheduler jobs (`HalcyonRoutine_<id>`), simulate which branch runs right now, and pick stages directly for BetterGI, March7thAssistant, all 79 OneDragon ZZZ stages, MaaEnd, MAA, NKAS, and MaaFgo (complete with an in-app **Battle Plan / Skill Maker** for 3-turn FGO farming scripts).
 
 ### Flagship game profiles & full-bleed build studios
 View cohesive in-app dossiers across all nine games without hopping between HoYoLAB, SKPort, BlaBlaLink, Kuro Pass, Rayshift, Atlas Academy, Enka, and Eremora:

@@ -866,6 +866,71 @@ proptest! {
     }
 }
 
+/// Newer OneDragon stages switch through `update_onedragon_first_plan` deterministically:
+/// `run_times` resets only on a real stage change, while the nested top-level
+/// `area_patrol_double_reward_config` keeps its own stage and `run_times`.
+#[test]
+fn onedragon_first_plan_switches_reset_run_times_only_when_stage_changes() {
+    let doc = |category: &str, stage: &str, run_times: u32| {
+        format!(
+            "loop: true
+restore_charge: 不使用
+area_patrol_double_reward_config:
+  tab_name: 训练
+  category_name: 区域巡防
+  mission_type_name: 迅脊与裂爪
+  mission_name: null
+  level: 默认等级
+  auto_battle_config: 全配队通用
+  run_times: 4
+  plan_times: 1
+plan_list:
+- tab_name: 训练
+  category_name: {0}
+  mission_type_name: {1}
+  mission_name: null
+  level: 默认等级
+  auto_battle_config: 全配队通用
+  run_times: {2}
+  plan_times: 1
+- tab_name: 训练
+  category_name: 恶名狩猎
+  mission_type_name: 新生之结·无名容盏
+  mission_name: null
+  run_times: 7
+  plan_times: 1
+",
+            category,
+            stage,
+            run_times,
+        )
+    };
+
+    const STAGES: [(&str, &str); 3] = [
+        ("区域巡防", "扈从与私兵"),
+        ("专业挑战室", "复写体·僭越者"),
+        ("恶名狩猎", "新生之结·无名容盏"),
+    ];
+    for (i, &(cat, stage)) in STAGES.iter().enumerate() {
+        let (prev_cat, prev_stage) = STAGES[(i + STAGES.len() - 1) % STAGES.len()];
+        let switched = update_onedragon_first_plan(&doc(prev_cat, prev_stage, 3), cat, stage, "");
+        assert_eq!(
+            parse_onedragon_first_plan(&switched),
+            (cat.to_string(), stage.to_string(), String::new()),
+            "switching {prev_cat}/{prev_stage} -> {cat}/{stage}:\n{switched}"
+        );
+        assert_eq!(switched, doc(cat, stage, 0), "switch resets first-plan run_times only:\n{switched}");
+        let progressed = doc(cat, stage, 5);
+        let same = update_onedragon_first_plan(&progressed, cat, stage, "");
+        assert_eq!(
+            parse_onedragon_first_plan(&same),
+            (cat.to_string(), stage.to_string(), String::new()),
+            "same stage {cat}/{stage}:\n{same}"
+        );
+        assert_eq!(same, progressed, "same stage keeps run_times:\n{same}");
+    }
+}
+
 /* =====================================================================
    C3. RUNNER — semver ordering and phase progress scaling
 ===================================================================== */

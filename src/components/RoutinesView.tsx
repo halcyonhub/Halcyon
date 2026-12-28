@@ -92,6 +92,7 @@ import {
   FGO_APPLE_REFILLS,
   FGO_CHALDEA_GATE_TYPES,
   FGO_EVENT_ENTRY_INDICES,
+  FGO_EVENT_SHOP_NOTICE,
   FGO_PRESETS,
   FGO_RUN_COUNTS,
   FGO_SUPPORT_MODES,
@@ -602,6 +603,32 @@ function countLogicalOverrides(
     }
   }
   return keys.length;
+}
+
+function resolveFgoPreset(
+  overrides: Record<string, unknown>,
+  cfg: MaaFgoSettings | null
+): { preset: string; overridden: boolean } {
+  const cfgPreset = cfg?.preset || "DailyFull";
+  const overridden = "preset" in overrides;
+  return {
+    preset: overridden ? String(overrides.preset ?? cfgPreset) : cfgPreset,
+    overridden,
+  };
+}
+
+function countEffectiveOverrides(
+  gameId: GameId,
+  overrides: Record<string, unknown>,
+  configs: LoadedBotConfigs
+): number {
+  if (gameId === "FateGrandOrder") {
+    const { preset } = resolveFgoPreset(overrides, configs.FateGrandOrder);
+    if (preset === "EventShopExchange") {
+      return "preset" in overrides ? 1 : 0;
+    }
+  }
+  return countLogicalOverrides(gameId, overrides);
 }
 
 function lookupGenshinDomainLabel(raw: string): string {
@@ -1254,12 +1281,21 @@ function computeEffectiveGameSummary(
 
   if (gameId === "FateGrandOrder") {
     const cfg = configs.FateGrandOrder;
-    const presetOverridden = "preset" in overrides;
-    const presetVal = presetOverridden
-      ? String(overrides.preset ?? "DailyFull")
-      : cfg?.preset ?? "DailyFull";
+    const { preset: presetVal, overridden: presetOverridden } = resolveFgoPreset(
+      overrides,
+      cfg
+    );
     const presetLabel =
       FGO_PRESETS.find((p) => p.value === presetVal)?.label ?? presetVal;
+
+    if (presetVal === "EventShopExchange") {
+      return {
+        primaryTarget: `Preset: ${presetLabel}`,
+        primarySublabel: presetOverridden ? "MaaFgo Preset" : undefined,
+        targetOverridden: presetOverridden,
+        tasks: [],
+      };
+    }
 
     const boolFor = (key: keyof MaaFgoSettings, fallback: boolean) => {
       const ov = key in overrides;
@@ -2206,10 +2242,10 @@ const GameNodeCard = memo(function GameNodeCard({ id, data, selected }: NodeProp
   const gameId = ((data.gameId as string) || "GenshinImpact") as GameId;
   const meta = GAMES[gameId] ?? GAMES.GenshinImpact;
   const overrides = (data.overrides as Record<string, unknown>) || EMPTY_OVERRIDES;
-  const overrideCount = countLogicalOverrides(gameId, overrides);
   const cleanup = (data.cleanup as string) || "close";
   const { liveStatus, liveDetail } = useRoutineNodeRuntime(id);
   const { botConfigs, fgoBattlePlans, connectedSources } = useContext(RoutineRuntimeContext);
+  const overrideCount = countEffectiveOverrides(gameId, overrides, botConfigs);
   const isSuccessConnected =
     connectedSources.has(`${id}:success`) ||
     connectedSources.has(`${id}:default`);
@@ -4844,7 +4880,11 @@ function RoutinesEditorInner({
                   (selectedNode.data.overrides as Record<string, unknown>) || {};
 
                 const has = (k: string) => k in overrides;
-                const overrideCount = countLogicalOverrides(gameId, overrides);
+                const overrideCount = countEffectiveOverrides(
+                  gameId,
+                  overrides,
+                  botConfigs
+                );
                 const giCfg = botConfigs.GenshinImpact;
                 const hsrCfg = botConfigs.StarRail;
                 const zzzCfg = botConfigs.ZenlessZoneZero;
@@ -7355,9 +7395,44 @@ function RoutinesEditorInner({
                       {/* Fate/Grand Order (MaaFgo) Direct Controls */}
                       {gameId === "FateGrandOrder" && (() => {
                         const cfgPreset = fgoCfg?.preset || "DailyFull";
-                        const effectivePreset = has("preset")
-                          ? String(overrides.preset ?? cfgPreset)
-                          : cfgPreset;
+                        const { preset: effectivePreset } = resolveFgoPreset(
+                          overrides,
+                          fgoCfg
+                        );
+                        const presetSelector = (
+                          <div className="space-y-1.5">
+                            <CustomBadgeRow
+                              label="MaaFgo preset"
+                              isCustom={has("preset")}
+                              accent={meta.accent}
+                              onReset={() =>
+                                setOverrideKey(selectedNode.id, "preset", undefined)
+                              }
+                            />
+                            <HalcyonSelect
+                              className="sm:w-full"
+                              value={effectivePreset}
+                              options={FGO_PRESETS}
+                              onChange={(v) =>
+                                setOverrideKey(
+                                  selectedNode.id,
+                                  "preset",
+                                  v === cfgPreset ? undefined : v
+                                )
+                              }
+                            />
+                          </div>
+                        );
+                        if (effectivePreset === "EventShopExchange") {
+                          return (
+                            <div className="space-y-2.5">
+                              {presetSelector}
+                              <div className="rounded-lg border border-[#d6b46a]/30 bg-[#d6b46a]/10 px-2.5 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                {FGO_EVENT_SHOP_NOTICE}
+                              </div>
+                            </div>
+                          );
+                        }
                         const cfgGate = fgoCfg?.chaldea_gate_type || "Ember";
                         const effectiveGate = has("chaldea_gate_type")
                           ? String(overrides.chaldea_gate_type ?? cfgGate)
@@ -7432,28 +7507,7 @@ function RoutinesEditorInner({
 
                         return (
                           <div className="space-y-2.5">
-                            <div className="space-y-1.5">
-                              <CustomBadgeRow
-                                label="MaaFgo preset"
-                                isCustom={has("preset")}
-                                accent={meta.accent}
-                                onReset={() =>
-                                  setOverrideKey(selectedNode.id, "preset", undefined)
-                                }
-                              />
-                              <HalcyonSelect
-                                className="sm:w-full"
-                                value={effectivePreset}
-                                options={FGO_PRESETS}
-                                onChange={(v) =>
-                                  setOverrideKey(
-                                    selectedNode.id,
-                                    "preset",
-                                    v === cfgPreset ? undefined : v
-                                  )
-                                }
-                              />
-                            </div>
+                            {presetSelector}
 
                             <div className="space-y-1.5">
                               <CustomBadgeRow

@@ -5936,59 +5936,17 @@ fn fgo_apple_case(apple: &str) -> &'static str {
     }
 }
 
-/// Sync Halcyon's English MaaFgoSettings into MXU's real `config/mxu-MaaFgo.json`
-/// under a dedicated `"Halcyon"` instance so `MaaFgo.exe --autostart --instance Halcyon --quit-after-run`
-/// runs hands-off without opening or configuring any Chinese GUI.
-pub(crate) fn sync_mxu_maafgo_config_at(
-    maafgo_root: &Path,
-    s: &MaaFgoSettings,
-) -> Result<PathBuf, String> {
-    let mxu_path = maafgo_root.join("config").join("mxu-MaaFgo.json");
-    if let Some(parent) = mxu_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create MaaFgo config folder: {e}"))?;
-    }
+fn mxu_maafgo_close_task(s: &MaaFgoSettings, pkg_case: &str) -> Value {
+    json!({
+        "id": "halcyon-close",
+        "taskName": "关闭游戏",
+        "enabled": s.after_finish == "CloseGame",
+        "optionValues": { "包名": mxu_select(pkg_case) },
+        "expanded": false
+    })
+}
 
-    let mut root: Value = if mxu_path.exists() {
-        fs::read_to_string(&mxu_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .filter(|v| {
-                v.get("version").and_then(|x| x.as_str()).is_some()
-                    && v.get("instances").and_then(|x| x.as_array()).is_some()
-                    && v.get("settings").and_then(|x| x.as_object()).is_some()
-            })
-            .unwrap_or_else(|| {
-                json!({
-                    "version": "1.0",
-                    "instances": [],
-                    "settings": { "theme": "dark", "language": "en-US" }
-                })
-            })
-    } else {
-        json!({
-            "version": "1.0",
-            "instances": [],
-            "settings": { "theme": "dark", "language": "en-US" }
-        })
-    };
-
-    let is_cn = s.resource_pack.eq_ignore_ascii_case("CN");
-    let resource_name = if is_cn {
-        "B服(小米/应用宝服)"
-    } else {
-        "日服"
-    };
-    let pkg_case = if is_cn {
-        match s.cn_channel.as_str() {
-            "B服" | "应用宝服" | "小米服" | "华为服" | "vivo服" | "OPPO服" | "360服"
-            | "9游服" | "4399服" | "迁移服" => s.cn_channel.as_str(),
-            _ => "B服",
-        }
-    } else {
-        "日服"
-    };
-
+fn mxu_maafgo_normal_tasks(s: &MaaFgoSettings, pkg_case: &str) -> Vec<Value> {
     let battle_count = if s.run_count.eq_ignore_ascii_case("Unlimited") {
         "99".to_string()
     } else {
@@ -6244,14 +6202,81 @@ pub(crate) fn sync_mxu_maafgo_config_at(
             },
             "expanded": false
         }),
-        json!({
-            "id": "halcyon-close",
-            "taskName": "关闭游戏",
-            "enabled": s.after_finish == "CloseGame",
-            "optionValues": { "包名": mxu_select(pkg_case) },
-            "expanded": false
-        }),
+        mxu_maafgo_close_task(s, pkg_case),
     ];
+
+    tasks
+}
+
+/// Sync Halcyon's English MaaFgoSettings into MXU's real `config/mxu-MaaFgo.json`
+/// under a dedicated `"Halcyon"` instance so `MaaFgo.exe --autostart --instance Halcyon --quit-after-run`
+/// runs hands-off without opening or configuring any Chinese GUI.
+pub(crate) fn sync_mxu_maafgo_config_at(
+    maafgo_root: &Path,
+    s: &MaaFgoSettings,
+) -> Result<PathBuf, String> {
+    let mxu_path = maafgo_root.join("config").join("mxu-MaaFgo.json");
+    if let Some(parent) = mxu_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create MaaFgo config folder: {e}"))?;
+    }
+
+    let mut root: Value = if mxu_path.exists() {
+        fs::read_to_string(&mxu_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(|v| {
+                v.get("version").and_then(|x| x.as_str()).is_some()
+                    && v.get("instances").and_then(|x| x.as_array()).is_some()
+                    && v.get("settings").and_then(|x| x.as_object()).is_some()
+            })
+            .unwrap_or_else(|| {
+                json!({
+                    "version": "1.0",
+                    "instances": [],
+                    "settings": { "theme": "dark", "language": "en-US" }
+                })
+            })
+    } else {
+        json!({
+            "version": "1.0",
+            "instances": [],
+            "settings": { "theme": "dark", "language": "en-US" }
+        })
+    };
+
+    let is_cn = s.resource_pack.eq_ignore_ascii_case("CN");
+    let resource_name = if is_cn {
+        "B服(小米/应用宝服)"
+    } else {
+        "日服"
+    };
+    let pkg_case = if is_cn {
+        match s.cn_channel.as_str() {
+            "B服" | "应用宝服" | "小米服" | "华为服" | "vivo服" | "OPPO服" | "360服"
+            | "9游服" | "4399服" | "迁移服" => s.cn_channel.as_str(),
+            _ => "B服",
+        }
+    } else {
+        "日服"
+    };
+
+    let tasks = if s.preset == "EventShopExchange" {
+        vec![
+            json!({
+                "id": "halcyon-event-shop",
+                "taskName": "素材兑换",
+                "enabled": true,
+                "optionValues": {
+                    "素材兑换-兑换方式": mxu_select("兑换全部有限道具"),
+                },
+                "expanded": false
+            }),
+            mxu_maafgo_close_task(s, pkg_case),
+        ]
+    } else {
+        mxu_maafgo_normal_tasks(s, pkg_case)
+    };
 
     let mut halcyon_instance = json!({
         "id": "halcyon-default",
@@ -9511,6 +9536,146 @@ mod yaml_tests {
                 json!({ "type": "input", "values": { "event_entry_index": expected } })
             );
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maafgo_v2068_event_shop_exchange_preset_sync_and_reload() {
+        let dir = maafgo_test_dir("v2068_event_shop");
+        let root = dir.join("MaaFgo");
+        let cfg_path = dir.join("maafgo_config.json");
+        let mxu_path = root.join("config").join("mxu-MaaFgo.json");
+        fs::create_dir_all(mxu_path.parent().unwrap()).unwrap();
+        fs::write(root.join("MaaFgo.exe"), b"stub").unwrap();
+
+        let unrelated = json!({
+            "id": "user-custom-1",
+            "name": "My Farming Setup",
+            "controllerName": "安卓设备",
+            "resourceName": "日服",
+            "tasks": [
+                {
+                    "id": "user-task",
+                    "taskName": "自定义任务",
+                    "enabled": true,
+                    "optionValues": { "custom": "value" },
+                    "expanded": true
+                }
+            ],
+            "savedDevice": { "adbDeviceAddress": "127.0.0.1:5555" }
+        });
+        fs::write(
+            &mxu_path,
+            serde_json::to_string_pretty(&json!({
+                "version": "1.0",
+                "instances": [unrelated.clone()],
+                "settings": { "theme": "dark", "language": "en-US" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let read_doc = || -> Value {
+            serde_json::from_str(&fs::read_to_string(&mxu_path).unwrap()).unwrap()
+        };
+        let read_tasks = || -> Vec<Value> {
+            let doc = read_doc();
+            let instances = doc["instances"].as_array().unwrap();
+            let halcyon = instances
+                .iter()
+                .find(|i| i["id"] == "halcyon-default")
+                .unwrap();
+            halcyon["tasks"].as_array().unwrap().clone()
+        };
+        let assert_unrelated_intact = || {
+            let doc = read_doc();
+            let instances = doc["instances"].as_array().unwrap();
+            assert_eq!(
+                instances.iter().find(|i| i["id"] == "user-custom-1").unwrap(),
+                &unrelated
+            );
+        };
+
+        // Default preset (DailyFull) must not emit the shop exchange task.
+        let mut s = MaaFgoSettings::default();
+        s.run_count = "7".to_string();
+        s.auto_login = false;
+        s.event_entry_index = "4".to_string();
+        save_maafgo_to(&cfg_path, Some(&root), serde_json::to_value(&s).unwrap()).unwrap();
+        let default_tasks = read_tasks();
+        assert_eq!(default_tasks.len(), 6);
+        assert!(default_tasks.iter().all(|t| t["id"] != "halcyon-event-shop"));
+        assert!(default_tasks.iter().all(|t| t["taskName"] != "素材兑换"));
+        assert!(default_tasks
+            .iter()
+            .all(|t| t["optionValues"].get("素材兑换-兑换方式").is_none()));
+        assert_unrelated_intact();
+
+        // Switch to EventShopExchange and reload from disk: only shop + optional close.
+        s.preset = "EventShopExchange".to_string();
+        s.after_finish = "CloseGame".to_string();
+        save_maafgo_to(&cfg_path, Some(&root), serde_json::to_value(&s).unwrap()).unwrap();
+        let reloaded: MaaFgoSettings = serde_json::from_value(
+            read_maafgo_from(&cfg_path, Some(&root)).unwrap()["settings"].clone(),
+        )
+        .unwrap();
+        assert_eq!(reloaded.preset, "EventShopExchange");
+        assert_eq!(reloaded.after_finish, "CloseGame");
+        assert_eq!(reloaded.run_count, "7");
+        assert!(!reloaded.auto_login);
+        assert_eq!(reloaded.event_entry_index, "4");
+
+        let tasks = read_tasks();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0]["id"], "halcyon-event-shop");
+        assert_eq!(tasks[0]["taskName"], "素材兑换");
+        assert_eq!(tasks[0]["enabled"], true);
+        assert_eq!(
+            tasks[0]["optionValues"],
+            json!({
+                "素材兑换-兑换方式": { "type": "select", "caseName": "兑换全部有限道具" }
+            })
+        );
+        assert_eq!(tasks[1]["id"], "halcyon-close");
+        assert_eq!(tasks[1]["taskName"], "关闭游戏");
+        assert_eq!(tasks[1]["enabled"], true);
+        assert_eq!(
+            tasks[1]["optionValues"],
+            json!({ "包名": { "type": "select", "caseName": "日服" } })
+        );
+        assert_unrelated_intact();
+
+        // After finish DoNothing leaves the shop task alone but disables close.
+        s.after_finish = "DoNothing".to_string();
+        save_maafgo_to(&cfg_path, Some(&root), serde_json::to_value(&s).unwrap()).unwrap();
+        let reloaded: MaaFgoSettings = serde_json::from_value(
+            read_maafgo_from(&cfg_path, Some(&root)).unwrap()["settings"].clone(),
+        )
+        .unwrap();
+        assert_eq!(reloaded.after_finish, "DoNothing");
+        let tasks = read_tasks();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0]["id"], "halcyon-event-shop");
+        assert_eq!(tasks[0]["enabled"], true);
+        assert_eq!(tasks[1]["id"], "halcyon-close");
+        assert_eq!(tasks[1]["enabled"], false);
+        assert_unrelated_intact();
+
+        // Switch back to a normal preset: shop disappears, normal tasks return.
+        s.preset = "DailyFull".to_string();
+        s.after_finish = "CloseGame".to_string();
+        save_maafgo_to(&cfg_path, Some(&root), serde_json::to_value(&s).unwrap()).unwrap();
+        let reloaded: MaaFgoSettings = serde_json::from_value(
+            read_maafgo_from(&cfg_path, Some(&root)).unwrap()["settings"].clone(),
+        )
+        .unwrap();
+        assert_eq!(reloaded.preset, "DailyFull");
+        let tasks = read_tasks();
+        assert_eq!(tasks.len(), 6);
+        assert!(tasks.iter().all(|t| t["id"] != "halcyon-event-shop"));
+        assert!(tasks.iter().any(|t| t["id"] == "halcyon-battle"));
+        assert_unrelated_intact();
+
         let _ = fs::remove_dir_all(&dir);
     }
 

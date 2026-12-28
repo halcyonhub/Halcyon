@@ -367,6 +367,7 @@ export const ZZZ_CHARGE_CATEGORIES: SelectOption[] = [
 
 export const ZZZ_STAGES_BY_CATEGORY: Record<string, DomainOption[]> = {
   "区域巡防": [
+    { value: "扈从与私兵", label: "Retainers & Private Soldiers", drops: "星之碑 · 赤翼夜曲", category: "Drive Discs" },
     { value: "迅脊与裂爪", label: "Swiftspine & Splitclaw", drops: "谶羽之誓 · 荆棘玫瑰", category: "Drive Discs" },
     { value: "机师与叛甲", label: "Pilot & Rogue Mech", drops: "呼啸沙龙 · 拂晓行纪", category: "Drive Discs" },
     { value: "伏龙与战车", label: "Hidden Dragon & Chariot", drops: "雪兔梦游仙境 · 囚徒手记", category: "Drive Discs" },
@@ -424,6 +425,7 @@ export const ZZZ_STAGES_BY_CATEGORY: Record<string, DomainOption[]> = {
     { value: "代理人方案培养::代理人方案培养", label: "Agent Training Goal", drops: "Follow in-game Special Training Plan", category: "Training" },
   ],
   "专业挑战室": [
+    { value: "复写体·僭越者", label: "Replica: Usurper", drops: "Expert Challenge Boss (复写体·僭越者)", category: "Expert Challenge" },
     { value: "「征服者」", label: "The Conqueror", drops: "Expert Challenge Boss (「征服者」)", category: "Expert Challenge" },
     { value: "空域戒戍者", label: "Airspace Warden", drops: "Expert Challenge Boss (空域戒戍者)", category: "Expert Challenge" },
     { value: "牲鬼·卫律使者", label: "Sacrifice: Lawkeeper", drops: "Expert Challenge Boss (牲鬼·卫律使者)", category: "Expert Challenge" },
@@ -443,6 +445,7 @@ export const ZZZ_STAGES_BY_CATEGORY: Record<string, DomainOption[]> = {
     { value: "代理人方案培养", label: "Agent Training Goal", drops: "Follow in-game Special Training Plan", category: "Training" },
   ],
   "恶名狩猎": [
+    { value: "新生之结·无名容盏", label: "Newborn Knot: Nameless Vessel", drops: "Notorious Hunt Weekly Boss (新生之结·无名容盏)", category: "Notorious Hunt" },
     { value: "库萨里库", label: "Kusarikku", drops: "Notorious Hunt Weekly Boss (库萨里库)", category: "Notorious Hunt" },
     { value: "基塔布鲁", label: "Kitaburu", drops: "Notorious Hunt Weekly Boss (基塔布鲁)", category: "Notorious Hunt" },
     { value: "猎血清道夫", label: "Bloodhound Cleaner", drops: "Notorious Hunt Weekly Boss (猎血清道夫)", category: "Notorious Hunt" },
@@ -748,6 +751,9 @@ export const NKAS_SIM_ROOM_DIFFICULTIES: SelectOption[] = [
    FATE/GRAND ORDER (MaaFgo)
 =========================== */
 
+export const FGO_EVENT_SHOP_NOTICE =
+  "Open Event Rewards before starting. MaaFgo spends event currency on all affordable limited items, then follows your After finish setting.";
+
 export const FGO_PRESETS: SelectOption[] = [
   {
     value: "DailyFull",
@@ -768,6 +774,11 @@ export const FGO_PRESETS: SelectOption[] = [
     value: "EventFarming",
     label: "Event Farming",
     sublabel: "Farm active limited-time event nodes with configured support & team",
+  },
+  {
+    value: "EventShopExchange",
+    label: "Event Shop Exchange",
+    sublabel: "Spend event currency on limited items only · Start on Event Rewards",
   },
   {
     value: "BlueAppleOnly",
