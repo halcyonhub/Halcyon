@@ -1294,6 +1294,36 @@ mod tests {
         dir.join("ui_state.json")
     }
 
+    // The worker doesn't signal write completion. Poll its bookkeeping, not just the
+    // path: a previous revision may already exist, and rename precedes the state update.
+    fn wait_for_writer(store: &UiStateStore, expected: &str, ready: impl Fn(&SharedStoreState) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        loop {
+            let state = store.guard.channel.state.lock().unwrap();
+            if ready(&state) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                let details = format!(
+                    "written revision {}/{}, dirty={}, failures={}, retry_at={:?}",
+                    state.written_revision, state.revision, state.dirty, state.flush_failures, state.retry_at
+                );
+                drop(state);
+                panic!("timed out waiting for {expected} at {}: {details}", store.path().display());
+            }
+            drop(state);
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_for_atomic_save(store: &UiStateStore, expected: &UiState) {
+        wait_for_writer(store, "background save", |s| !s.dirty && s.written_revision == s.revision);
+        let path = store.path();
+        let on_disk: UiState = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(&on_disk, expected);
+        assert!(!tmp_path_for(path).exists(), "temp file should be renamed away atomically");
+    }
+
     #[test]
     fn serde_default_backfills_missing_fields_without_wiping_existing() {
         // Minimal partial JSON simulating an older config with missing fields
@@ -1333,37 +1363,33 @@ mod tests {
     #[test]
     fn ui_state_store_debounced_atomic_save_and_merge() {
         let path = temp_state_path("ui_state_atomic");
-        let store = UiStateStore::open_with_debounce(path.clone(), Duration::from_millis(40));
+        let debounce = Duration::from_millis(40);
+        let store = UiStateStore::open_with_debounce(path.clone(), debounce);
 
         // Before first write, legacy JSON value is Null
         assert_eq!(store.get_json_value().unwrap(), Value::Null);
 
         // Rapid burst of updates should coalesce cleanly
+        let started = Instant::now();
         store.update(|s| {
             s.onboarded = true;
             s.sidebar_open = false;
         });
-        store.update(|s| {
+        let updated = store.update(|s| {
             s.theme = ThemePreference::System;
             s.prefs.stamina_alerts_enabled = true;
         });
-
-        // Wait past debounce window and verify atomic write occurred with no lingering .tmp file
-        thread::sleep(Duration::from_millis(120));
-        assert!(path.exists(), "ui_state.json should be written after debounce");
-        assert!(
-            !tmp_path_for(&path).exists(),
-            "temp file should be renamed away atomically"
-        );
+        wait_for_atomic_save(&store, &updated);
+        assert!(started.elapsed() >= debounce, "background save skipped the debounce");
 
         // Merge partial JSON from React without wiping GPUI fields (`onboarded`, `sidebarOpen`)
-        store
+        let merged = store
             .merge_json_value(json!({
                 "theme": "light",
                 "collapsedGroups": { "games": true }
             }))
             .expect("merge succeeds");
-        store.flush().expect("flush succeeds");
+        wait_for_atomic_save(&store, &merged);
 
         // Reload in a brand-new store and confirm everything survived
         let reloaded = UiStateStore::open(path.clone());
@@ -1549,33 +1575,37 @@ mod tests {
         let blocker = root.join("blocked");
         fs::write(&blocker, b"file, not a directory").unwrap();
         let path = blocker.join("ui_state.json");
-        let store = UiStateStore::open_with_debounce(path.clone(), Duration::from_millis(10));
+        let store = UiStateStore::open_with_debounce(path, Duration::from_millis(10));
+        let wait_for_backoff = || {
+            wait_for_writer(&store, "failed write with a scheduled retry", |s| {
+                s.flush_failures > 0 && s.retry_at.is_some()
+            });
+        };
         store.update(|s| s.onboarded = true);
-        thread::sleep(Duration::from_millis(1300));
-        let failures = store.guard.channel.state.lock().unwrap().flush_failures;
-        // Without backoff this loop retried thousands of times per second.
-        assert!((1..=3).contains(&failures), "failures after 1.3 s: {failures}");
-        assert!(store.guard.channel.state.lock().unwrap().retry_at.is_some());
+        wait_for_backoff();
 
-        // A new mutation resets the backoff.
-        store.update(|s| s.sidebar_open = false);
-        {
+        // Keep another failed write from racing the check that mutation resets backoff.
+        let earliest_retry = Instant::now() + flush_retry_delay(1);
+        let updated = {
+            let _writer = store.guard.channel.write_lock.lock().unwrap();
+            let next = store.update(|s| s.sidebar_open = false);
             let g = store.guard.channel.state.lock().unwrap();
-            assert!(g.flush_failures <= 1, "mutation resets backoff: {}", g.flush_failures);
-        }
+            assert_eq!((g.flush_failures, g.retry_at), (0, None));
+            next
+        };
 
-        // Once the disk problem clears, the pending state is written on the next retry.
+        // Let the new revision fail too. Clearing the blocker must not trigger an
+        // immediate write: the worker should honor its retry deadline without spinning.
+        wait_for_backoff();
+        let retry_at = store.guard.channel.state.lock().unwrap().retry_at.unwrap();
+        assert!(retry_at >= earliest_retry, "worker scheduled a retry without backoff");
         fs::remove_file(&blocker).unwrap();
         fs::create_dir_all(&blocker).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(6);
-        while !path.exists() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(50));
-        }
-        assert!(path.exists(), "state written after recovery");
-        let on_disk: UiState = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert!(on_disk.onboarded && !on_disk.sidebar_open);
+        wait_for_atomic_save(&store, &updated);
+        assert!(Instant::now() >= retry_at, "worker retried before the backoff elapsed");
+        assert!(updated.onboarded && !updated.sidebar_open);
         let g = store.guard.channel.state.lock().unwrap();
-        assert_eq!((g.flush_failures, g.dirty), (0, false));
+        assert_eq!((g.flush_failures, g.dirty, g.retry_at), (0, false, None));
         drop(g);
         drop(store);
         let _ = fs::remove_dir_all(&root);
