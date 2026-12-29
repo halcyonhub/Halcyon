@@ -46,15 +46,10 @@ jobs:
         run: npm run test
 
       - name: Typecheck
-        shell: pwsh
-        run: |
-          npx tsc --noEmit
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (Test-Path 'tsconfig.site.json') { npx tsc -p tsconfig.site.json --noEmit; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
-          if (Test-Path 'tsconfig.site-v2.json') { npx tsc -p tsconfig.site-v2.json --noEmit; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+        run: npm run typecheck
 
       - name: Build frontend
-        run: npm run build
+        run: npx vite build
 
   rust-backend:
     name: Rust Backend (Check, Clippy & Tests)
@@ -76,9 +71,6 @@ jobs:
       - name: Ensure dist directory exists for Tauri context macro
         shell: pwsh
         run: New-Item -ItemType Directory -Force -Path dist | Out-Null
-
-      - name: Cargo check (including test targets)
-        run: cargo check --manifest-path src-tauri/Cargo.toml --tests
 
       - name: Cargo clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -A clippy::style -A clippy::complexity -A clippy::perf -D warnings
