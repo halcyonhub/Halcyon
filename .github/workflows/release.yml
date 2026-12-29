@@ -99,6 +99,7 @@ jobs:
         with:
           shared-key: "halcyon-release-windows"
           workspaces: src-tauri -> target
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
 
       - name: Build Windows installers
         run: npm run build:setup
