@@ -45,3 +45,15 @@ npm run verify:full
 - **Privacy & safety:** Never commit cookies, auth tokens, Discord webhook URLs, personal game paths, or local `.archive/` / agent scratch files.
 - **Attributions:** If you add a new crate, frontend package, community bot, or external data feed, update [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) in the same PR.
 - **Upstream bot issues:** Bugs inside community automation bots (`BetterGI`, `March7thAssistant`, `OneDragon`, `MaaEnd`, `MAA`, `NIKKEAutoScript`, `MaaFgo`) belong on each project's upstream repository.
+
+## Optional Rust cache for trusted Windows worktrees
+
+With [sccache](https://github.com/mozilla/sccache/releases/latest) (`x86_64-pc-windows-msvc` ZIP, `sccache.exe` on `PATH`), run these commands from each worktree root. `--config` applies only to that invocation.
+
+```powershell
+cargo --config "build.rustc-wrapper='sccache'" check --manifest-path src-tauri/Cargo.toml
+cargo --config "build.rustc-wrapper='sccache'" test --manifest-path src-tauri/Cargo.toml
+sccache --show-stats
+```
+
+Use the same toolchain and Cargo home with sccache's default local settings. The first build populates the cache; compare **Rust cache hits** before and after a second fresh worktree. Registry libraries can hit while Halcyon's incremental builds and executable links stay local. Keep both `target-dir` and `build-dir` separate: even the latter contains application state. Don't enable [path normalization](https://github.com/mozilla/sccache/blob/main/docs/Rust.md) or incremental caching; a reused crate could otherwise embed another checkout's paths.
