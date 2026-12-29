@@ -1,5 +1,5 @@
-// @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fc from "fast-check";
 import type { ActivityProgressEvent, GameUpdaterJobState } from "../tauri";
 import type { BackgroundDownloadsSnapshot } from "../backgroundDownloads";
@@ -144,10 +144,19 @@ async function initFreshStore() {
   };
 }
 
+beforeEach(() => {
+  // ensureInitialized checks for window before subscribing; these store races need no DOM.
+  vi.stubGlobal("window", globalThis);
+});
+
 afterEach(() => {
-  while (activeUnsubs.length > 0) {
-    const fn = activeUnsubs.pop();
-    if (fn) fn();
+  try {
+    while (activeUnsubs.length > 0) {
+      const fn = activeUnsubs.pop();
+      if (fn) fn();
+    }
+  } finally {
+    vi.unstubAllGlobals();
   }
 });
 
