@@ -10,7 +10,6 @@ Closes #
 - [ ] Repo / configuration
 
 ## Verification
-- [ ] `npm run build` (`tsc && vite build`) passes
-- [ ] `cargo check --manifest-path src-tauri/Cargo.toml` passes (and `cargo test --manifest-path src-tauri/Cargo.toml` if Rust logic changed)
+- [ ] `npm run verify:full` passes (sequentially runs `npm run verify`, Vite build without a second typecheck, and `cargo test --manifest-path src-tauri/Cargo.toml`)
 - [ ] Verified both Cozy Dark and Light themes (if UI changed)
 - [ ] Confirmed no cookies, tokens, Discord webhook URLs, or personal paths are included

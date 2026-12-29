@@ -13,6 +13,7 @@
     "build:site-v2": "tsc -p tsconfig.site-v2.json --noEmit && vite build --config vite.site-v2.config.ts",
     "test": "vitest run",
     "verify": "npm run check:invariants && npm run lint && npm run test && npm run typecheck && npm run check:rust",
+    "verify:full": "npm run verify && vite build && cargo test --manifest-path src-tauri/Cargo.toml",
     "verify:site": "node scripts/verify-site-quality.mjs",
     "check:invariants": "node scripts/check-invariants.mjs",
     "lint": "oxlint src site site-v2 scripts",
