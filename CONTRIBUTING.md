@@ -30,9 +30,14 @@ npm run build
 # Rust backend check & unit tests
 cargo check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml
+
+# Full sequential verification (invariants, lint, tests, typecheck, clippy, Vite build, cargo test)
+npm run verify:full
 ```
 
 > **Windows PowerShell 5.1 tip:** Chain commands with `;` or `; if ($LASTEXITCODE -eq 0) { ... }` rather than `&&`.
+
+**Parallel work and verification:** Focused commands during development are fine, but Cargo invocations in the same worktree share the target directory and can contend on Cargo's package/build locks, causing stalls. After parallel focused work, designate one integration owner per worktree/target directory and have that owner run `npm run verify:full` once while others avoid competing Cargo invocations. Do not assume cross-process locking prevents duplicate work or conflicts.
 
 ## Guidelines
 
