@@ -1,0 +1,62 @@
+name: Seed Windows Release Cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src-tauri/Cargo.toml'
+      - 'src-tauri/Cargo.lock'
+      - '.github/workflows/seed-release-cache.yml'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  seed-windows-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    concurrency:
+      group: seed-windows-release-cache
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # Tags can read main's cache, not one another's. Match release.yml, but
+      # don't download the cache just to skip a version-only bump.
+      - name: Look up release dependencies
+        id: lookup
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "halcyon-release-windows"
+          workspaces: src-tauri -> target
+          lookup-only: 'true'
+          save-if: 'false'
+
+      # Reuse a partial match after dependency changes. Only this step saves.
+      - name: Restore and update release dependencies
+        id: restore
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "halcyon-release-windows"
+          workspaces: src-tauri -> target
+
+      # Tauri's desktop build adds tauri/custom-protocol. Build only the rlib
+      # to avoid the executable's ThinLTO link. generate_context! needs dist;
+      # rust-cache excludes the workspace crate, so no app assets are reused.
+      - name: Compile Windows release dependencies
+        if: steps.restore.outcome == 'success' && steps.restore.outputs.cache-hit != 'true'
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ../dist | Out-Null
+          cargo build --locked --release --lib --features tauri/custom-protocol
