@@ -34,6 +34,18 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 > **Windows PowerShell 5.1 tip:** Chain commands with `;` or `; if ($LASTEXITCODE -eq 0) { ... }` rather than `&&`.
 
+### Optional Rust cache for trusted Windows worktrees
+
+With [sccache](https://github.com/mozilla/sccache/releases/latest) (`x86_64-pc-windows-msvc` ZIP, `sccache.exe` on `PATH`), run these commands from each worktree root. `--config` applies only to that invocation.
+
+```powershell
+cargo --config "build.rustc-wrapper='sccache'" check --manifest-path src-tauri/Cargo.toml
+cargo --config "build.rustc-wrapper='sccache'" test --manifest-path src-tauri/Cargo.toml
+sccache --show-stats
+```
+
+Use the same toolchain and Cargo home with sccache's default local settings. The first build populates the cache; compare **Rust cache hits** before and after a second fresh worktree. Registry libraries can hit while Halcyon's incremental builds and executable links stay local. Keep both `target-dir` and `build-dir` separate: even the latter contains application state. Don't enable [path normalization](https://github.com/mozilla/sccache/blob/main/docs/Rust.md) or incremental caching; a reused crate could otherwise embed another checkout's paths.
+
 ## Guidelines
 
 - **Design system:** Reuse the Cozy Dark design tokens in `src/index.css` and verify changes remain legible in Light mode as well.
