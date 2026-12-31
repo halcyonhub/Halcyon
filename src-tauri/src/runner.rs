@@ -7058,11 +7058,10 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.10";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.11";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **FGO (MaaFgo v2.0.68) â€“ Event Shop Exchange:** Added the standalone **Event Shop Exchange** preset across Game Settings and Routines to spend event currency on affordable limited items separately from daily tasks, while preserving your farming preferences when switching presets.
-- **ZZZ (OneDragon v2.6.2) â€“ New Charge-Plan Stages:** Added **Retainers & Private Soldiers** (Routine Cleanup), **Replica: Usurper** (Expert Challenge), and **Newborn Knot: Nameless Vessel** (Notorious Hunt), expanding stage pickers to 79 stages and preserving multi-reward charge plans and progress resets cleanly."#;
+- **FGO (MaaFgo v2.0.69):** Added the CN Meizu channel (`魅族服` / `com.bilibili.fgo.mz`) to the FGO CN channel picker and MXU Login / Close Game config sync."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
