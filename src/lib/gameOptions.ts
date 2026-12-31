@@ -704,10 +704,15 @@ export const ARKNIGHTS_SERVERS: SelectOption[] = [
 
 export const ARKNIGHTS_STAGES: SelectOption[] = [
   { value: "1-7", label: "1-7 (Orirock Cube)", sublabel: "Most sanity-efficient rock farming" },
+  { value: "CE", label: "Cargo Escort (Auto)", sublabel: "Highest available auto-deploy stage · MAA 6.24+" },
   { value: "CE-6", label: "CE-6 (Cargo Escort)", sublabel: "LMD farming" },
+  { value: "LS", label: "Tactical Drill (Auto)", sublabel: "Highest available auto-deploy stage · MAA 6.24+" },
   { value: "LS-6", label: "LS-6 (Tactical Drill)", sublabel: "Battle Records / EXP" },
+  { value: "CA", label: "Aerial Threat (Auto)", sublabel: "Highest available auto-deploy stage · MAA 6.24+" },
   { value: "CA-5", label: "CA-5 (Aerial Threat)", sublabel: "Skill Summaries" },
+  { value: "AP", label: "Tough Siege (Auto)", sublabel: "Highest available auto-deploy stage · MAA 6.24+" },
   { value: "AP-5", label: "AP-5 (Tough Siege)", sublabel: "Purchase Certificates" },
+  { value: "SK", label: "Resource Search (Auto)", sublabel: "Highest available auto-deploy stage · MAA 6.24+" },
   { value: "SK-5", label: "SK-5 (Resource Search)", sublabel: "Carbon / Base materials" },
   { value: "Annihilation", label: "Annihilation (Weekly)", sublabel: "Weekly Orundum clear" },
   { value: "Last", label: "Current / Last played stage", sublabel: "Repeats your active event or story stage" },
