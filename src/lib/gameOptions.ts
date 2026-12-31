@@ -807,6 +807,7 @@ export const FGO_CN_CHANNELS: SelectOption[] = [
   { value: "360服", label: "360 (360服)", sublabel: "com.bilibili.fgo.qihoo" },
   { value: "9游服", label: "UC / 9Game (9游服)", sublabel: "com.bilibili.fgo.uc" },
   { value: "4399服", label: "4399 (4399服)", sublabel: "com.bilibili.fgo.m4399" },
+  { value: "魅族服", label: "Meizu (魅族服)", sublabel: "com.bilibili.fgo.mz" },
   { value: "迁移服", label: "Migrated Channel (迁移服)", sublabel: "Legacy migrated CN package" },
 ];
 

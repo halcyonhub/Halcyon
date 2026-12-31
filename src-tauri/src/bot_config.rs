@@ -6254,7 +6254,7 @@ pub(crate) fn sync_mxu_maafgo_config_at(
     let pkg_case = if is_cn {
         match s.cn_channel.as_str() {
             "B服" | "应用宝服" | "小米服" | "华为服" | "vivo服" | "OPPO服" | "360服"
-            | "9游服" | "4399服" | "迁移服" => s.cn_channel.as_str(),
+            | "9游服" | "4399服" | "魅族服" | "迁移服" => s.cn_channel.as_str(),
             _ => "B服",
         }
     } else {
@@ -10017,6 +10017,39 @@ mod yaml_tests {
         assert_eq!(
             battle2["optionValues"]["chaldea_gate_quest_ember_level"],
             json!({ "type": "select", "caseName": "5" })
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn maafgo_v2069_mxu_sync_meizu_cn_channel() {
+        let dir = std::env::temp_dir().join(format!(
+            "halcyon_test_maafgo_v2069_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut s = MaaFgoSettings::default();
+        s.resource_pack = "CN".to_string();
+        s.cn_channel = "魅族服".to_string();
+        sync_mxu_maafgo_config_at(&dir, &s).unwrap();
+
+        let doc: Value = serde_json::from_str(
+            &fs::read_to_string(dir.join("config").join("mxu-MaaFgo.json")).unwrap(),
+        )
+        .unwrap();
+        let tasks = doc["instances"][0]["tasks"].as_array().unwrap();
+        let login = tasks.iter().find(|t| t["id"] == "halcyon-login").unwrap();
+        let close = tasks.iter().find(|t| t["id"] == "halcyon-close").unwrap();
+        assert_eq!(
+            login["optionValues"]["包名"],
+            json!({ "type": "select", "caseName": "魅族服" })
+        );
+        assert_eq!(
+            close["optionValues"]["包名"],
+            json!({ "type": "select", "caseName": "魅族服" })
         );
 
         let _ = fs::remove_dir_all(&dir);
