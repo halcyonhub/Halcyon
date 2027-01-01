@@ -3264,7 +3264,7 @@ fn find_nkas_root() -> Option<PathBuf> {
         return None;
     }
     // Check if extracted directly or inside a single top-level NKAS_* folder
-    for marker in ["nkas.exe", "gui.py", "nkas.py", "NKAS.exe", "launcher.bat", "nkas.bat"] {
+    for marker in ["start_nkas.bat", "nkas.exe", "gui.py", "nkas.py", "NKAS.exe", "launcher.bat", "nkas.bat"] {
         if base.join(marker).exists() {
             return Some(base);
         }
@@ -3273,7 +3273,7 @@ fn find_nkas_root() -> Option<PathBuf> {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir() {
-                for marker in ["nkas.exe", "gui.py", "nkas.py", "NKAS.exe", "launcher.bat", "nkas.bat"] {
+                for marker in ["start_nkas.bat", "nkas.exe", "gui.py", "nkas.py", "NKAS.exe", "launcher.bat", "nkas.bat"] {
                     if p.join(marker).exists() {
                         return Some(p);
                     }
@@ -3288,6 +3288,7 @@ fn find_nkas_exe() -> Option<PathBuf> {
     let root = find_nkas_root()?;
     let candidates = [
         crate::setup_manager::bots_dir().join("run_nikke_dailies.cmd"),
+        root.join("start_nkas.bat"),
         root.join("nkas.exe"),
         root.join("NKAS.exe"),
         root.join("nkas-win-x64.exe"),
@@ -5005,7 +5006,7 @@ fn launch_bot_updater_gui_sync(game: String) -> Result<String, String> {
                 crate::bot_config::resolve_maa_root_opt().unwrap_or_else(|| bots.join("MAA"));
             (d.join("MAA.Updater.exe"), d, "MAA Updater")
         }
-        "Nikke" => (nkas_dir.join("nkas.exe"), nkas_dir, "NIKKEAutoScript"),
+        "Nikke" => (crate::setup_manager::nkas_launcher(&nkas_dir), nkas_dir, "NIKKEAutoScript"),
         "FateGrandOrder" => {
             let d = crate::bot_config::resolve_maafgo_root_opt()
                 .unwrap_or_else(|| bots.join("MaaFgo"));

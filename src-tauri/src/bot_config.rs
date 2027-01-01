@@ -5387,6 +5387,7 @@ pub(crate) fn resolve_nkas_config_path() -> PathBuf {
 fn is_nkas_root_dir(dir: &Path) -> bool {
     dir.is_dir()
         && [
+            "start_nkas.bat",
             "nkas.exe",
             "NKAS.exe",
             "nkas-win-x64.exe",
