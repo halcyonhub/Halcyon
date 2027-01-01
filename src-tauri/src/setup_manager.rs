@@ -35,6 +35,15 @@ pub fn normalize_dir_str(raw: &str) -> String {
     }
 }
 
+pub(crate) fn nkas_launcher(root: &Path) -> PathBuf {
+    let batch = root.join("start_nkas.bat");
+    if batch.is_file() {
+        batch
+    } else {
+        root.join("nkas.exe")
+    }
+}
+
 pub fn default_bot_exe_for_root(root: &Path, game_id: &str) -> String {
     let bots = root.join("bots");
     match game_id {
@@ -59,9 +68,7 @@ pub fn default_bot_exe_for_root(root: &Path, game_id: &str) -> String {
             .join("MAA.exe")
             .to_string_lossy()
             .to_string(),
-        "Nikke" => bots
-            .join("NKAS")
-            .join("nkas.exe")
+        "Nikke" => nkas_launcher(&bots.join("NKAS"))
             .to_string_lossy()
             .to_string(),
         "FateGrandOrder" => bots
@@ -299,6 +306,14 @@ fn normalize_paths_config(mut parsed: PathsConfig) -> PathsConfig {
             entry.bot_exe = v.bot_exe;
         }
     }
+    if let Some(entry) = parsed.games.get_mut("Nikke") {
+        let path = Path::new(&entry.bot_exe);
+        if path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("nkas.exe")) {
+            if let Some(root) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+                entry.bot_exe = nkas_launcher(root).to_string_lossy().into_owned();
+            }
+        }
+    }
     parsed
 }
 
@@ -473,7 +488,7 @@ pub fn set_workspace_root_sync(new_root: String, scaffold: bool) -> Result<Paths
 }
 
 /// Current version marker embedded in `STARTER_RUNNER_SCRIPT`.
-pub const STARTER_RUNNER_VERSION: u32 = 20;
+pub const STARTER_RUNNER_VERSION: u32 = 21;
 
 /// Starter `run_gacha_dailies.ps1` template using `$PSScriptRoot` so any custom install folder
 /// (`C:\Halcyon`, `D:\Halcyon`, etc.) works out of the box with hidden bot windows.
@@ -482,7 +497,7 @@ pub const STARTER_RUNNER_SCRIPT: &str = r#"<#
 .SYNOPSIS
     Halcyon modular gacha daily automation runner.
 #>
-# HALCYON-RUNNER-VERSION: 20
+# HALCYON-RUNNER-VERSION: 21
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
@@ -790,6 +805,15 @@ function Get-ArknightsCleanupProcs([string]$BotExePath) {
     return @("Arknights", "MAA", "HD-Player", "MuMuPlayer", "MuMuNxMain", "MuMuNxDevice", "dnplayer")
 }
 
+$nkasBotExe = Get-BotPath "Nikke" "NKAS\nkas.exe"
+if ((Split-Path -Leaf $nkasBotExe) -eq "nkas.exe") {
+    $nkasParent = Split-Path -Parent $nkasBotExe
+    if ($nkasParent) {
+        $nkasBatch = Join-Path $nkasParent "start_nkas.bat"
+        if (Test-Path -LiteralPath $nkasBatch -PathType Leaf) { $nkasBotExe = $nkasBatch }
+    }
+}
+
 $maaBotExe = Get-BotPath "Arknights" "MAA\MAA.exe"
 $Games = [ordered]@{
     GenshinImpact = @{
@@ -840,7 +864,7 @@ $Games = [ordered]@{
     Nikke = @{
         Enabled        = $true
         DisplayName    = "Goddess of Victory: NIKKE"
-        BotExe         = Get-BotPath "Nikke" "NKAS\nkas.exe"
+        BotExe         = $nkasBotExe
         BotArgs        = @()
         TimeoutMinutes = 35
         PostWaitSec    = 5
@@ -3520,7 +3544,12 @@ pub(crate) const GAME_EXE_PROBES: &[(&str, &[&str], &[&str])] = &[
             r"Program Files\NIKKE\NIKKE\game\nikke.exe",
             r"Games\NIKKE\NIKKE\game\nikke.exe",
         ],
-        &[r"Halcyon\bots\NKAS\nkas.exe", r"Automation\bots\NKAS\nkas.exe"],
+        &[
+            r"Halcyon\bots\NKAS\start_nkas.bat",
+            r"Halcyon\bots\NKAS\nkas.exe",
+            r"Automation\bots\NKAS\start_nkas.bat",
+            r"Automation\bots\NKAS\nkas.exe",
+        ],
     ),
     (
         "Morimens",
@@ -3901,7 +3930,7 @@ pub fn check_system_dependencies_sync() -> SystemSetupReport {
                 "bot_maa" => (crate::bot_config::resolve_maa_root_opt(), &["MAA.exe"]),
                 "bot_nkas" => (
                     crate::bot_config::resolve_nkas_root_opt(),
-                    &["nkas.exe", "NKAS.exe", "gui.py", "nkas.py"],
+                    &["start_nkas.bat", "nkas.exe", "NKAS.exe", "gui.py", "nkas.py"],
                 ),
                 "bot_maafgo" => (
                     crate::bot_config::resolve_maafgo_root_opt(),
@@ -5342,8 +5371,22 @@ mod tests {
     }
 
     #[test]
+    fn nikke_prefers_batch_even_when_legacy_exe_remains() {
+        let root = temp_base("nikke_launcher");
+        let exe = root.join("nkas.exe");
+        let bat = root.join("start_nkas.bat");
+        fs::write(&exe, b"").unwrap();
+        assert_eq!(nkas_launcher(&root), exe);
+        fs::write(&bat, b"").unwrap();
+        assert_eq!(nkas_launcher(&root), bat);
+        fs::remove_file(&exe).unwrap();
+        assert_eq!(nkas_launcher(&root), bat);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn runner_script_upgrade_respects_version_and_custom_opt_out() {
-        assert_eq!(STARTER_RUNNER_VERSION, 20);
+        assert_eq!(STARTER_RUNNER_VERSION, 21);
         let legacy_starter = "<#\n.SYNOPSIS\n    Halcyon modular gacha daily automation runner.\n#>\nWrite-Host 'old'";
         assert!(should_upgrade_runner_script(legacy_starter));
         let legacy_hermes = "<#\n.SYNOPSIS\n    Modular headless gacha daily automation runner for Hermes Agent.\n#>\nWrite-Host 'old-hermes'";
