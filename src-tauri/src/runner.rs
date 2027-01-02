@@ -7058,10 +7058,10 @@ if ($legacy) {{
    HALCYON SELF-UPDATE CHECK
 =========================== */
 
-pub const HALCYON_DISPLAY_VERSION: &str = "0.7.11";
+pub const HALCYON_DISPLAY_VERSION: &str = "0.7.12";
 
 const HALCYON_BUNDLED_NOTES: &str = r#"### Highlights
-- **FGO (MaaFgo v2.0.69):** Added the CN Meizu channel (`魅族服` / `com.bilibili.fgo.mz`) to the FGO CN channel picker and MXU Login / Close Game config sync."#;
+- **HoYoLAB Code Redemption:** Fixed Genshin Impact code redemption failing with `"Please log in to your account first"` while HoYoLAB Real-Time Notes is connected by aligning Genshin to `webExchangeCdkeyHyl`, mapping `-1071` / login-required auth errors clearly across GI/HSR/ZZZ, capturing companion `cookie_token_v2` cookies during sign-in, and aborting batch redemption early on auth errors."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
