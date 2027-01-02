@@ -111,7 +111,20 @@ function redeemOriginFor(
   alreadyClaimed: boolean
 ): "redeemed" | "submitted" | "already" {
   if (alreadyClaimed) return "already";
-  return game === "StarRail" || game === "ZenlessZoneZero" ? "submitted" : "redeemed";
+  return game === "GenshinImpact" || game === "StarRail" || game === "ZenlessZoneZero"
+    ? "submitted"
+    : "redeemed";
+}
+
+function isHoyolabAuthErrorMessage(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("cookie expired") ||
+    lower.includes("cookie_token_v2") ||
+    lower.includes("reconnect hoyolab") ||
+    lower.includes("please log in") ||
+    lower.includes("not connected")
+  );
 }
 
 const CALM_AURA_DITHER_MASK =
@@ -398,6 +411,8 @@ export function RedeemCodesWidget({
     let okCount = 0;
     let alreadyCount = 0;
     let errCount = 0;
+    let firstError: string | null = null;
+    let abortedForAuth = false;
     try {
       for (let i = 0; i < queue.length; i++) {
         if (!mountedRef.current) break;
@@ -410,8 +425,19 @@ export function RedeemCodesWidget({
           if (mountedRef.current) markRedeemed(key, origin);
           if (origin === "already") alreadyCount += 1;
           else okCount += 1;
-        } catch {
+        } catch (err) {
           errCount += 1;
+          const detail =
+            err instanceof Error
+              ? err.message
+              : typeof err === "string"
+              ? err
+              : "Redemption failed";
+          if (!firstError) firstError = detail;
+          if (isHoyolabAuthErrorMessage(detail)) {
+            abortedForAuth = true;
+            break;
+          }
         }
         // HoYoLAB enforces ~5s cooldown between consecutive cdkey calls
         if (i < queue.length - 1 && mountedRef.current) {
@@ -424,12 +450,21 @@ export function RedeemCodesWidget({
         setBusyKey(null);
       }
     }
-    if (okCount > 0) {
+    if (abortedForAuth && okCount === 0 && alreadyCount === 0) {
+      halcyonToast.error("HoYoLAB authentication required", {
+        category: "Redeem",
+        description:
+          firstError ||
+          "HoYoLAB cookie expired or missing cookie_token_v2 — reconnect HoYoLAB in Settings.",
+      });
+    } else if (okCount > 0) {
       halcyonToast.success("Batch redemption finished", {
         category: "Redeem",
         description: `Submitted ${okCount} code${okCount === 1 ? "" : "s"}${
           alreadyCount > 0 ? ` · ${alreadyCount} already claimed` : ""
-        }${errCount > 0 ? ` · ${errCount} failed` : ""}.`,
+        }${errCount > 0 ? ` · ${errCount} failed` : ""}${
+          abortedForAuth && firstError ? ` (${firstError})` : ""
+        }.`,
       });
     } else if (alreadyCount > 0 && errCount === 0) {
       halcyonToast.info("No new codes to claim", {
@@ -439,7 +474,9 @@ export function RedeemCodesWidget({
     } else if (errCount > 0) {
       halcyonToast.warning("Redemption finished with errors", {
         category: "Redeem",
-        description: `${errCount} code${errCount === 1 ? "" : "s"} failed — refresh your HoYoLAB session cookie and retry.`,
+        description: firstError
+          ? `${errCount} code${errCount === 1 ? "" : "s"} failed — ${firstError}`
+          : `${errCount} code${errCount === 1 ? "" : "s"} failed — reconnect HoYoLAB in Settings and retry.`,
       });
     }
   };
@@ -649,7 +686,7 @@ export function RedeemCodesWidget({
                         onClick={() => unmarkRedeemed(key)}
                         title={
                           claimOrigin[key] === "submitted"
-                            ? "Submitted to HoYoLAB (HSR/ZZZ ignore already-used codes). Click to undo."
+                            ? "Submitted to HoYoLAB (already-used codes are silently ignored in-game). Click to undo."
                             : claimOrigin[key] === "already"
                             ? "Already redeemed on this account. Click to undo."
                             : "Marked as claimed. Click to undo."

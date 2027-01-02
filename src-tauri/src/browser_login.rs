@@ -52,9 +52,16 @@ impl LoginProvider {
     fn cookie_urls(self) -> &'static [&'static str] {
         match self {
             Self::Hoyolab => &[
+                // Query account.hoyoverse.com first so .hoyolab.com cookies take precedence
+                // on any overlapping name while still capturing SSO-only cookie_token_v2 /
+                // account_id_v2 / account_mid_v2 cookies.
+                "https://account.hoyoverse.com/",
                 "https://www.hoyolab.com/",
+                "https://act.hoyolab.com/",
                 "https://bbs-api-os.hoyolab.com/",
                 "https://api-account-os.hoyolab.com/",
+                "https://public-operation-hk4e.hoyolab.com/",
+                "https://sg-hk4e-api.hoyolab.com/",
             ],
             Self::Skport => &[
                 "https://www.skport.com/",
@@ -90,6 +97,39 @@ impl LoginProvider {
                 has_nonempty("ACCOUNT_TOKEN") || extract_skport_bridge_token(cookies).is_some()
             }
             Self::Blablalink => has_nonempty("game_token") && has_nonempty("game_openid"),
+        }
+    }
+
+    /// Returns true once companion cookies needed by stricter endpoints (such as
+    /// `cookie_token_v2` + `account_id_v2`/`account_mid_v2` for HoYoLAB code redemption)
+    /// are also present, allowing the settle window to finish immediately.
+    fn has_preferred_cookies(self, cookies: &BTreeMap<String, String>) -> bool {
+        let has_nonempty = |key: &str| {
+            cookies
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case(key) && !v.trim().is_empty())
+        };
+        match self {
+            Self::Hoyolab => {
+                let has_lt = (has_nonempty("ltoken_v2") || has_nonempty("ltoken"))
+                    && (has_nonempty("ltuid_v2") || has_nonempty("ltuid"));
+                let has_cookie_token =
+                    has_nonempty("cookie_token_v2") || has_nonempty("cookie_token");
+                let has_account_id = has_nonempty("account_id_v2")
+                    || has_nonempty("account_id")
+                    || has_nonempty("account_mid_v2");
+                has_lt && has_cookie_token && has_account_id
+            }
+            Self::Skport | Self::Blablalink => self.has_required_cookies(cookies),
+        }
+    }
+
+    /// Maximum bounded time to wait after `has_required_cookies` becomes true for
+    /// companion cookies to finish writing before closing the login window anyway.
+    fn companion_settle_timeout(self) -> Duration {
+        match self {
+            Self::Hoyolab => Duration::from_secs(6),
+            Self::Skport | Self::Blablalink => Duration::from_secs(1),
         }
     }
 
@@ -761,6 +801,20 @@ fn collect_provider_cookies(
     merged
 }
 
+fn should_continue_settling(
+    provider: LoginProvider,
+    cookies: &BTreeMap<String, String>,
+    elapsed: Duration,
+) -> bool {
+    if elapsed >= provider.companion_settle_timeout() {
+        return false;
+    }
+    match provider {
+        LoginProvider::Hoyolab => !provider.has_preferred_cookies(cookies),
+        LoginProvider::Skport | LoginProvider::Blablalink => false,
+    }
+}
+
 pub fn open_account_login_blocking(app: AppHandle, provider_str: String) -> Result<String, String> {
     let provider = LoginProvider::parse(&provider_str)?;
     let my_gen = ACTIVE_LOGIN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -822,17 +876,30 @@ pub fn open_account_login_blocking(app: AppHandle, provider_str: String) -> Resu
 
         let cookies = collect_provider_cookies(&current_win, &cookie_urls);
         if provider.has_required_cookies(&cookies) {
-            // Brief settle pause so companion cookies (e.g. cookie_token_v2, game_uid) finish writing
+            // Brief initial settle pause, then a bounded wait for companion cookies
+            // (e.g. HoYoLAB cookie_token_v2 / account_id_v2 / account_mid_v2) to finish writing.
+            let settle_started = Instant::now();
+            let mut final_cookies = cookies;
             std::thread::sleep(Duration::from_millis(1000));
-            if ACTIVE_LOGIN_GEN.load(Ordering::SeqCst) != my_gen {
-                return Err("Sign-in cancelled.".to_string());
-            }
+            loop {
+                if ACTIVE_LOGIN_GEN.load(Ordering::SeqCst) != my_gen {
+                    return Err("Sign-in cancelled.".to_string());
+                }
 
-            let final_cookies = app
-                .get_webview_window(LOGIN_WINDOW_LABEL)
-                .map(|w| collect_provider_cookies(&w, &cookie_urls))
-                .filter(|m| provider.has_required_cookies(m))
-                .unwrap_or(cookies);
+                let Some(w) = app.get_webview_window(LOGIN_WINDOW_LABEL) else {
+                    break;
+                };
+
+                let latest = collect_provider_cookies(&w, &cookie_urls);
+                if provider.has_required_cookies(&latest) {
+                    final_cookies = latest;
+                }
+
+                if !should_continue_settling(provider, &final_cookies, settle_started.elapsed()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(350));
+            }
 
             if ACTIVE_LOGIN_GEN.load(Ordering::SeqCst) == my_gen {
                 if let Some(w) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
@@ -1355,6 +1422,43 @@ mod tests {
         assert!(!LoginProvider::Hoyolab.has_required_cookies(&hoyo));
         hoyo.insert("ltoken_v2".into(), "secret".into());
         assert!(LoginProvider::Hoyolab.has_required_cookies(&hoyo));
+        // ltoken_v2 + ltuid_v2 alone should keep settling until cookie_token_v2 + account_id_v2 arrive
+        // or the bounded settle timeout elapses.
+        assert!(!LoginProvider::Hoyolab.has_preferred_cookies(&hoyo));
+        assert!(should_continue_settling(
+            LoginProvider::Hoyolab,
+            &hoyo,
+            Duration::from_secs(1)
+        ));
+        assert!(!should_continue_settling(
+            LoginProvider::Hoyolab,
+            &hoyo,
+            LoginProvider::Hoyolab.companion_settle_timeout()
+        ));
+
+        // Once cookie_token_v2 + account_id_v2 (or account_mid_v2) appear, settling ends immediately.
+        hoyo.insert("cookie_token_v2".into(), "ctok".into());
+        assert!(!LoginProvider::Hoyolab.has_preferred_cookies(&hoyo));
+        hoyo.insert("account_id_v2".into(), "123".into());
+        assert!(LoginProvider::Hoyolab.has_preferred_cookies(&hoyo));
+        assert!(!should_continue_settling(
+            LoginProvider::Hoyolab,
+            &hoyo,
+            Duration::from_secs(1)
+        ));
+
+        let mut hoyo_mid = BTreeMap::new();
+        hoyo_mid.insert("ltuid_v2".into(), "123".into());
+        hoyo_mid.insert("ltoken_v2".into(), "secret".into());
+        hoyo_mid.insert("cookie_token_v2".into(), "ctok".into());
+        hoyo_mid.insert("account_mid_v2".into(), "mid_abc".into());
+        assert!(LoginProvider::Hoyolab.has_preferred_cookies(&hoyo_mid));
+
+        let urls = LoginProvider::Hoyolab.cookie_urls();
+        assert_eq!(urls.first().copied(), Some("https://account.hoyoverse.com/"));
+        assert!(urls.contains(&"https://act.hoyolab.com/"));
+        assert!(urls.contains(&"https://public-operation-hk4e.hoyolab.com/"));
+        assert!(urls.contains(&"https://sg-hk4e-api.hoyolab.com/"));
 
         let mut skport = BTreeMap::new();
         skport.insert("ACCOUNT_TOKEN".into(), "tok123".into());

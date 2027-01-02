@@ -233,6 +233,16 @@ pub(crate) fn hoyo_raw_post(
     serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid HoYoLAB JSON: {e}"))
 }
 
+fn is_hoyolab_auth_error(retcode: i64, message: &str) -> bool {
+    if matches!(retcode, -100 | -1071 | 10001) {
+        return true;
+    }
+    let lower = message.to_ascii_lowercase();
+    lower.contains("please log in")
+        || lower.contains("not logged in")
+        || lower.contains("login required")
+}
+
 fn hoyo_get_with_code(url: &str, cookie: &str) -> Result<Value, (Option<i64>, String)> {
     let mut parsed = hoyo_raw_get(url, cookie, 8).map_err(|e| (None, e))?;
 
@@ -248,7 +258,7 @@ fn hoyo_get_with_code(url: &str, cookie: &str) -> Result<Value, (Option<i64>, St
                 "HoYoLAB triggered a CAPTCHA verification check — try again later.".to_string(),
             ));
         }
-        if retcode == 10001 || retcode == -100 {
+        if is_hoyolab_auth_error(retcode, msg) {
             return Err((
                 Some(retcode),
                 "HoYoLAB cookie expired or invalid. Please reconnect in Settings.".to_string(),
@@ -809,6 +819,9 @@ pub fn claim_hoyolab_checkin_sync(game: String) -> Result<HoyolabCheckinResult, 
             already_claimed: true,
             message: "Already checked in on HoYoLAB today.".to_string(),
         });
+    }
+    if is_hoyolab_auth_error(retcode, &msg) {
+        return Err("HoYoLAB cookie expired or invalid. Please reconnect in Settings.".to_string());
     }
 
     Err(if msg.is_empty() {
@@ -1454,7 +1467,7 @@ fn build_redeem_url(game: &str, uid: &str, region: &str, clean_code: &str) -> Re
     let encoded_code = percent_encode_query_value(clean_code);
     match game {
         "GenshinImpact" => Ok(format!(
-            "https://sg-hk4e-api.hoyolab.com/common/apicdkey/api/webExchangeCdkey?uid={uid}&region={region}&lang=en&cdkey={encoded_code}&game_biz=hk4e_global"
+            "https://public-operation-hk4e.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={uid}&region={region}&lang=en&cdkey={encoded_code}&game_biz=hk4e_global"
         )),
         "StarRail" => Ok(format!(
             "https://sg-hkrpg-api.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?uid={uid}&region={region}&lang=en&cdkey={encoded_code}&game_biz=hkrpg_global"
@@ -1464,6 +1477,83 @@ fn build_redeem_url(game: &str, uid: &str, region: &str, clean_code: &str) -> Re
         )),
         _ => Err(format!("Code redemption is not supported for {game}")),
     }
+}
+
+fn parse_redeem_response(
+    game: String,
+    clean_code: String,
+    parsed: &Value,
+) -> Result<RedeemCodeResult, String> {
+    let retcode = parsed.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let msg = parsed
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let data_msg = parsed
+        .get("data")
+        .and_then(|d| d.get("msg"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let combined = format!("{msg} {data_msg}");
+    let combined_lower = combined.to_lowercase();
+    let is_async_hyl = matches!(
+        game.as_str(),
+        "GenshinImpact" | "StarRail" | "ZenlessZoneZero"
+    );
+
+    if retcode == -2017
+        || retcode == -2018
+        || combined_lower.contains("already")
+        || combined_lower.contains("in use")
+    {
+        return Ok(RedeemCodeResult {
+            code: clean_code,
+            game,
+            success: true,
+            already_claimed: true,
+            message: "Already redeemed on this account.".to_string(),
+        });
+    }
+    if retcode == 0 {
+        let message = if is_async_hyl {
+            if !data_msg.is_empty() && !data_msg.eq_ignore_ascii_case("ok") {
+                format!("{data_msg} (already-used codes are silently ignored in-game)")
+            } else {
+                "Submitted — check in-game mail (already-used codes are silently ignored in-game)."
+                    .to_string()
+            }
+        } else {
+            "Redeemed! Rewards sent to in-game mail.".to_string()
+        };
+        return Ok(RedeemCodeResult {
+            code: clean_code,
+            game,
+            success: true,
+            already_claimed: false,
+            message,
+        });
+    }
+    if retcode == -2016 {
+        return Err("Redemption cooldown — wait 5 seconds before redeeming the next code.".to_string());
+    }
+    if retcode == -2001 {
+        return Err("This redemption code has expired.".to_string());
+    }
+    if retcode == -2003 {
+        return Err("Invalid redemption code.".to_string());
+    }
+    if is_hoyolab_auth_error(retcode, &combined) {
+        return Err("HoYoLAB cookie expired or missing cookie_token_v2 — reconnect HoYoLAB in Settings.".to_string());
+    }
+
+    Err(if msg.is_empty() {
+        format!("Redemption failed (retcode {retcode})")
+    } else {
+        msg
+    })
 }
 
 pub fn redeem_hoyolab_code_sync(game: String, code: String) -> Result<RedeemCodeResult, String> {
@@ -1500,72 +1590,7 @@ pub fn redeem_hoyolab_code_sync(game: String, code: String) -> Result<RedeemCode
     let parsed: Value = serde_json::from_slice(&resp.body)
         .map_err(|e| format!("Unexpected response from HoYoLAB redeem API: {e}"))?;
 
-    let retcode = parsed.get("retcode").and_then(|v| v.as_i64()).unwrap_or(-1);
-    let msg = parsed
-        .get("message")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let data_msg = parsed
-        .get("data")
-        .and_then(|d| d.get("msg"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let combined_lower = format!("{} {}", msg, data_msg).to_lowercase();
-    let is_async_hyl = matches!(game.as_str(), "StarRail" | "ZenlessZoneZero");
-
-    if retcode == -2017
-        || retcode == -2018
-        || combined_lower.contains("already")
-        || combined_lower.contains("in use")
-    {
-        return Ok(RedeemCodeResult {
-            code: clean_code,
-            game,
-            success: true,
-            already_claimed: true,
-            message: "Already redeemed on this account.".to_string(),
-        });
-    }
-    if retcode == 0 {
-        let message = if is_async_hyl {
-            if !data_msg.is_empty() && !data_msg.eq_ignore_ascii_case("ok") {
-                format!("{data_msg} (already-used codes are silently ignored in-game)")
-            } else {
-                "Submitted — check in-game mail (HSR/ZZZ silently ignore already-used codes)."
-                    .to_string()
-            }
-        } else {
-            "Redeemed! Rewards sent to in-game mail.".to_string()
-        };
-        return Ok(RedeemCodeResult {
-            code: clean_code,
-            game,
-            success: true,
-            already_claimed: false,
-            message,
-        });
-    }
-    if retcode == -2016 {
-        return Err("Redemption cooldown — wait 5 seconds before redeeming the next code.".to_string());
-    }
-    if retcode == -2001 {
-        return Err("This redemption code has expired.".to_string());
-    }
-    if retcode == -2003 {
-        return Err("Invalid redemption code.".to_string());
-    }
-    if retcode == -100 || retcode == 10001 {
-        return Err("HoYoLAB cookie expired or missing cookie_token_v2 — reconnect HoYoLAB in Settings.".to_string());
-    }
-
-    Err(if msg.is_empty() {
-        format!("Redemption failed (retcode {retcode})")
-    } else {
-        msg
-    })
+    parse_redeem_response(game, clean_code, &parsed)
 }
 
 #[cfg(test)]
@@ -1766,14 +1791,127 @@ mod tests {
     }
 
     #[test]
-    fn redeem_url_percent_encodes_cdkey_query_metacharacters() {
+    fn redeem_url_uses_web_exchange_cdkey_hyl_and_encodes_cdkey() {
         assert_eq!(percent_encode_query_value("GENSHINGIFT"), "GENSHINGIFT");
         assert_eq!(
             percent_encode_query_value("CODE&uid=1#frag +/="),
             "CODE%26uid%3D1%23frag%20%2B%2F%3D"
         );
-        let url = build_redeem_url("GenshinImpact", "600000001", "os_usa", "A&B=C#D").unwrap();
-        assert!(url.contains("&cdkey=A%26B%3DC%23D&game_biz=hk4e_global"), "{url}");
+
+        let gi = build_redeem_url("GenshinImpact", "600000001", "os_usa", "A&B=C#D").unwrap();
+        assert!(
+            gi.starts_with(
+                "https://public-operation-hk4e.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?"
+            ),
+            "{gi}"
+        );
+        assert!(gi.contains("&cdkey=A%26B%3DC%23D&game_biz=hk4e_global"), "{gi}");
+
+        let hsr = build_redeem_url("StarRail", "700000001", "prod_official_usa", "STARRAIL").unwrap();
+        assert!(
+            hsr.starts_with(
+                "https://sg-hkrpg-api.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?"
+            ),
+            "{hsr}"
+        );
+        assert!(hsr.contains("&cdkey=STARRAIL&game_biz=hkrpg_global"), "{hsr}");
+
+        let zzz = build_redeem_url("ZenlessZoneZero", "100000001", "prod_gf_us", "ZENLESS").unwrap();
+        assert!(
+            zzz.starts_with(
+                "https://public-operation-nap.hoyolab.com/common/apicdkey/api/webExchangeCdkeyHyl?"
+            ),
+            "{zzz}"
+        );
+        assert!(zzz.contains("&cdkey=ZENLESS&game_biz=nap_global"), "{zzz}");
+
         assert!(build_redeem_url("UnknownGame", "1", "r", "ABC").is_err());
+    }
+
+    #[test]
+    fn redeem_response_maps_auth_errors_and_hyl_submission_states() {
+        let auth_expected =
+            "HoYoLAB cookie expired or missing cookie_token_v2 — reconnect HoYoLAB in Settings.";
+
+        for (game, body) in [
+            (
+                "GenshinImpact",
+                serde_json::json!({"retcode": -1071, "message": "Please log in to your account first", "data": null}),
+            ),
+            (
+                "StarRail",
+                serde_json::json!({"retcode": -1071, "message": "Please log in to your account first.", "data": null}),
+            ),
+            (
+                "ZenlessZoneZero",
+                serde_json::json!({"retcode": -100, "message": "Not logged in", "data": null}),
+            ),
+            (
+                "GenshinImpact",
+                serde_json::json!({"retcode": 10001, "message": "Invalid cookies", "data": null}),
+            ),
+            (
+                "GenshinImpact",
+                serde_json::json!({"retcode": -9999, "message": "PLEASE LOG IN to continue", "data": null}),
+            ),
+        ] {
+            let err = parse_redeem_response(game.into(), "HAPPYNEWYEAR".into(), &body)
+                .expect_err("expected auth error");
+            assert_eq!(err, auth_expected, "game={game} body={body}");
+        }
+
+        // Async Hyl submission succeeds consistently across GI, HSR, and ZZZ.
+        for game in ["GenshinImpact", "StarRail", "ZenlessZoneZero"] {
+            let ok = parse_redeem_response(
+                game.into(),
+                "HAPPYNEWYEAR".into(),
+                &serde_json::json!({"retcode": 0, "message": "OK", "data": {"msg": "OK"}}),
+            )
+            .expect("expected ok");
+            assert!(ok.success);
+            assert!(!ok.already_claimed);
+            assert!(
+                ok.message.contains("Submitted — check in-game mail"),
+                "game={game} msg={}",
+                ok.message
+            );
+        }
+
+        // Already claimed and specific retcode mappings remain intact.
+        let claimed = parse_redeem_response(
+            "GenshinImpact".into(),
+            "USED".into(),
+            &serde_json::json!({"retcode": -2017, "message": "This Redemption Code is already in use", "data": null}),
+        )
+        .expect("expected already claimed");
+        assert!(claimed.success && claimed.already_claimed);
+
+        assert!(parse_redeem_response(
+            "GenshinImpact".into(),
+            "COOL".into(),
+            &serde_json::json!({"retcode": -2016, "message": "Cooldown", "data": null}),
+        )
+        .unwrap_err()
+        .contains("cooldown"));
+
+        assert!(parse_redeem_response(
+            "GenshinImpact".into(),
+            "OLD".into(),
+            &serde_json::json!({"retcode": -2001, "message": "Expired", "data": null}),
+        )
+        .unwrap_err()
+        .contains("expired"));
+
+        assert!(parse_redeem_response(
+            "GenshinImpact".into(),
+            "BAD".into(),
+            &serde_json::json!({"retcode": -2003, "message": "Invalid", "data": null}),
+        )
+        .unwrap_err()
+        .contains("Invalid"));
+
+        assert!(is_hoyolab_auth_error(-1071, ""));
+        assert!(is_hoyolab_auth_error(0, "Please log in to your account first"));
+        assert!(!is_hoyolab_auth_error(-2003, "Invalid redemption code"));
     }
 }
